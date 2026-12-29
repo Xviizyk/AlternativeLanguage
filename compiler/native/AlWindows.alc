@@ -1,0 +1,1916 @@
+Use Unsafe
+Use Bits
+Use AlHeap
+
+Class AlWindows {
+	Set Block As Private Long = 0L
+	Set Input As Private Long = 0L
+	Set InputAt As Private Long = 0L
+	Set InputLength As Private Long = 0L
+	Set WThFns As Private Long = 0L
+	Set ProcExit As Private Integer = 0
+	Set ProcOut As Private String = ""
+	Set MonoBuf As Private Long = 0L
+	Set NowBuf As Private Long = 0L
+	Set WsFns As Private Long = 0L
+	Set ShellSlots As Private Long = 0L
+	Set BgSlots As Private Long = 0L
+	Set SockLpSlots As Private Long = 0L
+	Set FnVirtualFree As Private Long = 0L
+	Set SynchReady As Private Boolean = False
+	Set FnWaitOnAddr As Private Long = 0L
+	Set FnWakeOne As Private Long = 0L
+	Set FnWakeAll As Private Long = 0L
+
+
+
+	PtrSize () {
+		If (Unsafe.Arch() == 1L) Return 4L
+		Return 8L
+	} As Long
+
+	LoadPtr (addr As Long) {
+		If (Unsafe.Arch() == 1L) Return Unsafe.Load32(addr)
+		Return Unsafe.Load64(addr)
+	} As Long
+
+	StorePtr (addr As Long, val As Long) {
+		If (Unsafe.Arch() == 1L) {
+			Unsafe.Store32(addr, val)
+		} Else {
+			Unsafe.Store64(addr, val)
+		}
+	}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	Memory () {
+		If (AlWindows.Block == 0L) AlWindows.Block = Unsafe.Alloc(3344L)
+		Return AlWindows.Block
+	} As Long
+
+	Low (value As Long) {
+		Return Bits.And(value, 4294967295L)
+	} As Long
+
+	Handle (which As Long) {
+		Return Unsafe.WinCall(Unsafe.Import(1L), -10L - which)
+	} As Long
+
+	IsConsole (handle As Long) {
+		If (handle == 0L Or InvalidHandle(handle)) Return False
+		Return Low(Unsafe.WinCall(Unsafe.Import(6L), handle, Memory() + 3320L)) != 0L
+	} As Boolean
+
+	WriteAll (handle As Long, address As Long, n As Long) {
+		Set written As Long = Memory() + 3328L
+		Set done As Long = 0L
+		While (done < n) {
+			Unsafe.Store64(written, 0L)
+			Set ok As Long = Low(Unsafe.WinCall(Unsafe.Import(2L), handle, address + done, n - done, written, 0L))
+			If (ok == 0L Or Unsafe.Load32(written) == 0L) Return False
+			done += Unsafe.Load32(written)
+		}
+		Return True
+	} As Boolean
+
+	Flush (which As Long, n As Long) {
+		If (n == 0L) Return
+		Set handle As Long = Handle(which)
+		Set bytes As Long = Memory()
+		If (IsConsole(handle)) {
+			Set text As String = AlRuntime.FromUtf8(bytes, n)
+			Set p As Long = Unsafe.AddressOf(text)
+			Set unused As Long = Unsafe.WinCall(Unsafe.Import(4L), handle, p + 8L, Unsafe.Load64(p), bytes + 3328L, 0L)
+		} Else {
+			Set unused As Boolean = WriteAll(handle, bytes, n)
+		}
+	}
+
+	Print (which As Long, s As String, newline As Boolean) {
+		Set ioLk As Long = Unsafe.IoLockAddr()
+		While (Unsafe.AtomicCas64(ioLk, 0L, 1L) != 0L) Unsafe.CpuPause()
+		Set p As Long = Unsafe.AddressOf(s)
+		Set end As Long = p + 8L + 2L * Unsafe.Load64(p)
+		p += 8L
+		Set buffer As Long = Memory()
+		Set to As Long = buffer
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			If (to - buffer > 1000L) {
+				Flush(which, to - buffer)
+				to = buffer
+			}
+			to = AlRuntime.PutCode(to, c)
+		}
+		If (newline) {
+			Unsafe.Store8(to, 10L)
+			to += 1L
+		}
+		Flush(which, to - buffer)
+		Unsafe.MemFence()
+		Unsafe.Store64(ioLk, 0L)
+	}
+
+	out (s As String) {
+		Print(1L, s, False)
+	}
+
+	out_line (s As String) {
+		Print(1L, s, True)
+	}
+
+	err (s As String) {
+		Print(2L, s, False)
+	}
+
+	err_line (s As String) {
+		Print(2L, s, True)
+	}
+
+	Wide (path As String) {
+		Set p As Long = Unsafe.AddressOf(path)
+		Set n As Long = Unsafe.Load64(p)
+		p += 8L
+		Set buffer As Long = Unsafe.Alloc(2L * n + 4L)
+		Set i As Long = 0L
+		While (i < n) {
+			Set c As Long = Unsafe.Load16(p + 2L * i)
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (i + 1L < n) low = Unsafe.Load16(p + 2L * i + 2L)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					Unsafe.Store16(buffer + 2L * i, c)
+					i += 1L
+					c = low
+				} Else {
+					c = 65533L
+				}
+			}
+			If (c == 47L) c = 92L
+			Unsafe.Store16(buffer + 2L * i, c)
+			i += 1L
+		}
+		Return buffer
+	} As Long
+
+	FromWide (address As Long, n As Long) {
+		Set r As Long = Unsafe.Alloc(8L + 2L * n)
+		Unsafe.Store64(r, n)
+		Set i As Long = 0L
+		While (i < n) {
+			Set c As Long = Unsafe.Load16(address + 2L * i)
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (i + 1L < n) low = Unsafe.Load16(address + 2L * i + 2L)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					Unsafe.Store16(r + 8L + 2L * i, c)
+					i += 1L
+					c = low
+				} Else {
+					c = 65533L
+				}
+			}
+			Unsafe.Store16(r + 8L + 2L * i, c)
+			i += 1L
+		}
+		Return Unsafe.AsString(r)
+	} As String
+
+	Open (path As String, write As Boolean) {
+		Set access As Long = 2147483648L
+		Set share As Long = 3L
+		Set disposition As Long = 3L
+		If (write) {
+			access = 1073741824L
+			share = 1L
+			disposition = 2L
+		}
+		Return Unsafe.WinCall(Unsafe.Import(8L), Wide(path), access, share, 0L, disposition, 128L, 0L)
+	} As Long
+
+	Close (handle As Long) {
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(10L), handle)
+	}
+
+	Size (handle As Long) {
+		Set slot As Long = Unsafe.Alloc(8L)
+		If (Low(Unsafe.WinCall(Unsafe.Import(9L), handle, slot)) == 0L) Return 0L
+		Return Unsafe.Load64(slot)
+	} As Long
+
+	ReadWhole (path As String, length As Long) {
+		Set handle As Long = Open(path, False)
+		If (InvalidHandle(handle)) Throw Error.Create("Cannot open file: " + path)
+		Set size As Long = Size(handle)
+		Set buffer As Long = AlHeap.Alloc(size + 1L)
+		Set read As Long = AlHeap.AllocZero(8L)
+		Set got As Long = 0L
+		While (got < size) {
+			Set part As Long = size - got
+			If (part > 1073741824L) part = 1073741824L
+			Unsafe.Store64(read, 0L)
+			If (Low(Unsafe.WinCall(Unsafe.Import(3L), handle, buffer + got, part, read, 0L)) == 0L) Break
+			If (Unsafe.Load32(read) == 0L) Break
+			got += Unsafe.Load32(read)
+		}
+		AlHeap.Free(read)
+		Unsafe.Store8(buffer + got, 0L)
+		Close(handle)
+		Unsafe.Store64(length, got)
+		Return buffer
+	} As Long
+
+	WriteWhole (path As String, data As Long, n As Long) {
+		Set handle As Long = Open(path, True)
+		If (InvalidHandle(handle)) Throw Error.Create("Cannot write file: " + path)
+		Set ok As Boolean = WriteAll(handle, data, n)
+		Close(handle)
+		If (Not ok) Throw Error.Create("Cannot write file: " + path)
+	}
+
+	File_AppendText (path As String, text As String) {
+		Set handle As Long = Unsafe.WinCall(Unsafe.Import(8L), Wide(path), 4L, 3L, 0L, 4L, 128L, 0L)
+		If (InvalidHandle(handle)) Throw Error.Create("Cannot write file: " + path)
+		Set p As Long = Unsafe.AddressOf(text)
+		Set end As Long = p + 8L + 2L * Unsafe.Load64(p)
+		Set buffer As Long = AlHeap.AllocZero(3L * Unsafe.Load64(p) + 1L)
+		Set to As Long = buffer
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = AlRuntime.PutCode(to, c)
+		}
+		Set ok As Boolean = WriteAll(handle, buffer, to - buffer)
+		AlHeap.Free(buffer)
+		Close(handle)
+		If (Not ok) Throw Error.Create("Cannot write file: " + path)
+	}
+
+	Attributes (path As String) {
+		Return Low(Unsafe.WinCall(Unsafe.Import(11L), Wide(path)))
+	} As Long
+
+	File_Exists (path As String) {
+		Return Attributes(path) != 4294967295L
+	} As Boolean
+
+	File_ReadText (path As String) {
+		Set length As Long = AlHeap.AllocZero(8L)
+		Set raw As Long = 0L
+		Set out As String = ""
+		Try {
+			raw = ReadWhole(path, length)
+			Set bytes As Long = raw
+			Set n As Long = Unsafe.Load64(length)
+			If (n >= 3L) {
+				If (Unsafe.Load8(bytes) == 239L And Unsafe.Load8(bytes + 1L) == 187L And Unsafe.Load8(bytes + 2L) == 191L) {
+					bytes += 3L
+					n -= 3L
+				}
+			}
+			out = AlRuntime.FromUtf8(bytes, n)
+		} Finally {
+			If (raw != 0L) AlHeap.Free(raw)
+			AlHeap.Free(length)
+		}
+		Return out
+	} As String
+
+	File_WriteText (path As String, text As String) {
+		Set p As Long = Unsafe.AddressOf(text)
+		Set end As Long = p + 8L + 2L * Unsafe.Load64(p)
+		Set buffer As Long = AlHeap.AllocZero(3L * Unsafe.Load64(p) + 1L)
+		Set to As Long = buffer
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = AlRuntime.PutCode(to, c)
+		}
+		Try {
+			WriteWhole(path, buffer, to - buffer)
+		} Finally {
+			AlHeap.Free(buffer)
+		}
+	}
+
+	File_ReadPtr (path As String, outSizePtr As Long) {
+		Set handle As Long = Open(path, False)
+		If (InvalidHandle(handle)) Throw Error.Create("Cannot open file: " + path)
+		Set size As Long = Size(handle)
+		If (size < 0L) size = 0L
+		Set buffer As Long = AlHeap.Alloc(size + 1L)
+		Set read As Long = AlHeap.AllocZero(8L)
+		Set got As Long = 0L
+		While (got < size) {
+			Set part As Long = size - got
+			If (part > 1073741824L) part = 1073741824L
+			Unsafe.Store64(read, 0L)
+			If (Low(Unsafe.WinCall(Unsafe.Import(3L), handle, buffer + got, part, read, 0L)) == 0L) Break
+			If (Unsafe.Load32(read) == 0L) Break
+			got += Unsafe.Load32(read)
+		}
+		AlHeap.Free(read)
+		Close(handle)
+		Unsafe.Store8(buffer + got, 0L)
+		If (outSizePtr != 0L) Unsafe.Store64(outSizePtr, got)
+		Return buffer
+	} As Long
+
+	File_WritePtr (path As String, dataPtr As Long, length As Long) {
+		WriteWhole(path, dataPtr, length)
+	}
+
+	AlOsPage_Alloc_L (bytes As Long) {
+		Set size As Long = (bytes + 4095L) / 4096L * 4096L
+		If (size <= 0L) Return 0L
+		Return Unsafe.WinCall(Unsafe.Import(7L), 0L, size, 12288L, 4L)
+	} As Long
+
+	AlOsPage_Free_L (ptr As Long, bytes As Long) {
+		If (ptr == 0L) Return
+		If (AlWindows.FnVirtualFree == 0L) {
+			Set k32 As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("kernel32.dll"))
+			If (k32 != 0L) AlWindows.FnVirtualFree = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("VirtualFree"))
+		}
+		If (AlWindows.FnVirtualFree != 0L) {
+			Set unused As Long = Unsafe.WinCall(AlWindows.FnVirtualFree, ptr, 0L, 32768L)
+		}
+	}
+
+	EnsureSynch () {
+		If (AlWindows.SynchReady) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Not AlWindows.SynchReady) {
+			Set mod As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("api-ms-win-core-synch-l1-2-0.dll"))
+			If (mod != 0L) {
+				AlWindows.FnWaitOnAddr = Unsafe.WinCall(Unsafe.Import(30L), mod, Utf8Bytes("WaitOnAddress"))
+				AlWindows.FnWakeOne = Unsafe.WinCall(Unsafe.Import(30L), mod, Utf8Bytes("WakeByAddressSingle"))
+				AlWindows.FnWakeAll = Unsafe.WinCall(Unsafe.Import(30L), mod, Utf8Bytes("WakeByAddressAll"))
+			}
+			Unsafe.MemFence()
+			AlWindows.SynchReady = True
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	} As Private
+
+	AlThreadSys_WaitWord_L (addr As Long, expected As Integer, timeoutMs As Integer) {
+		EnsureSynch()
+		If (AlWindows.FnWaitOnAddr == 0L) {
+			System_Sleep(1L)
+			Return
+		}
+		Set cmpBuf As Long = AlHeap.AllocZero(8L)
+		Unsafe.Store32(cmpBuf, expected As Long)
+		Set tmo As Long = 4294967295L
+		If (timeoutMs >= 0) tmo = timeoutMs As Long
+		Unsafe.GcSafeEnter()
+		Set uW As Long = Unsafe.WinCall(AlWindows.FnWaitOnAddr, addr, cmpBuf, 4L, tmo)
+		Unsafe.GcSafeExit()
+		AlHeap.Free(cmpBuf)
+	}
+
+	AlThreadSys_WakeOne_L (addr As Long) {
+		EnsureSynch()
+		If (AlWindows.FnWakeOne != 0L) {
+			Set u As Long = Unsafe.WinCall(AlWindows.FnWakeOne, addr)
+		}
+	}
+
+	AlThreadSys_WakeAll_L (addr As Long) {
+		EnsureSynch()
+		If (AlWindows.FnWakeAll != 0L) {
+			Set u As Long = Unsafe.WinCall(AlWindows.FnWakeAll, addr)
+		}
+	}
+
+
+	File_ReadBytes (path As String) {
+		Set length As Long = AlHeap.AllocZero(8L)
+		Set bytes As Long = 0L
+		Set result As List As Integer
+		Try {
+			bytes = ReadWhole(path, length)
+			For (i As Integer In Range(Unsafe.Load64(length) As Integer)) result.Add(Unsafe.Load8(bytes + i) As Integer)
+		} Finally {
+			If (bytes != 0L) AlHeap.Free(bytes)
+			AlHeap.Free(length)
+		}
+		Return result
+	} As List As Integer
+
+	File_WriteBytes (path As String, bytes As Long) {
+		Set count As Long = Unsafe.Load64(bytes)
+		Set items As Long = Unsafe.Load64(bytes + 16L)
+		Set buffer As Long = AlHeap.Alloc(count + 1L)
+		Set i As Long = 0L
+		While (i < count) {
+			Unsafe.Store8(buffer + i, Unsafe.Load64(items + 8L * i))
+			i += 1L
+		}
+		Try {
+			WriteWhole(path, buffer, count)
+		} Finally {
+			AlHeap.Free(buffer)
+		}
+	}
+
+	File_SetExecutable (path As String) {
+	}
+
+	File_Delete (path As String) {
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(12L), Wide(path))
+	}
+
+	File_Move (from As String, to As String) {
+		If (Low(Unsafe.WinCall(Unsafe.Import(13L), Wide(from), Wide(to), 1L)) == 0L) Throw Error.Create("Cannot move file: " + from)
+	}
+
+	File_Size (path As String) {
+		Set handle As Long = Open(path, False)
+		If (InvalidHandle(handle)) Throw Error.Create("Cannot open file: " + path)
+		Set size As Long = Size(handle)
+		Close(handle)
+		Return size
+	} As Long
+
+	MakeFolder (path As String) {
+		If (Low(Unsafe.WinCall(Unsafe.Import(14L), Wide(path), 0L)) != 0L) Return 0L
+		If (Low(Unsafe.WinCall(Unsafe.Import(27L))) == 183L) Return 1L
+		Return -1L
+	} As Long
+
+	Directory_Create (path As String) {
+		For (i As Integer In Range(1, path.Length())) {
+			Set ch As Integer = path.Code(i)
+			If (ch == 47 Or ch == 92) {
+				Set unused As Long = MakeFolder(path.Substring(0, i))
+			}
+		}
+		If (MakeFolder(path) < 0L) Throw Error.Create("Cannot create folder: " + path)
+	}
+
+	Directory_Remove (path As String) {
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(15L), Wide(path))
+	}
+
+	Directory_Exists (path As String) {
+		Set attributes As Long = Attributes(path)
+		Return attributes != 4294967295L And attributes / 16L % 2L == 1L
+	} As Boolean
+
+	Directory_Current () {
+		Set wide As Long = AlHeap.AllocZero(4096L)
+		Set n As Long = Low(Unsafe.WinCall(Unsafe.Import(19L), 2048L, wide))
+		Set out As String = ""
+		If (n > 0L And n < 2048L) {
+			For (i As Integer In Range(n As Integer)) {
+				If (Unsafe.Load16(wide + 2L * i) == 92L) Unsafe.Store16(wide + 2L * i, 47L)
+			}
+			out = FromWide(wide, n)
+		}
+		AlHeap.Free(wide)
+		Return out
+	} As String
+
+	System_CurrentDirectory () {
+		Return Directory_Current()
+	} As String
+
+	Entries (path As String, folders As Boolean) {
+		Set pattern As String = path
+		Set length As Integer = path.Length()
+		If (length > 0) {
+			If (path.Code(length - 1) != 47 And path.Code(length - 1) != 92) pattern = pattern + "/"
+		}
+		pattern = pattern + "*"
+		Set data As Long = AlHeap.AllocZero(592L)
+		Set handle As Long = Unsafe.WinCall(Unsafe.Import(16L), Wide(pattern), data)
+		If (InvalidHandle(handle)) {
+			AlHeap.Free(data)
+			Throw Error.Create("Cannot open folder: " + path)
+		}
+		Set names As List As String
+		While (True) {
+			Set name As Long = data + 44L
+			Set n As Long = 0L
+			While (n < 260L) {
+				If (Unsafe.Load16(name + 2L * n) == 0L) Break
+				n += 1L
+			}
+			Set dot As Boolean = False
+			If (Unsafe.Load16(name) == 46L) dot = n == 1L Or (n == 2L And Unsafe.Load16(name + 2L) == 46L)
+			Set isFolder As Boolean = Unsafe.Load32(data) / 16L % 2L == 1L
+			If (Not dot And isFolder == folders) names.Add(FromWide(name, n))
+			If (Low(Unsafe.WinCall(Unsafe.Import(17L), handle, data)) == 0L) Break
+		}
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(18L), handle)
+		AlHeap.Free(data)
+		For (i As Integer In Range(1, names.Count())) {
+			Set v As String = names[i]
+			Set j As Integer = i - 1
+			While (j >= 0) {
+				If (names[j] <= v) Break
+				names[j + 1] = names[j]
+				j -= 1
+			}
+			names[j + 1] = v
+		}
+		Return names
+	} As List As String
+
+	Directory_Files (path As String) {
+		Return Entries(path, False)
+	} As List As String
+
+	Directory_Folders (path As String) {
+		Return Entries(path, True)
+	} As List As String
+
+	Set Free As Private Long = 0L
+	Set Limit As Private Long = 0L
+
+	alloc (bytes As Long) {
+		Set size As Long = bytes + 15L
+		size -= size % 16L
+		If (AlWindows.Free + size > AlWindows.Limit) Grow(size)
+		Set result As Long = AlWindows.Free
+		AlWindows.Free = result + size
+		Return result
+	} As Long
+
+	Grow (size As Long) {
+		Set block As Long = 8388608L
+		If (size > block) block = (size + 4095L) / 4096L * 4096L
+		Set address As Long = Unsafe.WinCall(Unsafe.Import(7L), 0L, block, 12288L, 4L)
+		If (address == 0L) {
+			Set unused As Long = Unsafe.WinCall(Unsafe.Import(0L), 137L)
+		}
+		AlWindows.Free = address
+		AlWindows.Limit = address + block
+	}
+
+	Set Started As Private Long = 0L
+
+	System_NowMs () {
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlWindows.NowBuf == 0L) AlWindows.NowBuf = Unsafe.Alloc(8L)
+		Set time As Long = AlWindows.NowBuf
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(22L), time)
+		Set res As Long = Unsafe.Load64(time) / 10000L - 11644473600000L
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return res
+	} As Long
+
+	Monotonic () {
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlWindows.MonoBuf == 0L) AlWindows.MonoBuf = Unsafe.Alloc(16L)
+		Set counter As Long = AlWindows.MonoBuf
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(23L), counter)
+		Set ignored As Long = Unsafe.WinCall(Unsafe.Import(24L), counter + 8L)
+		Set frequency As Long = Unsafe.Load64(counter + 8L)
+		Set res As Long = 0L
+		If (frequency > 0L) res = Unsafe.Load64(counter) * 1000L / frequency
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return res
+	} As Long
+
+	System_UptimeMs () {
+		If (AlWindows.Started == 0L) AlWindows.Started = Monotonic()
+		Return Monotonic() - AlWindows.Started
+	} As Long
+
+	System_Sleep (ms As Long) {
+		If (ms > 0L) {
+			Unsafe.GcSafeEnter()
+			Set unused As Long = Unsafe.WinCall(Unsafe.Import(25L), ms)
+			Unsafe.GcSafeExit()
+		}
+	}
+
+	System_CpuCount () {
+		Set info As Long = Unsafe.Alloc(64L)
+		Set unused As Long = Unsafe.WinCall(Unsafe.Import(26L), info)
+		Set offset As Long = 32L
+		If (Unsafe.Arch() == 1L) offset = 20L
+		Set count As Long = Unsafe.Load32(info + offset)
+		If (count <= 0L) Return 1L
+		Return count
+	} As Long
+
+	System_OsName () {
+		Return "Windows"
+	} As String
+
+	System_NewLine () {
+		Return Text.FromCode(13) + Text.FromCode(10)
+	} As String
+
+	System_Architecture () {
+		Return AlRuntime.ArchitectureName()
+	} As String
+
+	System_Target () {
+		Return "windows-" + AlRuntime.ArchitectureName()
+	} As String
+
+	System_GetEnv (name As String) {
+		Set p As Long = Unsafe.AddressOf(name)
+		Set n As Long = Unsafe.Load64(p)
+		Set wide As Long = Unsafe.Alloc(2L * n + 2L)
+		For (i As Integer In Range(n As Integer)) {
+			Unsafe.Store16(wide + 2L * i, Unsafe.Load16(p + 8L + 2L * i))
+		}
+		Set value As Long = Unsafe.Alloc(16384L)
+		Set length As Long = Low(Unsafe.WinCall(Unsafe.Import(20L), wide, value, 8192L))
+		If (length == 0L Or length >= 8192L) Return 0L
+		Return Unsafe.AddressOf(FromWide(value, length))
+	} As Long
+
+	args () {
+		Set line As Long = Unsafe.WinCall(Unsafe.Import(21L))
+		Set n As Long = 0L
+		While (Unsafe.Load16(line + 2L * n) != 0L) n += 1L
+		Set result As List As String
+		Set current As Long = Unsafe.Alloc(2L * n + 4L)
+		Set count As Long = 0L
+		Set i As Long = 0L
+		While (i < n) {
+			While (i < n) {
+				If (Unsafe.Load16(line + 2L * i) != 32L And Unsafe.Load16(line + 2L * i) != 9L) Break
+				i += 1L
+			}
+			If (i >= n) Break
+			Set k As Long = 0L
+			Set quoted As Boolean = False
+			While (i < n) {
+				Set c As Long = Unsafe.Load16(line + 2L * i)
+				If (Not quoted And (c == 32L Or c == 9L)) Break
+				Set slashes As Long = 0L
+				While (i < n) {
+					If (Unsafe.Load16(line + 2L * i) != 92L) Break
+					slashes += 1L
+					i += 1L
+				}
+				Set quote As Boolean = False
+				If (i < n) quote = Unsafe.Load16(line + 2L * i) == 34L
+				Set keep As Long = slashes
+				If (quote) keep = slashes / 2L
+				For (j As Integer In Range(keep As Integer)) {
+					Unsafe.Store16(current + 2L * k, 92L)
+					k += 1L
+				}
+				If (quote) {
+					If (slashes % 2L == 1L) {
+						Unsafe.Store16(current + 2L * k, 34L)
+						k += 1L
+					} Else {
+						quoted = Not quoted
+					}
+					i += 1L
+				} Else If (i < n) {
+					Unsafe.Store16(current + 2L * k, Unsafe.Load16(line + 2L * i))
+					k += 1L
+					i += 1L
+				}
+			}
+			If (count > 0L) result.Add(FromWide(current, k))
+			count += 1L
+		}
+		Return result
+	} As List As String
+
+	Fill () {
+		If (AlWindows.Input == 0L) AlWindows.Input = Unsafe.Alloc(4096L)
+		Set handle As Long = Handle(0L)
+		Set got As Long = Unsafe.Alloc(8L)
+		AlWindows.InputAt = 0L
+		AlWindows.InputLength = 0L
+		If (IsConsole(handle)) {
+			Set wide As Long = Unsafe.Alloc(2048L)
+			If (Low(Unsafe.WinCall(Unsafe.Import(5L), handle, wide, 1024L, got, 0L)) == 0L) Return
+			Set text As String = FromWide(wide, Unsafe.Load32(got))
+			Set p As Long = Unsafe.AddressOf(text)
+			Set end As Long = p + 8L + 2L * Unsafe.Load64(p)
+			p += 8L
+			Set to As Long = AlWindows.Input
+			While (p < end) {
+				Set c As Long = Unsafe.Load16(p)
+				p += 2L
+				If (c >= 55296L And c < 56320L And p < end) {
+					c = 65536L + (c - 55296L) * 1024L + (Unsafe.Load16(p) - 56320L)
+					p += 2L
+				}
+				to = AlRuntime.PutCode(to, c)
+			}
+			AlWindows.InputLength = to - AlWindows.Input
+		} Else {
+			If (Low(Unsafe.WinCall(Unsafe.Import(3L), handle, AlWindows.Input, 4096L, got, 0L)) == 0L) Return
+			AlWindows.InputLength = Unsafe.Load32(got)
+		}
+	}
+
+	InputByte () {
+		If (AlWindows.InputAt >= AlWindows.InputLength) {
+			Fill()
+			If (AlWindows.InputLength == 0L) Return -1L
+		}
+		Set c As Long = Unsafe.Load8(AlWindows.Input + AlWindows.InputAt)
+		AlWindows.InputAt = AlWindows.InputAt + 1L
+		Return c
+	} As Long
+
+	ReadInput (line As Boolean) {
+		Set capacity As Long = 256L
+		Set buffer As Long = Unsafe.Alloc(capacity)
+		Set n As Long = 0L
+		While (True) {
+			Set c As Long = InputByte()
+			If (c < 0L) {
+				If (line And n == 0L) Return 0L
+				Break
+			}
+			If (line And c == 10L) Break
+			If (n == capacity) {
+				Set bigger As Long = Unsafe.Alloc(capacity * 2L)
+				For (i As Integer In Range(n As Integer)) Unsafe.Store8(bigger + i, Unsafe.Load8(buffer + i))
+				buffer = bigger
+				capacity = capacity * 2L
+			}
+			Unsafe.Store8(buffer + n, c)
+			n += 1L
+		}
+		If (line And n > 0L) {
+			If (Unsafe.Load8(buffer + n - 1L) == 13L) n -= 1L
+		}
+		Return Unsafe.AddressOf(AlRuntime.FromUtf8(buffer, n))
+	} As Long
+
+	read_line () {
+		Return ReadInput(True)
+	} As Long
+
+	read_all () {
+		Return ReadInput(False)
+	} As Long
+
+	read_bytes (n As Long) {
+		Set buffer As Long = Unsafe.Alloc(n + 1L)
+		Set got As Long = 0L
+		While (got < n) {
+			Set c As Long = InputByte()
+			If (c < 0L) Break
+			Unsafe.Store8(buffer + got, c)
+			got += 1L
+		}
+		Return AlRuntime.FromUtf8(buffer, got)
+	} As String
+	exit (code As Long) {
+		While (True) {
+			Set unused As Long = Unsafe.WinCall(Unsafe.Import(0L), code)
+		}
+	}
+
+
+
+
+
+	InvalidHandle (handle As Long) {
+		If (Unsafe.Arch() == 1L) Return handle == 4294967295L
+		Return handle == -1L
+	} As Boolean
+
+	Utf8BytesHeap (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set end As Long = p + 8L + 2L * n
+		Set buffer As Long = AlHeap.AllocZero(3L * n + 1L)
+		Set to As Long = buffer
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = AlRuntime.PutCode(to, c)
+		}
+		Return buffer
+	} As Long
+
+	Utf8Bytes (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set end As Long = p + 8L + 2L * n
+		Set buffer As Long = Unsafe.Alloc(3L * n + 1L)
+		Set to As Long = buffer
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = AlRuntime.PutCode(to, c)
+		}
+		Return buffer
+	} As Long
+
+	Native_Load (name As String) {
+		Set h As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes(name))
+		If (h == 0L) Throw Error.Create("Cannot load the library " + name)
+		Return h
+	} As Long
+
+	Native_Symbol (handle As Long, name As String) {
+		Set p As Long = Unsafe.WinCall(Unsafe.Import(30L), handle, Utf8Bytes(name))
+		If (p == 0L) Throw Error.Create("The library has no function " + name)
+		Return p
+	} As Long
+
+
+
+
+
+
+
+
+
+
+
+
+	WideRaw (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set buf As Long = Unsafe.Alloc(2L * n + 4L)
+		Set i As Long = 0L
+		While (i < n) {
+			Unsafe.Store16(buf + 2L * i, Unsafe.Load16(p + 8L + 2L * i))
+			i += 1L
+		}
+		Return buf
+	} As Long
+
+	System_ExecutablePath () {
+		Set k32 As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("kernel32.dll"))
+		If (k32 == 0L) Return ""
+		Set fnModFile As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("GetModuleFileNameW"))
+		If (fnModFile == 0L) Return ""
+		Set wbuf As Long = Unsafe.Alloc(2048L)
+		Set n As Long = Low(Unsafe.WinCall(fnModFile, 0L, wbuf, 1020L))
+		If (n == 0L Or n >= 1020L) Return ""
+		For (i As Integer In Range(n As Integer)) {
+			If (Unsafe.Load16(wbuf + 2L * i) == 92L) Unsafe.Store16(wbuf + 2L * i, 47L)
+		}
+		Return FromWide(wbuf, n)
+	} As String
+
+	System_TempDir () {
+		Set addr As Long = System_GetEnv("TEMP")
+		If (addr == 0L) addr = System_GetEnv("TMP")
+		If (addr == 0L) Return "."
+		Set s As String = Unsafe.AsString(addr)
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set buf As Long = Unsafe.Alloc(2L * n + 2L)
+		For (i As Integer In Range(n As Integer)) {
+			Set c As Long = Unsafe.Load16(p + 8L + 2L * i)
+			If (c == 92L) c = 47L
+			Unsafe.Store16(buf + 2L * i, c)
+		}
+		Return FromWide(buf, n)
+	} As String
+
+	CopyRaw (src As Long, dst As Long, n As Long) {
+		Set i As Long = 0L
+		If (src % 8L == 0L And dst % 8L == 0L) {
+			While (i + 8L <= n) {
+				Unsafe.Store64(dst + i, Unsafe.Load64(src + i))
+				i += 8L
+			}
+		}
+		While (i < n) {
+			Unsafe.Store8(dst + i, Unsafe.Load8(src + i))
+			i += 1L
+		}
+	}
+
+	CStrLenB (p As Long) {
+		Set n As Long = 0L
+		While (Unsafe.Load8(p + n) != 0L) n += 1L
+		Return n
+	} As Long
+
+	AcquireShellSlot () {
+		If (AlWindows.ShellSlots == 0L) {
+			Set lp As Long = Unsafe.RtLockAddr()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			If (AlWindows.ShellSlots == 0L) {
+				Set pool As Long = Unsafe.Alloc(4L * 40L)
+				For (si As Integer In Range(4)) {
+					Set e As Long = pool + (si As Long) * 40L
+					Unsafe.Store64(e + 0L, 0L)
+					Unsafe.Store64(e + 8L, Unsafe.Alloc(65536L))
+					Unsafe.Store64(e + 16L, Unsafe.Alloc(4096L))
+					Unsafe.Store64(e + 24L, Unsafe.Alloc(8L))
+					Unsafe.Store64(e + 32L, Unsafe.Alloc(8L))
+				}
+				AlWindows.ShellSlots = pool
+			}
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+		}
+		Unsafe.MemFence()
+		Set i As Long = 0L
+		While (i < 4L) {
+			Set fl As Long = AlWindows.ShellSlots + i * 40L
+			If (Unsafe.AtomicCas64(fl, 0L, 1L) == 0L) Return fl
+			i += 1L
+		}
+		Return 0L
+	} As Long
+
+	ReleaseShellSlot (slot As Long) {
+		If (slot != 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(slot, 0L)
+		}
+	}
+
+	AcquireBgSlot () {
+		If (AlWindows.BgSlots == 0L) {
+			Set lp As Long = Unsafe.RtLockAddr()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			If (AlWindows.BgSlots == 0L) {
+				Set pool As Long = Unsafe.Alloc(8L * 48L)
+				For (bi As Integer In Range(8)) {
+					Set e As Long = pool + (bi As Long) * 48L
+					Unsafe.Store64(e + 0L, 0L)
+					Unsafe.Store64(e + 8L, Unsafe.Alloc(262144L))
+					Unsafe.Store64(e + 16L, Unsafe.Alloc(4096L))
+					Unsafe.Store64(e + 24L, Unsafe.Alloc(8L))
+					Unsafe.Store64(e + 32L, Unsafe.Alloc(8L))
+					Unsafe.Store64(e + 40L, Unsafe.Alloc(8L))
+				}
+				AlWindows.BgSlots = pool
+			}
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+		}
+		Unsafe.MemFence()
+		Set i As Long = 0L
+		While (i < 8L) {
+			Set fl As Long = AlWindows.BgSlots + i * 48L
+			If (Unsafe.AtomicCas64(fl, 0L, 1L) == 0L) Return fl
+			i += 1L
+		}
+		Return 0L
+	} As Long
+
+	ReleaseBgSlot (slot As Long) {
+		If (slot != 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(slot, 0L)
+		}
+	}
+
+	AcquireSockLp () {
+		If (AlWindows.SockLpSlots == 0L) {
+			Set lp As Long = Unsafe.RtLockAddr()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			If (AlWindows.SockLpSlots == 0L) AlWindows.SockLpSlots = Unsafe.Alloc(16L * 16L)
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+		}
+		Unsafe.MemFence()
+		Set i As Long = 0L
+		While (i < 16L) {
+			Set fl As Long = AlWindows.SockLpSlots + i * 16L
+			If (Unsafe.AtomicCas64(fl, 0L, 1L) == 0L) Return fl
+			i += 1L
+		}
+		Return 0L
+	} As Long
+
+	ReleaseSockLp (slot As Long) {
+		If (slot != 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(slot, 0L)
+		}
+	}
+
+	Process_RunShell (cmd As String) {
+		AlWindows.ProcOut = ""
+		AlWindows.ProcExit = -1
+		Set k32 As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("kernel32.dll"))
+		If (k32 == 0L) {
+			AlWindows.ProcOut = "Process: cannot load kernel32.dll"
+			Return False
+		}
+		Set fnCreatePipe As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreatePipe"))
+		Set fnSetHandleInfo As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("SetHandleInformation"))
+		Set fnCreateProcessW As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreateProcessW"))
+		Set fnWait As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("WaitForSingleObject"))
+		Set fnExitCode As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("GetExitCodeProcess"))
+		If (fnCreatePipe == 0L Or fnSetHandleInfo == 0L Or fnCreateProcessW == 0L Or fnWait == 0L Or fnExitCode == 0L) {
+			AlWindows.ProcOut = "Process: missing Win32 process APIs"
+			Return False
+		}
+		Set ptr As Long = PtrSize()
+		Set saSize As Long = 12L
+		If (ptr == 8L) saSize = 24L
+		Set sa As Long = Unsafe.Alloc(saSize)
+		Unsafe.Store32(sa, saSize)
+		Unsafe.Store32(sa + 2L * ptr, 1L)
+
+		Set pRead As Long = Unsafe.Alloc(8L)
+		Set pWrite As Long = Unsafe.Alloc(8L)
+		If (Low(Unsafe.WinCall(fnCreatePipe, pRead, pWrite, sa, 0L)) == 0L) {
+			AlWindows.ProcOut = "Process: CreatePipe() failed"
+			Return False
+		}
+		Set rfd As Long = LoadPtr(pRead)
+		Set wfd As Long = LoadPtr(pWrite)
+		Set u1 As Long = Unsafe.WinCall(fnSetHandleInfo, rfd, 1L, 0L)
+
+		Set siSize As Long = 68L
+		Set flagsOff As Long = 44L
+		Set showOff As Long = 48L
+		Set inOff As Long = 56L
+		Set outOff As Long = 60L
+		Set errOff As Long = 64L
+		If (ptr == 8L) {
+			siSize = 104L
+			flagsOff = 60L
+			showOff = 64L
+			inOff = 80L
+			outOff = 88L
+			errOff = 96L
+		}
+		Set si As Long = Unsafe.Alloc(siSize)
+		Unsafe.Store32(si, siSize)
+		Unsafe.Store32(si + flagsOff, 257L)
+		Unsafe.Store16(si + showOff, 0L)
+		StorePtr(si + inOff, 0L)
+		StorePtr(si + outOff, wfd)
+		StorePtr(si + errOff, wfd)
+
+		Set pi As Long = Unsafe.Alloc(2L * ptr + 8L)
+		Set shellCmd As String = "cmd.exe /s /c \"" + cmd + "\""
+		Set okP As Long = Unsafe.WinCall(fnCreateProcessW, 0L, WideRaw(shellCmd), 0L, 0L, 1L, 134217728L, 0L, 0L, si, pi)
+		Close(wfd)
+		If (Low(okP) == 0L) {
+			Close(rfd)
+			AlWindows.ProcOut = "Process: CreateProcessW() failed for: " + cmd
+			Return False
+		}
+		Set hProc As Long = LoadPtr(pi)
+		Set hThread As Long = LoadPtr(pi + ptr)
+
+		Set shSlot As Long = AcquireShellSlot()
+		Set buf As Long = 0L
+		Set drain As Long = 0L
+		Set gotPtr As Long = 0L
+		Set codePtr As Long = 0L
+		If (shSlot != 0L) {
+			buf = Unsafe.Load64(shSlot + 8L)
+			drain = Unsafe.Load64(shSlot + 16L)
+			gotPtr = Unsafe.Load64(shSlot + 24L)
+			codePtr = Unsafe.Load64(shSlot + 32L)
+		} Else {
+			buf = Unsafe.Alloc(65536L)
+			drain = Unsafe.Alloc(4096L)
+			gotPtr = Unsafe.Alloc(8L)
+			codePtr = Unsafe.Alloc(8L)
+		}
+		Set cap As Long = 65536L
+		Set maxCap As Long = 16777216L
+		Set dynBuf As Long = 0L
+		Set activeBuf As Long = buf
+		Set total As Long = 0L
+		While (True) {
+			If (total == cap And cap < maxCap) {
+				Set newCap As Long = cap * 2L
+				If (newCap > maxCap) newCap = maxCap
+				If (dynBuf == 0L) {
+					dynBuf = AlHeap.Alloc(newCap)
+					CopyRaw(buf, dynBuf, total)
+				} Else {
+					dynBuf = AlHeap.Realloc(dynBuf, newCap)
+				}
+				activeBuf = dynBuf
+				cap = newCap
+			}
+			Unsafe.Store64(gotPtr, 0L)
+			If (total < cap) {
+				Set okR As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, activeBuf + total, cap - total, gotPtr, 0L))
+				Set nr As Long = Unsafe.Load32(gotPtr)
+				If (okR == 0L Or nr == 0L) Break
+				total += nr
+			} Else {
+				Set okD As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, drain, 4096L, gotPtr, 0L))
+				Set nd As Long = Unsafe.Load32(gotPtr)
+				If (okD == 0L Or nd == 0L) Break
+			}
+		}
+		Close(rfd)
+		Set wu As Long = Unsafe.WinCall(fnWait, hProc, 4294967295L)
+		Set eu As Long = Unsafe.WinCall(fnExitCode, hProc, codePtr)
+		AlWindows.ProcExit = Unsafe.Load32(codePtr) As Integer
+		Close(hThread)
+		Close(hProc)
+		AlWindows.ProcOut = AlRuntime.FromUtf8(activeBuf, total)
+		If (dynBuf != 0L) AlHeap.Free(dynBuf)
+		ReleaseShellSlot(shSlot)
+		Return AlWindows.ProcExit == 0
+	} As Boolean
+
+	Process_LastExit () {
+		Return AlWindows.ProcExit
+	} As Integer
+
+	Process_LastOutput () {
+		Return AlWindows.ProcOut
+	} As String
+
+	RandomSeed () {
+		Set a As Long = System_NowMs()
+		Set b As Long = Monotonic()
+		Return Bits.And(Bits.Xor(a, b * 1000003L), 4294967295L)
+	} As Long
+
+	QuoteWinArg (arg As String) {
+		If (arg.Length() > 0 And Not arg.Contains(" ") And Not arg.Contains("\t") And Not arg.Contains("\"")) Return arg
+		Set out As String = "\""
+		Set bs As Integer = 0
+		For (i As Integer In Range(arg.Length())) {
+			Set c As Integer = arg.Code(i)
+			If (c == 92) {
+				bs += 1
+			} Else If (c == 34) {
+				For (j As Integer In Range(bs * 2 + 1)) out = out + "\\"
+				out = out + "\""
+				bs = 0
+			} Else {
+				For (k As Integer In Range(bs)) out = out + "\\"
+				out = out + Text.FromCode(c)
+				bs = 0
+			}
+		}
+		For (m As Integer In Range(bs * 2)) out = out + "\\"
+		Return out + "\""
+	} As String
+
+	Process_Exec (exe As String, args As Link As List As String, outBox As Link As List As String) {
+		outBox.Clear()
+		Set k32 As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("kernel32.dll"))
+		If (k32 == 0L) {
+			outBox.Add("Process.Exec: cannot load kernel32.dll")
+			Return -1
+		}
+		Set fnCreatePipe As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreatePipe"))
+		Set fnSetHandleInfo As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("SetHandleInformation"))
+		Set fnCreateProcessW As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreateProcessW"))
+		Set fnWait As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("WaitForSingleObject"))
+		Set fnExitCode As Long = Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("GetExitCodeProcess"))
+		If (fnCreatePipe == 0L Or fnSetHandleInfo == 0L Or fnCreateProcessW == 0L Or fnWait == 0L Or fnExitCode == 0L) {
+			outBox.Add("Process.Exec: missing Win32 APIs")
+			Return -1
+		}
+		Set cmdLine As String = QuoteWinArg(exe)
+		For (a As String In args) cmdLine = cmdLine + " " + QuoteWinArg(a)
+		Set ptr As Long = PtrSize()
+		Set saSize As Long = 12L
+		If (ptr == 8L) saSize = 24L
+		Set sa As Long = AlHeap.AllocZero(saSize)
+		Unsafe.Store32(sa, saSize)
+		Unsafe.Store32(sa + 2L * ptr, 1L)
+		Set pRead As Long = AlHeap.AllocZero(8L)
+		Set pWrite As Long = AlHeap.AllocZero(8L)
+		If (Low(Unsafe.WinCall(fnCreatePipe, pRead, pWrite, sa, 0L)) == 0L) {
+			AlHeap.Free(sa)
+			AlHeap.Free(pRead)
+			AlHeap.Free(pWrite)
+			outBox.Add("Process.Exec: CreatePipe() failed")
+			Return -1
+		}
+		Set rfd As Long = LoadPtr(pRead)
+		Set wfd As Long = LoadPtr(pWrite)
+		AlHeap.Free(sa)
+		AlHeap.Free(pRead)
+		AlHeap.Free(pWrite)
+		Set u1 As Long = Unsafe.WinCall(fnSetHandleInfo, rfd, 1L, 0L)
+		Set siSize As Long = 68L
+		Set flagsOff As Long = 44L
+		Set showOff As Long = 48L
+		Set inOff As Long = 56L
+		Set outOff As Long = 60L
+		Set errOff As Long = 64L
+		If (ptr == 8L) {
+			siSize = 104L
+			flagsOff = 60L
+			showOff = 64L
+			inOff = 80L
+			outOff = 88L
+			errOff = 96L
+		}
+		Set si As Long = AlHeap.AllocZero(siSize)
+		Unsafe.Store32(si, siSize)
+		Unsafe.Store32(si + flagsOff, 257L)
+		Unsafe.Store16(si + showOff, 0L)
+		StorePtr(si + inOff, 0L)
+		StorePtr(si + outOff, wfd)
+		StorePtr(si + errOff, wfd)
+		Set pi As Long = AlHeap.AllocZero(2L * ptr + 8L)
+		Set okP As Long = Unsafe.WinCall(fnCreateProcessW, 0L, WideRaw(cmdLine), 0L, 0L, 1L, 134217728L, 0L, 0L, si, pi)
+		Close(wfd)
+		AlHeap.Free(si)
+		If (Low(okP) == 0L) {
+			Close(rfd)
+			AlHeap.Free(pi)
+			outBox.Add("Process.Exec: CreateProcessW() failed")
+			Return -1
+		}
+		Set hProc As Long = LoadPtr(pi)
+		Set hThread As Long = LoadPtr(pi + ptr)
+		AlHeap.Free(pi)
+		Set cap As Long = 65536L
+		Set maxCap As Long = 16777216L
+		Set buf As Long = AlHeap.Alloc(cap)
+		Set drain As Long = AlHeap.Alloc(4096L)
+		Set gotPtr As Long = AlHeap.AllocZero(8L)
+		Set codePtr As Long = AlHeap.AllocZero(8L)
+		Set total As Long = 0L
+		While (True) {
+			If (total == cap And cap < maxCap) {
+				Set newCap As Long = cap * 2L
+				If (newCap > maxCap) newCap = maxCap
+				buf = AlHeap.Realloc(buf, newCap)
+				cap = newCap
+			}
+			Unsafe.Store64(gotPtr, 0L)
+			If (total < cap) {
+				Set okR As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, buf + total, cap - total, gotPtr, 0L))
+				Set nr As Long = Unsafe.Load32(gotPtr)
+				If (okR == 0L Or nr == 0L) Break
+				total += nr
+			} Else {
+				Set okD As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, drain, 4096L, gotPtr, 0L))
+				Set nd As Long = Unsafe.Load32(gotPtr)
+				If (okD == 0L Or nd == 0L) Break
+			}
+		}
+		Close(rfd)
+		Set wu As Long = Unsafe.WinCall(fnWait, hProc, 4294967295L)
+		Set eu As Long = Unsafe.WinCall(fnExitCode, hProc, codePtr)
+		Set ec As Integer = Unsafe.Load32(codePtr) As Integer
+		Close(hThread)
+		Close(hProc)
+		Set outText As String = AlRuntime.FromUtf8(buf, total)
+		AlHeap.Free(buf)
+		AlHeap.Free(drain)
+		AlHeap.Free(gotPtr)
+		AlHeap.Free(codePtr)
+		outBox.Add(outText)
+		Return ec
+	} As Integer
+
+	EnsureWinThFns () {
+		If (AlWindows.WThFns != 0L) Return True
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlWindows.WThFns != 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+			Return True
+		}
+		Set k32 As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("kernel32.dll"))
+		If (k32 == 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+			Return False
+		}
+		Set t As Long = Unsafe.Alloc(9L * 8L)
+		Unsafe.Store64(t + 0L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreateThread")))
+		Unsafe.Store64(t + 8L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("WaitForSingleObject")))
+		Unsafe.Store64(t + 16L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CloseHandle")))
+		Unsafe.Store64(t + 24L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreatePipe")))
+		Unsafe.Store64(t + 32L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("SetHandleInformation")))
+		Unsafe.Store64(t + 40L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("CreateProcessW")))
+		Unsafe.Store64(t + 48L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("GetExitCodeProcess")))
+		Unsafe.Store64(t + 56L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("PeekNamedPipe")))
+		Unsafe.Store64(t + 64L, Unsafe.WinCall(Unsafe.Import(30L), k32, Utf8Bytes("TerminateProcess")))
+		AlWindows.WThFns = t
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return True
+	} As Boolean
+
+	WThFn (idx As Long) {
+		Return Unsafe.Load64(AlWindows.WThFns + 8L * idx)
+	} As Long
+
+	AlThreadSys_SpawnNative_L (statePtr As Long) {
+		If (Unsafe.Arch() == 1L) Return -1L
+		If (Not EnsureWinThFns()) Return -1L
+		Set fnCreate As Long = WThFn(0L)
+		If (fnCreate == 0L) Return -1L
+		Set ctx As Long = Unsafe.Alloc(24L)
+		Unsafe.Store64(ctx + 0L, Unsafe.ThreadEntryAddr())
+		Unsafe.Store64(ctx + 8L, statePtr)
+		Unsafe.Store64(ctx + 16L, Unsafe.Load64(statePtr + 88L))
+		Unsafe.Store64(statePtr + 72L, ctx)
+		Unsafe.MemFence()
+		Set sPtr As Long = Unsafe.Load64(statePtr + 88L)
+		Unsafe.Store64(sPtr + 24L, 2L)
+		Unsafe.Store64(sPtr + 32L, 0L)
+		Unsafe.MemFence()
+		Set h As Long = Unsafe.WinCall(fnCreate, 0L, 2097152L, Unsafe.WinThreadThunkAddr(), ctx, 0L, 0L)
+		If (h == 0L) Return -1L
+		Unsafe.Store64(statePtr + 48L, h)
+		Return 0L
+	} As Long
+
+	AlThreadSys_JoinNative_L (statePtr As Long) {
+		If (Not EnsureWinThFns()) Return
+		Set h As Long = Unsafe.Load64(statePtr + 48L)
+		If (h != 0L) {
+			Unsafe.GcSafeEnter()
+			Set uw As Long = Unsafe.WinCall(WThFn(1L), h, 4294967295L)
+			Unsafe.GcSafeExit()
+			Set uc As Long = Unsafe.WinCall(WThFn(2L), h)
+			Unsafe.Store64(statePtr + 48L, 0L)
+		}
+	}
+
+	AlThreadSys_CancelBg_L (statePtr As Long) {
+		Unsafe.Store64(statePtr + 16L, 1L)
+		Unsafe.MemFence()
+		If (AlWindows.WThFns == 0L) Return
+		Set hProc As Long = Unsafe.Load64(statePtr + 8L)
+		If (hProc != 0L And WThFn(8L) != 0L) {
+			Set ut As Long = Unsafe.WinCall(WThFn(8L), hProc, 130L)
+		}
+	}
+
+	AlThreadSys_RunBg (cmd As String, statePtr As Long) {
+		If (Not EnsureWinThFns()) Return -1
+		Set fnCreatePipe As Long = WThFn(3L)
+		Set fnSetInfo As Long = WThFn(4L)
+		Set fnCreateProc As Long = WThFn(5L)
+		Set fnWait As Long = WThFn(1L)
+		Set fnExit As Long = WThFn(6L)
+		Set fnPeek As Long = WThFn(7L)
+		Set fnTerm As Long = WThFn(8L)
+		If (fnCreatePipe == 0L Or fnCreateProc == 0L Or fnPeek == 0L) Return -1
+		Set ptr As Long = PtrSize()
+		Set saSize As Long = 12L
+		If (ptr == 8L) saSize = 24L
+		Set sa As Long = Unsafe.Alloc(saSize)
+		Unsafe.Store32(sa, saSize)
+		Unsafe.Store32(sa + 2L * ptr, 1L)
+		Set pRead As Long = Unsafe.Alloc(8L)
+		Set pWrite As Long = Unsafe.Alloc(8L)
+		If (Low(Unsafe.WinCall(fnCreatePipe, pRead, pWrite, sa, 0L)) == 0L) Return -1
+		Set rfd As Long = LoadPtr(pRead)
+		Set wfd As Long = LoadPtr(pWrite)
+		Set u1 As Long = Unsafe.WinCall(fnSetInfo, rfd, 1L, 0L)
+		Set siSize As Long = 68L
+		Set flagsOff As Long = 44L
+		Set showOff As Long = 48L
+		Set inOff As Long = 56L
+		Set outOff As Long = 60L
+		Set errOff As Long = 64L
+		If (ptr == 8L) {
+			siSize = 104L
+			flagsOff = 60L
+			showOff = 64L
+			inOff = 80L
+			outOff = 88L
+			errOff = 96L
+		}
+		Set si As Long = Unsafe.Alloc(siSize)
+		Unsafe.Store32(si, siSize)
+		Unsafe.Store32(si + flagsOff, 257L)
+		Unsafe.Store16(si + showOff, 0L)
+		StorePtr(si + inOff, 0L)
+		StorePtr(si + outOff, wfd)
+		StorePtr(si + errOff, wfd)
+		Set pi As Long = Unsafe.Alloc(2L * ptr + 8L)
+		Set shellCmd As String = "cmd.exe /s /c \"" + cmd + "\""
+		Set okP As Long = Unsafe.WinCall(fnCreateProc, 0L, WideRaw(shellCmd), 0L, 0L, 1L, 134217728L, 0L, 0L, si, pi)
+		Close(wfd)
+		If (Low(okP) == 0L) {
+			Close(rfd)
+			Set errB As Long = Utf8BytesHeap("ProcessJob: CreateProcessW failed")
+			Unsafe.Store64(statePtr + 32L, errB)
+			Unsafe.Store64(statePtr + 56L, CStrLenB(errB))
+			Return -1
+		}
+		Set hProc As Long = LoadPtr(pi)
+		Set hThread As Long = LoadPtr(pi + ptr)
+		Unsafe.Store64(statePtr + 8L, hProc)
+		Unsafe.MemFence()
+		Set bgSlot As Long = AcquireBgSlot()
+		Set buf As Long = 0L
+		Set drain As Long = 0L
+		Set gotPtr As Long = 0L
+		Set availPtr As Long = 0L
+		Set codePtr As Long = 0L
+		If (bgSlot != 0L) {
+			buf = Unsafe.Load64(bgSlot + 8L)
+			drain = Unsafe.Load64(bgSlot + 16L)
+			gotPtr = Unsafe.Load64(bgSlot + 24L)
+			availPtr = Unsafe.Load64(bgSlot + 32L)
+			codePtr = Unsafe.Load64(bgSlot + 40L)
+		} Else {
+			buf = Unsafe.Alloc(262144L)
+			drain = Unsafe.Alloc(4096L)
+			gotPtr = Unsafe.Alloc(8L)
+			availPtr = Unsafe.Alloc(8L)
+			codePtr = Unsafe.Alloc(8L)
+		}
+		Set cap As Long = 262144L
+		Set maxCap As Long = 16777216L
+		Set dynBuf As Long = 0L
+		Set activeBuf As Long = buf
+		Set total As Long = 0L
+		Set wasCancelled As Boolean = False
+		While (True) {
+			If (Unsafe.Load64(statePtr + 16L) != 0L) {
+				Set ut As Long = Unsafe.WinCall(fnTerm, hProc, 130L)
+				wasCancelled = True
+				Break
+			}
+			Unsafe.Store32(availPtr, 0L)
+			If (Low(Unsafe.WinCall(fnPeek, rfd, 0L, 0L, 0L, availPtr, 0L)) == 0L) Break
+			Set av As Long = Unsafe.Load32(availPtr)
+			If (av > 0L) {
+				If (total == cap And cap < maxCap) {
+					Set newCap As Long = cap * 2L
+					If (newCap > maxCap) newCap = maxCap
+					If (dynBuf == 0L) {
+						dynBuf = AlHeap.Alloc(newCap)
+						CopyRaw(buf, dynBuf, total)
+					} Else {
+						dynBuf = AlHeap.Realloc(dynBuf, newCap)
+					}
+					activeBuf = dynBuf
+					cap = newCap
+				}
+				Unsafe.Store64(gotPtr, 0L)
+				If (total < cap) {
+					Set want As Long = cap - total
+					If (av < want) want = av
+					Set okR As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, activeBuf + total, want, gotPtr, 0L))
+					Set nr As Long = Unsafe.Load32(gotPtr)
+					If (okR == 0L Or nr == 0L) Break
+					total += nr
+				} Else {
+					Set okD As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), rfd, drain, 4096L, gotPtr, 0L))
+					If (okD == 0L) Break
+				}
+			} Else {
+				System_Sleep(10L)
+			}
+		}
+		Close(rfd)
+		Set wu As Long = Unsafe.WinCall(fnWait, hProc, 2000L)
+		Set eu As Long = Unsafe.WinCall(fnExit, hProc, codePtr)
+		Set ec As Integer = Unsafe.Load32(codePtr) As Integer
+		If (wasCancelled) ec = 130
+		Unsafe.Store64(statePtr + 8L, 0L)
+		Unsafe.MemFence()
+		Close(hThread)
+		Close(hProc)
+		Set outBuf As Long = 0L
+		If (total > 0L) {
+			outBuf = AlHeap.Alloc(total + 1L)
+			CopyRaw(activeBuf, outBuf, total)
+			Unsafe.Store8(outBuf + total, 0L)
+		}
+		If (dynBuf != 0L) AlHeap.Free(dynBuf)
+		ReleaseBgSlot(bgSlot)
+		Unsafe.Store64(statePtr + 32L, outBuf)
+		Unsafe.Store64(statePtr + 56L, total)
+		Unsafe.Store64(statePtr + 24L, ec As Long)
+		Return ec
+	} As Integer
+
+
+
+
+
+
+
+	EnsureWs () {
+		If (AlWindows.WsFns != 0L) Return True
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlWindows.WsFns != 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+			Return True
+		}
+		Set ws As Long = Unsafe.WinCall(Unsafe.Import(29L), Utf8Bytes("ws2_32.dll"))
+		If (ws == 0L) {
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+			Return False
+		}
+		Set t As Long = Unsafe.Alloc(14L * 8L)
+		Unsafe.Store64(t + 0L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("WSAStartup")))
+		Unsafe.Store64(t + 8L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("socket")))
+		Unsafe.Store64(t + 16L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("bind")))
+		Unsafe.Store64(t + 24L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("listen")))
+		Unsafe.Store64(t + 32L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("accept")))
+		Unsafe.Store64(t + 40L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("connect")))
+		Unsafe.Store64(t + 48L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("send")))
+		Unsafe.Store64(t + 56L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("recv")))
+		Unsafe.Store64(t + 64L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("sendto")))
+		Unsafe.Store64(t + 72L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("recvfrom")))
+		Unsafe.Store64(t + 80L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("setsockopt")))
+		Unsafe.Store64(t + 88L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("ioctlsocket")))
+		Unsafe.Store64(t + 96L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("closesocket")))
+		Unsafe.Store64(t + 104L, Unsafe.WinCall(Unsafe.Import(30L), ws, Utf8Bytes("WSAGetLastError")))
+		Set wsa As Long = Unsafe.Alloc(408L)
+		Set rcW As Long = Unsafe.WinCall(Unsafe.Load64(t + 0L), 514L, wsa)
+		If (Low(rcW) == 0L) AlWindows.WsFns = t
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return AlWindows.WsFns != 0L
+	} As Boolean
+
+	WsFn (idx As Long) {
+		Return Unsafe.Load64(AlWindows.WsFns + 8L * idx)
+	} As Long
+
+	WsFillAddr (buf As Long, ip As String, port As Integer) {
+		Unsafe.Store64(buf, 0L)
+		Unsafe.Store64(buf + 8L, 0L)
+		Unsafe.Store16(buf, 2L)
+		Unsafe.Store8(buf + 2L, Bits.And(Bits.ShiftRight(port, 8), 255) As Long)
+		Unsafe.Store8(buf + 3L, Bits.And(port, 255) As Long)
+		If (ip == "" Or ip == "0.0.0.0" Or ip == "*") Return True
+		Set parts As List As String = ip.Split(".")
+		If (parts.Count() != 4) Return False
+		For (i As Integer In Range(4)) {
+			Set oct As Integer = 0
+			Try { oct = parts[i].Trim() As Integer } Catch (e As Error) { Return False }
+			If (oct < 0 Or oct > 255) Return False
+			Unsafe.Store8(buf + 4L + (i As Long), oct As Long)
+		}
+		Return True
+	} As Boolean
+
+	AlSocketSys_Open (isUdp As Integer, nonBlock As Integer) {
+		If (Not EnsureWs()) Return -1L
+		Set stype As Long = 1L
+		If (isUdp != 0) stype = 2L
+		Set s As Long = Unsafe.WinCall(WsFn(1L), 2L, stype, 0L)
+		If (InvalidHandle(s)) Return -1L
+		If (nonBlock != 0) AlSocketSys_SetNonBlocking_L(s, True)
+		Return s
+	} As Long
+
+	AlSocketSys_SetReuseAddr_L (s As Long, on As Integer) {
+		If (Not EnsureWs()) Return False
+		Set v As Long = Unsafe.Alloc(8L)
+		Unsafe.Store32(v, on As Long)
+		Return Low(Unsafe.WinCall(WsFn(10L), s, 65535L, 4L, v, 4L)) == 0L
+	} As Boolean
+
+	AlSocketSys_SetNonBlocking_L (s As Long, on As Boolean) {
+		If (Not EnsureWs()) Return False
+		Set mode As Long = Unsafe.Alloc(8L)
+		If (on) Unsafe.Store32(mode, 1L)
+		Return Low(Unsafe.WinCall(WsFn(11L), s, -2147195266L, mode)) == 0L
+	} As Boolean
+
+	AlSocketSys_Bind_L (s As Long, ip As String, port As Integer) {
+		If (Not EnsureWs()) Return False
+		Set addr As Long = Unsafe.Alloc(16L)
+		If (Not WsFillAddr(addr, ip, port)) Return False
+		Return Low(Unsafe.WinCall(WsFn(2L), s, addr, 16L)) == 0L
+	} As Boolean
+
+	AlSocketSys_Listen_L (s As Long, backlog As Integer) {
+		If (Not EnsureWs()) Return False
+		Return Low(Unsafe.WinCall(WsFn(3L), s, backlog As Long)) == 0L
+	} As Boolean
+
+	AlSocketSys_Accept_L (s As Long) {
+		If (Not EnsureWs()) Return -1L
+		Unsafe.GcSafeEnter()
+		Set c As Long = Unsafe.WinCall(WsFn(4L), s, 0L, 0L)
+		Unsafe.GcSafeExit()
+		If (InvalidHandle(c)) Return -1L
+		Return c
+	} As Long
+
+	AlSocketSys_Connect_L (s As Long, ip As String, port As Integer) {
+		If (Not EnsureWs()) Return False
+		Set addr As Long = Unsafe.Alloc(16L)
+		If (Not WsFillAddr(addr, ip, port)) Return False
+		Unsafe.GcSafeEnter()
+		Set r As Long = Low(Unsafe.WinCall(WsFn(5L), s, addr, 16L))
+		Unsafe.GcSafeExit()
+		If (r == 0L) Return True
+		Return Low(Unsafe.WinCall(WsFn(13L))) == 10035L
+	} As Boolean
+
+	AlSocketSys_Send_L (s As Long, buf As Long, len As Integer) {
+		If (Not EnsureWs()) Return -1
+		Return Unsafe.WinCall(WsFn(6L), s, buf, len As Long, 0L) As Integer
+	} As Integer
+
+	AlSocketSys_Recv_L (s As Long, buf As Long, len As Integer) {
+		If (Not EnsureWs()) Return -1
+		Unsafe.GcSafeEnter()
+		Set r As Long = Unsafe.WinCall(WsFn(7L), s, buf, len As Long, 0L)
+		Unsafe.GcSafeExit()
+		Return r As Integer
+	} As Integer
+
+	AlSocketSys_SendTo_L (s As Long, buf As Long, len As Integer, ip As String, port As Integer) {
+		If (Not EnsureWs()) Return -1
+		Set addr As Long = Unsafe.Alloc(16L)
+		If (Not WsFillAddr(addr, ip, port)) Return -1
+		Return Unsafe.WinCall(WsFn(8L), s, buf, len As Long, 0L, addr, 16L) As Integer
+	} As Integer
+
+	AlSocketSys_RecvFrom_L (s As Long, buf As Long, len As Integer, outAddr16 As Long) {
+		If (Not EnsureWs()) Return -1
+		Set slot As Long = AcquireSockLp()
+		Set lp As Long = 0L
+		If (slot != 0L) {
+			lp = slot + 8L
+		} Else {
+			lp = Unsafe.Alloc(8L)
+		}
+		Unsafe.Store32(lp, 16L)
+		Unsafe.GcSafeEnter()
+		Set r As Long = Unsafe.WinCall(WsFn(9L), s, buf, len As Long, 0L, outAddr16, lp)
+		Unsafe.GcSafeExit()
+		ReleaseSockLp(slot)
+		Return r As Integer
+	} As Integer
+
+	AlSocketSys_Close_L (s As Long) {
+		If (EnsureWs() And s >= 0L) {
+			Set u As Long = Unsafe.WinCall(WsFn(12L), s)
+		}
+	}
+
+	Set UnusedPipeReadBuf As Private Long = 0L
+
+	Pipe_Start (cmd As String) {
+		If (Not EnsureWinThFns()) Return 0L
+		Set fnCreatePipe As Long = WThFn(3L)
+		Set fnSetInfo As Long = WThFn(4L)
+		Set fnCreateProc As Long = WThFn(5L)
+		If (fnCreatePipe == 0L Or fnCreateProc == 0L) Return 0L
+		Set ptr As Long = PtrSize()
+		Set saSize As Long = 12L
+		If (ptr == 8L) saSize = 24L
+		Set sa As Long = Unsafe.Alloc(saSize)
+		Unsafe.Store32(sa, saSize)
+		Unsafe.Store32(sa + 2L * ptr, 1L)
+		Set pInR As Long = Unsafe.Alloc(8L)
+		Set pInW As Long = Unsafe.Alloc(8L)
+		If (Low(Unsafe.WinCall(fnCreatePipe, pInR, pInW, sa, 0L)) == 0L) Return 0L
+		Set inR As Long = LoadPtr(pInR)
+		Set inW As Long = LoadPtr(pInW)
+		Set u1 As Long = Unsafe.WinCall(fnSetInfo, inW, 1L, 0L)
+		Set pOutR As Long = Unsafe.Alloc(8L)
+		Set pOutW As Long = Unsafe.Alloc(8L)
+		If (Low(Unsafe.WinCall(fnCreatePipe, pOutR, pOutW, sa, 0L)) == 0L) {
+			Close(inR)
+			Close(inW)
+			Return 0L
+		}
+		Set outR As Long = LoadPtr(pOutR)
+		Set outW As Long = LoadPtr(pOutW)
+		Set u2 As Long = Unsafe.WinCall(fnSetInfo, outR, 1L, 0L)
+		Set siSize As Long = 68L
+		Set flagsOff As Long = 44L
+		Set showOff As Long = 48L
+		Set inOff As Long = 56L
+		Set outOff As Long = 60L
+		Set errOff As Long = 64L
+		If (ptr == 8L) {
+			siSize = 104L
+			flagsOff = 60L
+			showOff = 64L
+			inOff = 80L
+			outOff = 88L
+			errOff = 96L
+		}
+		Set si As Long = Unsafe.Alloc(siSize)
+		Unsafe.Store32(si, siSize)
+		Unsafe.Store32(si + flagsOff, 257L)
+		Unsafe.Store16(si + showOff, 0L)
+		StorePtr(si + inOff, inR)
+		StorePtr(si + outOff, outW)
+		StorePtr(si + errOff, 0L)
+		Set pi As Long = Unsafe.Alloc(2L * ptr + 8L)
+		Set shellCmd As String = "cmd.exe /s /c \"" + cmd + "\""
+		Set okP As Long = Unsafe.WinCall(fnCreateProc, 0L, WideRaw(shellCmd), 0L, 0L, 1L, 134217728L, 0L, 0L, si, pi)
+		Close(inR)
+		Close(outW)
+		If (Low(okP) == 0L) {
+			Close(inW)
+			Close(outR)
+			Return 0L
+		}
+		Set hProc As Long = LoadPtr(pi)
+		Close(LoadPtr(pi + ptr))
+		Set st As Long = AlHeap.AllocZero(48L)
+		Unsafe.Store64(st + 0L, hProc)
+		Unsafe.Store64(st + 8L, inW)
+		Unsafe.Store64(st + 16L, outR)
+		Unsafe.Store64(st + 24L, 1L)
+		Unsafe.Store64(st + 32L, AlHeap.Alloc(65536L))
+		Unsafe.Store64(st + 40L, AlHeap.AllocZero(16L))
+		Return st
+	} As Long
+
+	Pipe_Write (handle As Long, ptr As Long, len As Long) {
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return -1L
+		Set inW As Long = Unsafe.Load64(handle + 8L)
+		Set tmp As Long = Unsafe.Load64(handle + 40L)
+		Set done As Long = 0L
+		While (done < len) {
+			Unsafe.Store64(tmp, 0L)
+			Set ok As Long = Low(Unsafe.WinCall(Unsafe.Import(2L), inW, ptr + done, len - done, tmp, 0L))
+			Set wr As Long = Unsafe.Load32(tmp)
+			If (ok == 0L Or wr == 0L) {
+				Unsafe.Store64(handle + 24L, 0L)
+				Return -1L
+			}
+			done += wr
+		}
+		Return done
+	} As Long
+
+	Pipe_ReadBytes (handle As Long) {
+		Set out As List As Integer
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return out
+		Set outR As Long = Unsafe.Load64(handle + 16L)
+		Set buf As Long = Unsafe.Load64(handle + 32L)
+		Set tmp As Long = Unsafe.Load64(handle + 40L)
+		Unsafe.Store32(tmp, 0L)
+		If (Low(Unsafe.WinCall(WThFn(7L), outR, 0L, 0L, 0L, tmp, 0L)) == 0L) {
+			Unsafe.Store64(handle + 24L, 0L)
+			Return out
+		}
+		Set av As Long = Unsafe.Load32(tmp)
+		If (av > 0L) {
+			Set want As Long = av
+			If (want > 65536L) want = 65536L
+			Unsafe.Store32(tmp + 8L, 0L)
+			Set okR As Long = Low(Unsafe.WinCall(Unsafe.Import(3L), outR, buf, want, tmp + 8L, 0L))
+			Set got As Long = Unsafe.Load32(tmp + 8L)
+			If (okR == 0L) {
+				Unsafe.Store64(handle + 24L, 0L)
+			} Else If (got > 0L) {
+				For (i As Integer In Range(got As Integer)) out.Add(Unsafe.Load8(buf + i As Long) As Integer)
+			}
+		}
+		Return out
+	} As List As Integer
+
+	Pipe_IsAlive (handle As Long) {
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return False
+		Set hProc As Long = Unsafe.Load64(handle + 0L)
+		If (hProc == 0L) Return False
+		If (Low(Unsafe.WinCall(WThFn(1L), hProc, 0L)) != 258L) {
+			Unsafe.Store64(handle + 24L, 0L)
+			Return False
+		}
+		Return True
+	} As Boolean
+
+	Pipe_Stop (handle As Long) {
+		If (handle == 0L) Return
+		Set hProc As Long = Unsafe.Load64(handle + 0L)
+		Set inW As Long = Unsafe.Load64(handle + 8L)
+		Set outR As Long = Unsafe.Load64(handle + 16L)
+		If (inW != 0L) {
+			Close(inW)
+			Unsafe.Store64(handle + 8L, 0L)
+		}
+		If (outR != 0L) {
+			Close(outR)
+			Unsafe.Store64(handle + 16L, 0L)
+		}
+		If (hProc != 0L) {
+			If (WThFn(8L) != 0L) { Set ut As Long = Unsafe.WinCall(WThFn(8L), hProc, 0L) }
+			Close(hProc)
+			Unsafe.Store64(handle + 0L, 0L)
+		}
+		Unsafe.Store64(handle + 24L, 0L)
+		Set rbuf As Long = Unsafe.Load64(handle + 32L)
+		If (rbuf != 0L) {
+			AlHeap.Free(rbuf)
+			Unsafe.Store64(handle + 32L, 0L)
+		}
+		Set tmp As Long = Unsafe.Load64(handle + 40L)
+		If (tmp != 0L) {
+			AlHeap.Free(tmp)
+			Unsafe.Store64(handle + 40L, 0L)
+		}
+		AlHeap.Free(handle)
+	}
+
+	
+} As Static

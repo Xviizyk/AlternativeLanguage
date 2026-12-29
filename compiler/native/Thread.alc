@@ -1,0 +1,77 @@
+Use Unsafe
+Use AlThread
+
+Class Thread {
+	Set Handle As Private Long = 0L
+	Set Joined As Private Boolean = False
+	Set Failed As Private Boolean = False
+	Set ErrText As Private String = ""
+
+	IsSupported () {
+		Return AlThread.IsSupported()
+	} As Static Boolean
+
+	ActiveCount () {
+		Return AlThread.ActiveCount()
+	} As Static Integer
+
+	Sleep (milliseconds As Integer) {
+		If (milliseconds > 0) System.Sleep(milliseconds As Long)
+	} As Static
+
+	Yield () {
+		Unsafe.CpuPause()
+	} As Static
+
+	Spawn (task As Func) {
+		Set t As Thread
+		t.Handle = AlThread.SpawnRaw(Unsafe.FuncAddr(task), 0L, 0L)
+		Return t
+	} As Static Thread
+
+	SpawnArg (task As Func As Long, arg As Long) {
+		Set t As Thread
+		t.Handle = AlThread.SpawnRaw(Unsafe.FuncAddr(task), arg, 1L)
+		Return t
+	} As Static Thread
+
+	IsDone () {
+		If (Joined Or Handle == 0L) Return True
+		Return AlThread.IsDone(Handle)
+	} As Boolean
+
+	IsRunning () {
+		Return Not IsDone()
+	} As Boolean
+
+	HasError () {
+		If (Joined) Return Failed
+		Return AlThread.HasError(Handle)
+	} As Boolean
+
+	ErrorMessage () {
+		If (Joined) Return ErrText
+		Return AlThread.ErrorMessage(Handle)
+	} As String
+
+	Join () {
+		If (Joined Or Handle == 0L) Return
+		AlThread.Join(Handle)
+		Failed = AlThread.HasError(Handle)
+		If (Failed) ErrText = AlThread.ErrorMessage(Handle)
+		AlThread.Release(Handle)
+		Handle = 0L
+		Joined = True
+	}
+
+	WaitMs (timeoutMs As Integer) {
+		If (Joined Or Handle == 0L) Return True
+		Set start As Long = System.UptimeMs()
+		While (Not AlThread.IsDone(Handle)) {
+			If (timeoutMs >= 0 And System.UptimeMs() - start >= timeoutMs As Long) Return False
+			System.Sleep(1L)
+		}
+		Join()
+		Return True
+	} As Boolean
+} As Reference

@@ -1,0 +1,59 @@
+Use MathF
+
+Struct Vec2F {
+	Set X As Public Float = 0.0F
+	Set Y As Public Float = 0.0F
+
+	Make (x As Float, y As Float) {
+		Set r As Vec2F
+		r.X = x
+		r.Y = y
+		Return r
+	} As Static Vec2F
+
+	OpAdd (o As Vec2F) {
+		Return Vec2F.Make(X + o.X, Y + o.Y)
+	} As Vec2F
+
+	OpSub (o As Vec2F) {
+		Return Vec2F.Make(X - o.X, Y - o.Y)
+	} As Vec2F
+
+	OpMul (s As Float) {
+		Return Vec2F.Make(X * s, Y * s)
+	} As Vec2F
+
+	OpMul (s As Float, v As Vec2F) {
+		Return Vec2F.Make(v.X * s, v.Y * s)
+	} As Static Vec2F
+
+	OpDiv (s As Float) {
+		Return Vec2F.Make(X / s, Y / s)
+	} As Vec2F
+
+	OpNeg () {
+		Return Vec2F.Make(-X, -Y)
+	} As Vec2F
+
+	Dot (o As Vec2F) {
+		Return X * o.X + Y * o.Y
+	} As Float
+
+	LengthSq () {
+		Return X * X + Y * Y
+	} As Float
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y)
+	} As Float
+
+	Normalized () {
+		Set len As Float = Length()
+		If (len <= 0.000001F) Return Vec2F.Make(0.0F, 0.0F)
+		Return Vec2F.Make(X / len, Y / len)
+	} As Vec2F
+
+	Lerp (b As Vec2F, t As Float) {
+		Return Vec2F.Make(X + (b.X - X) * t, Y + (b.Y - Y) * t)
+	} As Vec2F
+}

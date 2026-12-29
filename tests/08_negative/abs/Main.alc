@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains needs an initial value #
+# @tags negative #
+Use Shape
+
+Class Main {
+	Main () {
+		Set s As Shape
+	}
+}

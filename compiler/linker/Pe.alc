@@ -1,0 +1,361 @@
+Use ../backend/Bytes
+Use ../backend/Target
+Use Text
+Use Bits
+
+Class Pe {
+	HeaderSize () {
+		Return 4096
+	} As Integer
+
+	Machine (arch As String) {
+		If (arch == "x64") Return 34404
+		If (arch == "x86") Return 332
+		Return 43620
+	} As Integer
+
+	Pad (out As Link As Bytes, n As Integer) {
+		For (i As Integer In Range(n)) out.Byte(0)
+	}
+
+	BuildImports (impText As String, impBase As Integer, image As Integer, iat As Integer, ptr As Integer) {
+		Set dll As String = ""
+		Set names As List As String
+		For (line As String In impText.Split("\n")) {
+			Set parts As List As String = line.Trim().Split(" ")
+			If (parts.Count() == 2) {
+				If (dll == "") dll = parts[0]
+				If (dll != parts[0]) Throw Error.Create("only one import DLL is supported")
+				names.Add(parts[1])
+			}
+		}
+		Set n As Integer = names.Count()
+		Set out As Bytes
+		Set ilt As Integer = 40
+		Set hn As Integer = ilt + (n + 1) * ptr
+		Set hnOffsets As List As Integer
+		Set pos As Integer = hn
+		For (name As String In names) {
+			hnOffsets.Add(pos)
+			pos += 2 + name.Length() + 1
+			If (pos % 2 != 0) pos += 1
+		}
+		Set dllName As Integer = pos
+		out.U32(impBase + ilt - image)
+		out.U32(0)
+		out.U32(0)
+		out.U32(impBase + dllName - image)
+		out.U32(iat - image)
+		Pad(out, 20)
+		For (i As Integer In Range(n)) {
+			If (ptr == 8) {
+				out.U64(impBase + hnOffsets[i] - image)
+			} Else {
+				out.U32(impBase + hnOffsets[i] - image)
+			}
+		}
+		If (ptr == 8) {
+			out.U64(0)
+		} Else {
+			out.U32(0)
+		}
+		For (i As Integer In Range(n)) {
+			While (out.Count() < hnOffsets[i]) out.Byte(0)
+			out.U16(0)
+			For (k As Integer In Range(names[i].Length())) out.Byte(names[i].Code(k))
+			out.Byte(0)
+		}
+		While (out.Count() < dllName) out.Byte(0)
+		For (k As Integer In Range(dll.Length())) out.Byte(dll.Code(k))
+		out.Byte(0)
+		Return out
+	} As Bytes
+
+	Header (out As Link As Bytes, t As Link As Target, entryRva As Integer, fileEnd As Integer, importRva As Integer, importSize As Integer, iatRva As Integer, iatSize As Integer, isDll As Boolean, exportRva As Integer, exportSize As Integer, relocRva As Integer, relocSize As Integer, resourceRva As Integer = 0, resourceSize As Integer = 0, isGui As Boolean = False, debugRva As Integer = 0, debugSize As Integer = 0, timeStamp As Long = 0L) {
+		Set is64 As Boolean = t.PointerSize() == 8 Or t.Arch == "arm64"
+		Set optSize As Integer = 224
+		If (is64) optSize = 240
+		out.Byte(77)
+		out.Byte(90)
+		Pad(out, 58)
+		out.U32(64)
+		out.Byte(80)
+		out.Byte(69)
+		out.Byte(0)
+		out.Byte(0)
+		out.U16(Machine(t.Arch))
+		out.U16(1)
+		out.Byte(Bits.And(timeStamp, 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(timeStamp, 8), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(timeStamp, 16), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(timeStamp, 24), 255L) As Integer)
+		out.U32(0)
+		out.U32(0)
+		out.U16(optSize)
+		Set chars As Integer = 2 + 1
+		If (isDll) chars = 2 + 8192
+		If (t.Arch == "x64") chars += 32
+		If (t.Arch == "x86") chars += 256
+		out.U16(chars)
+		If (is64) {
+			out.U16(523)
+		} Else {
+			out.U16(267)
+		}
+		out.Byte(14)
+		out.Byte(0)
+		out.U32(fileEnd - 4096)
+		out.U32(0)
+		out.U32(0)
+		out.U32(entryRva)
+		out.U32(4096)
+		If (is64) {
+			out.U64(t.ImageBase())
+		} Else {
+			out.U32(4096)
+			out.U32(t.ImageBase())
+		}
+		out.U32(4096)
+		out.U32(4096)
+		out.U16(6)
+		out.U16(0)
+		out.U16(0)
+		out.U16(0)
+		out.U16(6)
+		out.U16(0)
+		out.U32(0)
+		out.U32(fileEnd)
+		out.U32(4096)
+		out.U32(0)
+		Set subsys As Integer = 3
+		If (isGui) subsys = 2
+		out.U16(subsys)
+		Set dllChars As Integer = 32768
+		If (isDll) dllChars += 64
+		out.U16(dllChars)
+		If (is64) {
+			out.U64(16777216)
+			out.U64(65536)
+			out.U64(1048576)
+			out.U64(4096)
+		} Else {
+			out.U32(16777216)
+			out.U32(65536)
+			out.U32(1048576)
+			out.U32(4096)
+		}
+		out.U32(0)
+		out.U32(16)
+		out.U32(exportRva)
+		out.U32(exportSize)
+		out.U32(importRva)
+		out.U32(importSize)
+		out.U32(resourceRva)
+		out.U32(resourceSize)
+		Pad(out, 8 * 2)
+		out.U32(relocRva)
+		out.U32(relocSize)
+		out.U32(debugRva)
+		out.U32(debugSize)
+		Pad(out, 8 * 5)
+		out.U32(iatRva)
+		out.U32(iatSize)
+		Pad(out, 8 * 3)
+		out.Byte(46)
+		out.Byte(105)
+		out.Byte(109)
+		out.Byte(97)
+		out.Byte(103)
+		out.Byte(101)
+		out.Byte(0)
+		out.Byte(0)
+		out.U32(fileEnd - 4096)
+		out.U32(4096)
+		out.U32(fileEnd - 4096)
+		out.U32(4096)
+		out.U32(0)
+		out.U32(0)
+		out.U16(0)
+		out.U16(0)
+		out.U16(96)
+		out.U16(57344)
+	}
+
+	BuildExports (dllName As String, names As List As String, values As List As Integer, base As Integer, image As Integer) {
+		Set n As Integer = names.Count()
+		Set out As Bytes
+		Set funcOff As Integer = 40
+		Set nameOff As Integer = funcOff + 4 * n
+		Set ordOff As Integer = nameOff + 4 * n
+		Set strOff As Integer = ordOff + 2 * n
+		Set offsets As List As Integer
+		Set pos As Integer = strOff + dllName.Length() + 1
+		For (nm As String In names) {
+			offsets.Add(pos)
+			pos += nm.Length() + 1
+		}
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(base + strOff - image)
+		out.U32(1)
+		out.U32(n)
+		out.U32(n)
+		out.U32(base + funcOff - image)
+		out.U32(base + nameOff - image)
+		out.U32(base + ordOff - image)
+		For (v As Integer In values) out.U32(v - image)
+		For (o As Integer In offsets) out.U32(base + o - image)
+		For (i As Integer In Range(n)) out.U16(i)
+		For (k As Integer In Range(dllName.Length())) out.Byte(dllName.Code(k))
+		out.Byte(0)
+		For (nm As String In names) {
+			For (k As Integer In Range(nm.Length())) out.Byte(nm.Code(k))
+			out.Byte(0)
+		}
+		Return out
+	} As Bytes
+
+	BuildRelocs (addrs As List As Integer, sizes As List As Integer, image As Integer) {
+		Set out As Bytes
+		Set order As List As Integer
+		For (i As Integer In Range(addrs.Count())) order.Add(i)
+		For (i As Integer In Range(1, order.Count())) {
+			Set v As Integer = order[i]
+			Set j As Integer = i - 1
+			While (j >= 0 And addrs[order[j]] > addrs[v]) {
+				order.Put(j + 1, order[j])
+				j -= 1
+			}
+			order.Put(j + 1, v)
+		}
+		Set k As Integer = 0
+		While (k < order.Count()) {
+			Set page As Integer = (addrs[order[k]] - image) / 4096 * 4096
+			Set entries As List As Integer
+			While (k < order.Count() And (addrs[order[k]] - image) / 4096 * 4096 == page) {
+				Set kind As Integer = 3
+				If (sizes[order[k]] == 8) kind = 10
+				entries.Add(kind * 4096 + (addrs[order[k]] - image - page))
+				k += 1
+			}
+			If (entries.Count() % 2 != 0) entries.Add(0)
+			out.U32(page)
+			out.U32(8 + 2 * entries.Count())
+			For (e As Integer In entries) out.U16(e)
+		}
+		Return out
+	} As Bytes
+
+	ReadU16 (bytes As Link As List As Integer, off As Integer) {
+		Return Bits.And(bytes[off], 255) + Bits.And(bytes[off + 1], 255) * 256
+	} As Integer
+
+	ReadU32L (bytes As Link As List As Integer, off As Integer) {
+		Return (Bits.And(bytes[off], 255) As Long) + (Bits.And(bytes[off + 1], 255) As Long) * 256L + (Bits.And(bytes[off + 2], 255) As Long) * 65536L + (Bits.And(bytes[off + 3], 255) As Long) * 16777216L
+	} As Long
+
+	PutDirOffset (out As Link As Bytes, off As Integer) {
+		out.U16(Bits.And(off, 65535))
+		out.U16(Bits.Or(Bits.And(Bits.ShiftRight(off, 16), 32767), 32768))
+	}
+
+	WriteResDir (out As Link As Bytes, idCount As Integer) {
+		out.U32(0)
+		out.U32(0)
+		out.U16(0)
+		out.U16(0)
+		out.U16(0)
+		out.U16(idCount)
+	}
+
+	BuildIconResource (icoBytes As Link As List As Integer, rsrcRva As Integer) {
+		Set totalLen As Long = icoBytes.Count() As Long
+		If (totalLen < 22L) Throw Error.Create("invalid .ico file: too small")
+		If (ReadU16(icoBytes, 0) != 0 Or ReadU16(icoBytes, 2) != 1) Throw Error.Create("invalid .ico file: bad header")
+		Set n As Integer = ReadU16(icoBytes, 4)
+		If (n <= 0 Or (6 + 16 * n) As Long > totalLen) Throw Error.Create("invalid .ico file: bad image count")
+
+		Set imgOffs As List As Integer
+		Set imgSizes As List As Integer
+		For (i As Integer In Range(n)) {
+			Set e As Integer = 6 + 16 * i
+			Set szL As Long = ReadU32L(icoBytes, e + 8)
+			Set offL As Long = ReadU32L(icoBytes, e + 12)
+			If (offL < 0L Or szL <= 0L Or offL + szL > totalLen) Throw Error.Create("invalid .ico file: truncated image data")
+			imgOffs.Add(offL As Integer)
+			imgSizes.Add(szL As Integer)
+		}
+
+		Set iconTypeDirOff As Integer = 32
+		Set groupTypeDirOff As Integer = iconTypeDirOff + 16 + 8 * n
+		Set iconLangDirOff As Integer = groupTypeDirOff + 24
+		Set groupLangDirOff As Integer = iconLangDirOff + 24 * n
+		Set iconDataEntryOff As Integer = groupLangDirOff + 24
+		Set groupDataEntryOff As Integer = iconDataEntryOff + 16 * n
+		Set groupBlobOff As Integer = groupDataEntryOff + 16
+		Set groupBlobSize As Integer = 6 + 14 * n
+
+		Set iconBlobOffs As List As Integer
+		Set cur As Integer = (groupBlobOff + groupBlobSize + 3) / 4 * 4
+		For (i As Integer In Range(n)) {
+			iconBlobOffs.Add(cur)
+			cur = (cur + imgSizes[i] + 3) / 4 * 4
+		}
+
+		Set out As Bytes
+		WriteResDir(out, 2)
+		out.U32(3)
+		PutDirOffset(out, iconTypeDirOff)
+		out.U32(14)
+		PutDirOffset(out, groupTypeDirOff)
+
+		WriteResDir(out, n)
+		For (i As Integer In Range(n)) {
+			out.U32(i + 1)
+			PutDirOffset(out, iconLangDirOff + 24 * i)
+		}
+
+		WriteResDir(out, 1)
+		out.U32(1)
+		PutDirOffset(out, groupLangDirOff)
+
+		For (i As Integer In Range(n)) {
+			WriteResDir(out, 1)
+			out.U32(1033)
+			out.U32(iconDataEntryOff + 16 * i)
+		}
+		WriteResDir(out, 1)
+		out.U32(1033)
+		out.U32(groupDataEntryOff)
+
+		For (i As Integer In Range(n)) {
+			out.U32(rsrcRva + iconBlobOffs[i])
+			out.U32(imgSizes[i])
+			out.U32(0)
+			out.U32(0)
+		}
+		out.U32(rsrcRva + groupBlobOff)
+		out.U32(groupBlobSize)
+		out.U32(0)
+		out.U32(0)
+
+		out.U16(0)
+		out.U16(1)
+		out.U16(n)
+		For (i As Integer In Range(n)) {
+			Set e2 As Integer = 6 + 16 * i
+			For (b As Integer In Range(12)) out.Byte(icoBytes[e2 + b])
+			out.U16(i + 1)
+		}
+		out.Pad(4)
+
+		For (i As Integer In Range(n)) {
+			Set base As Integer = imgOffs[i]
+			Set cnt As Integer = imgSizes[i]
+			For (j As Integer In Range(cnt)) out.Byte(icoBytes[base + j])
+			out.Pad(4)
+		}
+		Return out
+	} As Bytes
+}

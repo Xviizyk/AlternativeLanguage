@@ -1,0 +1,65 @@
+Class PriorityQueue Of T {
+	Set Items As Private List As T
+	Set Before As Private Maybe Func As T And T To Boolean
+
+	Init (before As Func As T And T To Boolean) {
+		Before = before
+	}
+
+	Push (item As T) {
+		Items.Add(item)
+		Set i As Integer = Items.Count() - 1
+		While (i > 0) {
+			Set parent As Integer = (i - 1) / 2
+			If (Not Less(i, parent)) Break
+			Swap(i, parent)
+			i = parent
+		}
+	}
+
+	Pop () {
+		Set top As T = Items.Get(0)
+		Set last As Integer = Items.Count() - 1
+		Items.Put(0, Items.Get(last))
+		Items.RemoveAt(last)
+		SiftDown()
+		Return top
+	} As T
+
+	Peek () {
+		Return Items.Get(0)
+	} As T
+
+	Count () {
+		Return Items.Count()
+	} As Integer
+
+	IsEmpty () {
+		Return Items.Count() == 0
+	} As Boolean
+
+	Less (a As Integer, b As Integer) {
+		Return (Before As NotMaybe)(Items.Get(a), Items.Get(b))
+	} As Private Boolean
+
+	Swap (a As Integer, b As Integer) {
+		Set tmp As T = Items.Get(a)
+		Items.Put(a, Items.Get(b))
+		Items.Put(b, tmp)
+	} As Private
+
+	SiftDown () {
+		Set i As Integer = 0
+		Set n As Integer = Items.Count()
+		While (True) {
+			Set left As Integer = 2 * i + 1
+			Set right As Integer = left + 1
+			Set best As Integer = i
+			If (left < n And Less(left, best)) best = left
+			If (right < n And Less(right, best)) best = right
+			If (best == i) Break
+			Swap(i, best)
+			i = best
+		}
+	} As Private
+}

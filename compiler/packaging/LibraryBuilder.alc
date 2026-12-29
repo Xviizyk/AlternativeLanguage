@@ -1,0 +1,624 @@
+Use File
+Use Directory
+Use Terminal
+Use Bits
+Use Text
+Use ../frontend/Frontend
+Use ../backend/IrReader
+Use Library
+Use ../diag/Diag
+Use System
+
+Class LibraryBuilder {
+	Intern (s As String, strs As Link As List As String, smap As Link As Map As String And Integer) {
+		If (smap.Has(s)) Return smap[s]
+		Set id As Integer = strs.Count()
+		strs.Add(s)
+		smap[s] = id
+		Return id
+	} As Static Integer
+
+	KindCode (k As String) {
+		If (k == "nl") Return 0
+		If (k == "id") Return 1
+		If (k == "op") Return 2
+		If (k == "int") Return 3
+		If (k == "long") Return 4
+		If (k == "float") Return 5
+		If (k == "str") Return 6
+		Return 7
+	} As Static Integer
+
+	SanitizeTag (s As String) {
+		Set r As String = ""
+		For (i As Integer In Range(s.Length())) {
+			Set c As String = s.Get(i)
+			If (Text.IsLetterOrDigit(c)) {
+				r = r + c
+			} Else {
+				r = r + "_"
+			}
+		}
+		If (r == "") r = "LIB"
+		Return r
+	} As Static String
+
+	LzCompress (src As Link As List As Integer) {
+		Set out As List As Integer
+		Set head As List As Integer
+		For (hi As Integer In Range(4096)) head.Add(-1)
+		Set i As Integer = 0
+		Set n As Integer = src.Count()
+		While (i < n) {
+			Set flagPos As Integer = out.Count()
+			out.Add(0)
+			Set flags As Integer = 0
+			For (bit As Integer In Range(8)) {
+				If (i >= n) Break
+				Set bestLen As Integer = 0
+				Set bestDist As Integer = 0
+				If (i + 2 < n) {
+					Set h As Integer = Bits.And(src[i] * 73 + src[i + 1] * 257 + src[i + 2] * 13, 4095)
+					Set cand As Integer = head[h]
+					head[h] = i
+					If (cand >= 0 And i - cand <= 4096) {
+						Set dist As Integer = i - cand
+						Set maxL As Integer = n - i
+						If (maxL > 18) maxL = 18
+						Set ml As Integer = 0
+						While (ml < maxL And src[cand + ml] == src[i + ml]) ml += 1
+						If (ml >= 3) {
+							bestLen = ml
+							bestDist = dist
+						}
+					}
+				}
+				If (bestLen >= 3) {
+					flags = Bits.Or(flags, Bits.ShiftLeft(1, bit))
+					Set dEnc As Integer = bestDist - 1
+					out.Add(Bits.Or(Bits.ShiftLeft(bestLen - 3, 4), Bits.ShiftRight(dEnc, 8)))
+					out.Add(Bits.And(dEnc, 255))
+					For (sk As Integer In Range(1, bestLen)) {
+						If (i + sk + 2 < n) {
+							Set hs As Integer = Bits.And(src[i + sk] * 73 + src[i + sk + 1] * 257 + src[i + sk + 2] * 13, 4095)
+							head[hs] = i + sk
+						}
+					}
+					i += bestLen
+				} Else {
+					out.Add(src[i])
+					i += 1
+				}
+			}
+			out[flagPos] = flags
+		}
+		Return out
+	} As Static List As Integer
+
+	EncodeTokSlice (fe As Link As Frontend, tokIdxs As Link As List As Integer, strs As Link As List As String, smap As Link As Map As String And Integer) {
+		Set chunk As List As Integer
+		Library.PutU32(chunk, tokIdxs.Count())
+		Set prevLine As Integer = 1
+		For (ti As Integer In tokIdxs) {
+			Set kb As Integer = KindCode(fe.Kinds[ti])
+			Set tid As Integer = 0
+			If (kb == 0) {
+				tid = 1
+			} Else If (kb != 7) {
+				tid = Intern(fe.Texts[ti], strs, smap)
+			}
+			Set ln As Integer = fe.Lines[ti]
+			Set col As Integer = 0
+			If (ti < fe.TokCol.Count()) col = fe.TokCol[ti]
+			If (col < 0) col = 0
+			chunk.Add(kb)
+			Library.PutUleb(chunk, tid)
+			Library.PutUleb(chunk, Library.ZzEnc(ln - prevLine))
+			Library.PutUleb(chunk, col)
+			prevLine = ln
+		}
+		Return chunk
+	} As Static List As Integer
+
+	EmitSymChunk (fe As Link As Frontend, tStart As Integer, tEnd As Integer, strs As Link As List As String, smap As Link As Map As String And Integer) {
+		Set symNames As List As String
+		Set symKinds As List As Integer
+		Set symLines As List As Integer
+		Set depth As Integer = 0
+		For (si As Integer In Range(tStart, tEnd)) {
+			Set sk As String = fe.Kinds[si]
+			Set st As String = fe.Texts[si]
+			If (sk == "op" And st == "{") depth += 1
+			If (sk == "op" And st == "}") depth -= 1
+			If (sk == "id" And si + 1 < tEnd And fe.Kinds[si + 1] == "id") {
+				Set sn As String = fe.Texts[si + 1]
+				If (depth == 0 And st == "Class") { symNames.Add(sn)
+					symKinds.Add(5)
+					symLines.Add(fe.Lines[si] - 1) }
+				If (depth == 0 And st == "Struct") { symNames.Add(sn)
+					symKinds.Add(23)
+					symLines.Add(fe.Lines[si] - 1) }
+				If (depth == 0 And st == "Interface") { symNames.Add(sn)
+					symKinds.Add(11)
+					symLines.Add(fe.Lines[si] - 1) }
+				If (depth == 0 And st == "Enum") { symNames.Add(sn)
+					symKinds.Add(10)
+					symLines.Add(fe.Lines[si] - 1) }
+				If (depth == 1 And st == "Set") { symNames.Add(sn)
+					symKinds.Add(8)
+					symLines.Add(fe.Lines[si] - 1) }
+			}
+			If (sk == "id" And depth == 1 And st != "Set" And si + 1 < tEnd And fe.Kinds[si + 1] == "op" And fe.Texts[si + 1] == "(") {
+				If (si == tStart Or fe.Kinds[si - 1] == "nl" Or fe.Kinds[si - 1] == "op") {
+					symNames.Add(st)
+					symKinds.Add(6)
+					symLines.Add(fe.Lines[si] - 1)
+				}
+			}
+		}
+		Set symChunk As List As Integer
+		Library.PutU32(symChunk, symNames.Count())
+		For (yi As Integer In Range(symNames.Count())) {
+			Library.PutUleb(symChunk, Intern(symNames[yi], strs, smap))
+			symChunk.Add(symKinds[yi])
+			Library.PutUleb(symChunk, symLines[yi])
+		}
+		Return symChunk
+	} As Static List As Integer
+
+	ClassHasGenericMethod (fe As Link As Frontend, ci As Integer) {
+		For (m As Integer In Range(fe.MName.Count())) {
+			If (fe.MClass[m] == ci And fe.MGen[m] != "") Return True
+		}
+		Return False
+	} As Static Boolean
+
+	PackAll2 (fe As Link As Frontend, libTag As String, name As String, version As String, onDemand As Boolean, memMode As String, outFileCnt As Link As List As Integer) {
+		Set strs As List As String
+		Set smap As Map As String And Integer
+		Set u0 As Integer = Intern("", strs, smap)
+		Set u1 As Integer = Intern("\n", strs, smap)
+
+		Set metaKeys As List As String = ["name", "version", "memmode", "libtag", "hasir"]
+		Set metaVals As List As String = [name, version, memMode, libTag, "1"]
+		If (onDemand) {
+			metaKeys.Add("ondemand")
+			metaVals.Add("true")
+		}
+		Set metaSec As List As Integer
+		Library.PutU32(metaSec, metaKeys.Count())
+		For (mi As Integer In Range(metaKeys.Count())) {
+			Library.PutUleb(metaSec, Intern(metaKeys[mi], strs, smap))
+			Library.PutUleb(metaSec, Intern(metaVals[mi], strs, smap))
+		}
+
+		Set ownFiles As List As Integer
+		For (fIdx As Integer In Range(fe.FileNames.Count())) {
+			If (fe.FileIsLibOwn[fIdx]) ownFiles.Add(fIdx)
+		}
+		outFileCnt[0] = ownFiles.Count()
+
+		Set entSec As List As Integer
+		Library.PutU32(entSec, ownFiles.Count())
+		For (fileIdx As Integer In ownFiles) {
+			Set fullP As String = fe.FileNames[fileIdx]
+			Set inner As String = ""
+			For (d As String In fe.SearchDirs) {
+				Set nd2 As String = fe.NormalizePath(d)
+				If (nd2 == ".") {
+					If (Not fullP.StartsWith("/")) inner = fullP
+				} Else If (fullP.StartsWith(nd2 + "/")) {
+					inner = fullP.Substring(nd2.Length() + 1)
+				}
+				If (inner != "") Break
+			}
+			If (inner == "") inner = fullP
+
+			Set tStart As Integer = fe.FileTokStart[fileIdx]
+			Set tEnd As Integer = fe.FileTokEnd[fileIdx]
+			Set ci As Integer = fe.FileClassIdx[fileIdx]
+			Set ei As Integer = fe.FileEnumIdx[fileIdx]
+			Set hasGen As Boolean = False
+			If (ci >= 0) {
+				hasGen = fe.CGeneric[ci] Or fe.CBasePos[ci] >= 0 Or ClassHasGenericMethod(fe, ci)
+			}
+			Set needFullToks As Boolean = hasGen Or (Not onDemand)
+
+			Set tokIdxs As List As Integer
+			Set fieldRelInit As Map As Integer And Integer
+			Set methRelDefs As Map As Integer And String
+			If (needFullToks) {
+				For (ti As Integer In Range(tStart, tEnd)) tokIdxs.Add(ti)
+				If (ci >= 0) {
+					For (fi As Integer In Range(fe.FName.Count())) {
+						If (fe.FClass[fi] == ci And fe.FInit[fi] >= 0) {
+							fieldRelInit[fi] = fe.FInit[fi] - tStart
+						}
+					}
+					For (m As Integer In Range(fe.MName.Count())) {
+						If (fe.MClass[m] == ci And fe.MPDef[m] != "") {
+							Set dParts As List As String
+							For (ds As String In fe.MPDef[m].Split("|")) {
+								If (ds == "-1") {
+									dParts.Add("-1")
+								} Else {
+									dParts.Add(((ds As Integer) - tStart) As String)
+								}
+							}
+							methRelDefs[m] = Text.Join(dParts, "|")
+						}
+					}
+				}
+			} Else If (ci >= 0) {
+				For (fi2 As Integer In Range(fe.FName.Count())) {
+					If (fe.FClass[fi2] == ci And fe.FInit[fi2] >= 0) {
+						Set ip As Integer = fe.FInit[fi2]
+						Set relF As Integer = tokIdxs.Count()
+						fieldRelInit[fi2] = relF
+						While (ip < tEnd And fe.Kinds[ip] != "nl" And fe.Kinds[ip] != "eof" And Not (fe.Kinds[ip] == "op" And fe.Texts[ip] == "}")) {
+							tokIdxs.Add(ip)
+							ip += 1
+						}
+						If (ip < tEnd And fe.Kinds[ip] == "nl") {
+							tokIdxs.Add(ip)
+						} Else {
+							tokIdxs.Add(tEnd - 1)
+						}
+					}
+				}
+				For (m2 As Integer In Range(fe.MName.Count())) {
+					If (fe.MClass[m2] == ci And fe.MPDef[m2] != "") {
+						Set dParts2 As List As String
+						For (ds2 As String In fe.MPDef[m2].Split("|")) {
+							If (ds2 == "-1") {
+								dParts2.Add("-1")
+							} Else {
+								Set dp As Integer = ds2 As Integer
+								Set relD As Integer = tokIdxs.Count()
+								dParts2.Add(relD As String)
+								Set depth As Integer = 0
+								While (dp < tEnd) {
+									tokIdxs.Add(dp)
+									If (fe.Kinds[dp] == "op") {
+										Set os As String = fe.Texts[dp]
+										If (depth == 0 And (os == "," Or os == ")")) Break
+										If (os == "(" Or os == "[") depth += 1
+										If (os == ")" Or os == "]") depth -= 1
+									}
+									dp += 1
+								}
+							}
+						}
+						methRelDefs[m2] = Text.Join(dParts2, "|")
+					}
+				}
+			}
+
+			Set tokChunk As List As Integer
+			If (tokIdxs.Count() > 0) tokChunk = EncodeTokSlice(fe, tokIdxs, strs, smap)
+			Set symChunk As List As Integer = EmitSymChunk(fe, tStart, tEnd, strs, smap)
+
+			Set mChunk As List As Integer
+			Set uRaw As String = fe.FileUsesRaw[fileIdx]
+			Set uItems As List As String
+			If (uRaw != "") uItems = uRaw.Split("|")
+			Library.PutUleb(mChunk, uItems.Count())
+			For (ui As String In uItems) {
+				Set eqU As Integer = ui.IndexOf("=", 0)
+				If (eqU > 0) {
+					Library.PutUleb(mChunk, Intern(ui.Substring(0, eqU), strs, smap))
+					Library.PutUleb(mChunk, Intern(ui.Substring(eqU + 1), strs, smap))
+				} Else {
+					Library.PutUleb(mChunk, Intern(ui, strs, smap))
+					Library.PutUleb(mChunk, 0)
+				}
+			}
+			Set eRaw As String = fe.FileEmbedsRaw[fileIdx]
+			Set eItems As List As String
+			If (eRaw != "") eItems = eRaw.Split("|")
+			Library.PutUleb(mChunk, eItems.Count())
+			For (eiStr As String In eItems) {
+				Set eqE As Integer = eiStr.IndexOf("=", 0)
+				If (eqE > 0) {
+					Library.PutUleb(mChunk, Intern(eiStr.Substring(0, eqE), strs, smap))
+					Library.PutUleb(mChunk, Intern(eiStr.Substring(eqE + 1), strs, smap))
+				} Else {
+					Library.PutUleb(mChunk, Intern(eiStr, strs, smap))
+					Library.PutUleb(mChunk, Intern(eiStr, strs, smap))
+				}
+			}
+
+			Set mFlags As Integer = 0
+			If (ei >= 0) mFlags = Bits.Or(mFlags, 1)
+			If (hasGen) mFlags = Bits.Or(mFlags, 2)
+			If (ci >= 0) {
+				If (fe.CStruct[ci]) mFlags = Bits.Or(mFlags, 4)
+				If (fe.CIface[ci]) mFlags = Bits.Or(mFlags, 8)
+				If (fe.CStatic[ci]) mFlags = Bits.Or(mFlags, 16)
+				If (fe.CAbstract[ci]) mFlags = Bits.Or(mFlags, 32)
+				If (fe.CReference[ci]) mFlags = Bits.Or(mFlags, 64)
+				If (fe.CMaybe[ci]) mFlags = Bits.Or(mFlags, 128)
+			}
+			mChunk.Add(mFlags)
+
+			If (ei >= 0) {
+				Library.PutUleb(mChunk, Intern(fe.ENames[ei], strs, smap))
+				Library.PutUleb(mChunk, Intern(fe.EIrName[ei], strs, smap))
+				Set mems As List As Integer
+				For (emi As Integer In Range(fe.EMEnum.Count())) {
+					If (fe.EMEnum[emi] == ei) mems.Add(emi)
+				}
+				Library.PutUleb(mChunk, mems.Count())
+				For (emi2 As Integer In mems) {
+					Library.PutUleb(mChunk, Intern(fe.EMName[emi2], strs, smap))
+					Library.PutUleb(mChunk, Library.ZzEnc(fe.EMValue[emi2]))
+				}
+			} Else If (ci >= 0) {
+				Library.PutUleb(mChunk, Intern(fe.CName[ci], strs, smap))
+				Library.PutUleb(mChunk, Intern(fe.CId[ci], strs, smap))
+				Library.PutUleb(mChunk, Intern(fe.CBase[ci], strs, smap))
+				Library.PutUleb(mChunk, Intern(fe.CImpl[ci], strs, smap))
+				Library.PutUleb(mChunk, Intern(fe.CGenParams[ci], strs, smap))
+				If (fe.CUsesUnsafe[ci]) { mChunk.Add(1) } Else { mChunk.Add(0) }
+				If (Not hasGen) {
+					Set fIdxs As List As Integer
+					For (fi3 As Integer In Range(fe.FName.Count())) {
+						If (fe.FClass[fi3] == ci) fIdxs.Add(fi3)
+					}
+					Library.PutUleb(mChunk, fIdxs.Count())
+					For (fi4 As Integer In fIdxs) {
+						Library.PutUleb(mChunk, Intern(fe.FName[fi4], strs, smap))
+						Library.PutUleb(mChunk, Intern(fe.FType[fi4], strs, smap))
+						Set ff As Integer = 0
+						If (fe.FStatic[fi4]) ff = Bits.Or(ff, 1)
+						If (fieldRelInit.Has(fi4)) ff = Bits.Or(ff, 2)
+						mChunk.Add(ff)
+						mChunk.Add(fe.FVis[fi4])
+						If (fieldRelInit.Has(fi4)) Library.PutUleb(mChunk, fieldRelInit[fi4])
+					}
+					Set mIdxs As List As Integer
+					For (mi3 As Integer In Range(fe.MName.Count())) {
+						If (fe.MClass[mi3] == ci And fe.MTemplate[mi3] < 0) mIdxs.Add(mi3)
+					}
+					Library.PutUleb(mChunk, mIdxs.Count())
+					For (mi4 As Integer In mIdxs) {
+						Library.PutUleb(mChunk, Intern(fe.MName[mi4], strs, smap))
+						Library.PutUleb(mChunk, Intern(fe.MPNames[mi4], strs, smap))
+						Library.PutUleb(mChunk, Intern(fe.MPTypes[mi4], strs, smap))
+						Library.PutUleb(mChunk, Intern(fe.MRet[mi4], strs, smap))
+						Library.PutUleb(mChunk, Intern(fe.MLabel[mi4], strs, smap))
+						Set mf As Integer = 0
+						If (fe.MStatic[mi4]) mf = Bits.Or(mf, 1)
+						If (fe.MAbstract[mi4]) mf = Bits.Or(mf, 2)
+						If (fe.MPrivate[mi4]) mf = Bits.Or(mf, 4)
+						If (fe.MExtern[mi4]) mf = Bits.Or(mf, 8)
+						mChunk.Add(mf)
+						mChunk.Add(fe.MVis[mi4])
+						Set defStr As String = ""
+						If (methRelDefs.Has(mi4)) defStr = methRelDefs[mi4]
+						If (defStr == "") {
+							Library.PutUleb(mChunk, 0)
+						} Else {
+							Set dItems As List As String = defStr.Split("|")
+							Library.PutUleb(mChunk, dItems.Count())
+							For (dItem As String In dItems) {
+								If (dItem == "-1") {
+									Library.PutUleb(mChunk, 0)
+								} Else {
+									Library.PutUleb(mChunk, (dItem As Integer) + 1)
+								}
+							}
+						}
+					}
+				}
+			}
+
+			Set eFlags As Integer = 6
+			If (tokChunk.Count() > 0) eFlags = Bits.Or(eFlags, 1)
+			Library.PutUleb(entSec, Intern(inner, strs, smap))
+			entSec.Add(eFlags)
+			If (tokChunk.Count() > 0) {
+				Library.PutU32(entSec, tokChunk.Count())
+				For (tb As Integer In tokChunk) entSec.Add(tb)
+			}
+			Library.PutU32(entSec, symChunk.Count())
+			For (yb As Integer In symChunk) entSec.Add(yb)
+			Library.PutU32(entSec, mChunk.Count())
+			For (mb As Integer In mChunk) entSec.Add(mb)
+		}
+
+		Set irSec As List As Integer
+		Set staticsFnName As String = "__statics_" + libTag
+		Set fconstsFnName As String = ""
+		If (fe.FCText.Count() > 0) fconstsFnName = "__fconsts_" + libTag
+
+		Set libStaticGlobals As List As String
+		For (fg As Integer In Range(fe.FName.Count())) {
+			If (fe.FStatic[fg] And fe.LibOwnClass[fe.FClass[fg]]) libStaticGlobals.Add(fe.FLabel[fg])
+		}
+
+		Set allDecls As List As String
+		Set strNames As List As String
+		Set strVals As List As String
+		Set descNames As List As String
+		Set descWordLines As List As String
+		Set fnNames As List As String
+		Set fnParams As List As Integer
+		Set fnLocals As List As Integer
+		Set fnKinds As List As Integer
+		Set fnBodies As List As List As Integer
+
+		Set oi As Integer = 0
+		Set nOut As Integer = fe.Out.Count()
+		While (oi < nOut) {
+			Set line As String = fe.Out[oi]
+			oi += 1
+			Set tk As List As String = IrReader.Tokens(line)
+			If (tk.Count() == 0) Continue
+			Set h As String = tk[0]
+			If (h == "global" And tk.Count() >= 2) {
+				allDecls.Add(tk[1])
+			} Else If (h == "string" And tk.Count() >= 3) {
+				strNames.Add(tk[1])
+				strVals.Add(tk[2])
+			} Else If (h == "desc" And tk.Count() >= 2) {
+				descNames.Add(tk[1])
+				Set dw As List As String
+				For (dwi As Integer In Range(2, tk.Count())) dw.Add(tk[dwi])
+				descWordLines.Add(Text.Join(dw, "|"))
+			} Else If (h == "func" And tk.Count() >= 4) {
+				Set fName As String = tk[1]
+				Set fNp As Integer = tk[2] As Integer
+				Set fNl As Integer = tk[3] As Integer
+				Set fk As Integer = 0
+				If (fName.StartsWith("new_")) {
+					fk = 1
+				} Else If (fName.StartsWith("cp_")) {
+					fk = 2
+				} Else If (fName == staticsFnName Or fName == fconstsFnName Or fName.StartsWith("en_") Or fName.StartsWith("cl_" + libTag + "_") Or fName.StartsWith("dr_" + libTag + "_") Or fName.StartsWith("lam_" + libTag + "_")) {
+					fk = 3
+				}
+				Set insList As List As Integer
+				Set insCnt As Integer = 0
+				Set tmpBody As List As Integer
+				While (oi < nOut) {
+					Set bline As String = fe.Out[oi]
+					oi += 1
+					Set btk As List As String = IrReader.Tokens(bline)
+					If (btk.Count() == 0) Continue
+					Set bh As String = btk[0]
+					If (bh == "endfunc") Break
+					Set ba As String = ""
+					Set bb As String = ""
+					If (btk.Count() > 1) ba = btk[1]
+					If (btk.Count() > 2) bb = btk[2]
+					Set oc As Integer = Library.OpCodeOf(bh)
+					tmpBody.Add(oc)
+					If (oc == 255) Library.PutUleb(tmpBody, Intern(bh, strs, smap))
+					Library.PutUleb(tmpBody, Intern(ba, strs, smap))
+					Library.PutUleb(tmpBody, Intern(bb, strs, smap))
+					insCnt += 1
+				}
+				Library.PutU32(insList, insCnt)
+				For (tb2 As Integer In tmpBody) insList.Add(tb2)
+				fnNames.Add(fName)
+				fnParams.Add(fNp)
+				fnLocals.Add(fNl)
+				fnKinds.Add(fk)
+				fnBodies.Add(insList)
+			}
+		}
+
+		Library.PutUleb(irSec, Intern(libTag, strs, smap))
+		Library.PutUleb(irSec, Intern(staticsFnName, strs, smap))
+		Library.PutUleb(irSec, Intern(fconstsFnName, strs, smap))
+
+		Library.PutU32(irSec, libStaticGlobals.Count())
+		For (gn As String In libStaticGlobals) Library.PutUleb(irSec, Intern(gn, strs, smap))
+
+		Library.PutU32(irSec, allDecls.Count())
+		For (dn As String In allDecls) Library.PutUleb(irSec, Intern(dn, strs, smap))
+
+		Library.PutU32(irSec, strNames.Count())
+		For (si2 As Integer In Range(strNames.Count())) {
+			Library.PutUleb(irSec, Intern(strNames[si2], strs, smap))
+			Library.PutUleb(irSec, Intern(strVals[si2], strs, smap))
+		}
+
+		Library.PutU32(irSec, descNames.Count())
+		For (xi As Integer In Range(descNames.Count())) {
+			Library.PutUleb(irSec, Intern(descNames[xi], strs, smap))
+			Set wArr As List As String = descWordLines[xi].Split("|")
+			Library.PutUleb(irSec, wArr.Count())
+			For (wItem As String In wArr) Library.PutUleb(irSec, Intern(wItem, strs, smap))
+		}
+
+		Library.PutU32(irSec, fnNames.Count())
+		For (fni As Integer In Range(fnNames.Count())) {
+			Library.PutUleb(irSec, Intern(fnNames[fni], strs, smap))
+			Library.PutUleb(irSec, fnParams[fni])
+			Library.PutUleb(irSec, fnLocals[fni])
+			irSec.Add(fnKinds[fni])
+			Set fb As Link As List As Integer = fnBodies[fni]
+			Library.PutU32(irSec, fb.Count())
+			For (fbb As Integer In fb) irSec.Add(fbb)
+		}
+
+		Set payload As List As Integer
+		Library.PutU32(payload, strs.Count())
+		For (stStr As String In strs) Library.PutUtf8(payload, stStr)
+		Library.PutU32(payload, 3)
+		Library.PutU32(payload, 1)
+		Library.PutU32(payload, metaSec.Count())
+		For (mb2 As Integer In metaSec) payload.Add(mb2)
+		Library.PutU32(payload, 2)
+		Library.PutU32(payload, entSec.Count())
+		For (eb2 As Integer In entSec) payload.Add(eb2)
+		Library.PutU32(payload, 3)
+		Library.PutU32(payload, irSec.Count())
+		For (ib2 As Integer In irSec) payload.Add(ib2)
+
+		Set rawSize As Integer = payload.Count()
+		Set csum As Long = Library.Fnv32(payload)
+		Set comp As List As Integer = LzCompress(payload)
+		Library.MaskInPlace(comp, rawSize, csum)
+
+		Set blob As List As Integer = [65, 76, 76, 50, 2, 3, 0, 0]
+		Library.PutU32(blob, rawSize)
+		Library.PutU32L(blob, csum)
+		For (cb As Integer In comp) blob.Add(cb)
+		Return blob
+	} As Static List As Integer
+
+	Build (output As String, files As List As String, name As String, version As String) {
+		Set emptyLibs As List As String
+		BuildWithDirs(output, files, name, version, emptyLibs)
+	} As Static
+
+	BuildWithDirs (output As String, files As List As String, name As String, version As String, extraDirs As List As String) {
+		BuildLib(output, files, name, version, extraDirs, False)
+	} As Static
+
+	BuildLib (output As String, files As List As String, name As String, version As String, extraDirs As List As String, onDemand As Boolean = False, memMode As String = "gc") {
+		If (files.Count() == 0) Throw Error.Create("LibraryBuilder: no input files")
+		Set libs As List As String
+		Set stdLibs As List As String
+		For (el As String In extraDirs) libs.Add(el)
+		If (Directory.Exists("compiler/native")) {
+			If (Not libs.Contains("compiler/native")) libs.Add("compiler/native")
+			stdLibs.Add("compiler/native")
+		}
+		If (Directory.Exists("compiler/lib")) {
+			If (Not libs.Contains("compiler/lib")) libs.Add("compiler/lib")
+			stdLibs.Add("compiler/lib")
+		}
+
+		Set libTag As String = SanitizeTag(name)
+		Set fe As Frontend
+		fe.CheckOnly = False
+		fe.LibMode = True
+		fe.LibTag = libTag
+		fe.LibName = name
+		fe.LibOnDemand = onDemand
+		fe.MemMode = memMode
+		fe.DebugInfo = False
+		For (sd As String In stdLibs) fe.StdExcludeDirs.Add(sd)
+		For (i As Integer In Range(1, files.Count())) fe.ExtraRoots.Add(files[i])
+		Set irIgnored As String = fe.CompileProgram(files[0], libs)
+
+		Set fileCnt As List As Integer = [0]
+		Set blob As List As Integer = PackAll2(fe, libTag, name, version, onDemand, memMode, fileCnt)
+		File.WriteBytes(output, blob)
+		Set sep As String = Diag.Sep()
+		Set sz As Long = blob.Count() As Long
+		Diag.Step("all2 ", "IR + metadata + LZSS + mask")
+		Diag.PrintSuccess("built library", name + " " + version + " -> " + Diag.ShortPath(output), "ALL2" + sep + fileCnt[0] As String + " files" + sep + Diag.FormatSize(sz))
+	} As Static
+
+	Info (archive As String) {
+		Terminal.OutLine(Diag.Bold(Library.Header(archive, "name")) + " " + Diag.Dim("v" + Library.Header(archive, "version") + " [" + Library.Header(archive, "format") + "]"))
+		For (f As String In Library.Files(archive).Split("\n")) {
+			If (f.Trim() != "") Terminal.OutLine("  " + f)
+		}
+	} As Static
+} As Static

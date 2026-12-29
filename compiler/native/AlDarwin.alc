@@ -1,0 +1,894 @@
+Use Unsafe
+Use Bits
+Use AlHeap
+
+Class AlDarwin {
+	Set Ready As Private Boolean = False
+	Set SysLib As Private Long = 0L
+	Set FnWrite As Private Long = 0L
+	Set FnRead As Private Long = 0L
+	Set FnOpen As Private Long = 0L
+	Set FnClose As Private Long = 0L
+	Set FnLseek As Private Long = 0L
+	Set FnMmap As Private Long = 0L
+	Set FnMunmap As Private Long = 0L
+	Set FnExit As Private Long = 0L
+	Set FnAccess As Private Long = 0L
+	Set FnUnlink As Private Long = 0L
+	Set FnRename As Private Long = 0L
+	Set FnChmod As Private Long = 0L
+	Set FnMkdir As Private Long = 0L
+	Set FnRmdir As Private Long = 0L
+	Set FnGetcwd As Private Long = 0L
+	Set FnOpendir As Private Long = 0L
+	Set FnReaddir As Private Long = 0L
+	Set FnClosedir As Private Long = 0L
+	Set FnClockGet As Private Long = 0L
+	Set FnUsleep As Private Long = 0L
+	Set FnSysconf As Private Long = 0L
+	Set FnGetenv As Private Long = 0L
+	Set FnExecPath As Private Long = 0L
+	Set FnPipe As Private Long = 0L
+	Set FnFork As Private Long = 0L
+	Set FnDup2 As Private Long = 0L
+	Set FnExecve As Private Long = 0L
+	Set FnWaitpid As Private Long = 0L
+	Set FnKill As Private Long = 0L
+	Set FnSetpgid As Private Long = 0L
+	Set FnSocket As Private Long = 0L
+	Set FnBind As Private Long = 0L
+	Set FnListen As Private Long = 0L
+	Set FnAccept As Private Long = 0L
+	Set FnConnect As Private Long = 0L
+	Set FnSend As Private Long = 0L
+	Set FnRecv As Private Long = 0L
+	Set FnSendTo As Private Long = 0L
+	Set FnRecvFrom As Private Long = 0L
+	Set FnSetSockOpt As Private Long = 0L
+	Set FnFcntl As Private Long = 0L
+	Set FnArc4Random As Private Long = 0L
+
+	Set Free As Private Long = 0L
+	Set Limit As Private Long = 0L
+	Set Started As Private Long = 0L
+	Set Console As Private Long = 0L
+	Set Input As Private Long = 0L
+	Set InputAt As Private Long = 0L
+	Set InputLength As Private Long = 0L
+	Set ProcExit As Private Integer = 0
+	Set ProcOut As Private String = ""
+
+	Sym (name As String) {
+		Return Unsafe.CCall(Unsafe.DynSym(1L), -2L, PathBytes(name))
+	} As Long
+
+	EnsureInit () {
+		If (Ready) Return
+		Ready = True
+		SysLib = Unsafe.CCall(Unsafe.DynSym(0L), PathBytes("/usr/lib/libSystem.B.dylib"), 1L)
+		FnWrite = Sym("write")
+		FnRead = Sym("read")
+		FnOpen = Sym("open")
+		FnClose = Sym("close")
+		FnLseek = Sym("lseek")
+		FnMmap = Sym("mmap")
+		FnMunmap = Sym("munmap")
+		FnExit = Sym("_exit")
+		FnAccess = Sym("access")
+		FnUnlink = Sym("unlink")
+		FnRename = Sym("rename")
+		FnChmod = Sym("chmod")
+		FnMkdir = Sym("mkdir")
+		FnRmdir = Sym("rmdir")
+		FnGetcwd = Sym("getcwd")
+		FnOpendir = Sym("opendir")
+		FnReaddir = Sym("readdir")
+		FnClosedir = Sym("closedir")
+		FnClockGet = Sym("clock_gettime")
+		FnUsleep = Sym("usleep")
+		FnSysconf = Sym("sysconf")
+		FnGetenv = Sym("getenv")
+		FnExecPath = Sym("_NSGetExecutablePath")
+		FnPipe = Sym("pipe")
+		FnFork = Sym("fork")
+		FnDup2 = Sym("dup2")
+		FnExecve = Sym("execve")
+		FnWaitpid = Sym("waitpid")
+		FnKill = Sym("kill")
+		FnSetpgid = Sym("setpgid")
+		FnSocket = Sym("socket")
+		FnBind = Sym("bind")
+		FnListen = Sym("listen")
+		FnAccept = Sym("accept")
+		FnConnect = Sym("connect")
+		FnSend = Sym("send")
+		FnRecv = Sym("recv")
+		FnSendTo = Sym("sendto")
+		FnRecvFrom = Sym("recvfrom")
+		FnSetSockOpt = Sym("setsockopt")
+		FnFcntl = Sym("fcntl")
+		FnArc4Random = Sym("arc4random")
+	}
+
+	PathBytes (s As String) {
+		Return AlRuntime.ToUtf8(s)
+	} As Long
+
+	CStrLen (p As Long) {
+		Set n As Long = 0L
+		While (Unsafe.Load8(p + n) != 0L) n += 1L
+		Return n
+	} As Long
+
+	alloc (bytes As Long) {
+		EnsureInit()
+		Set size As Long = bytes + 15L
+		size -= size % 16L
+		If (AlDarwin.Free + size > AlDarwin.Limit) {
+			Set block As Long = 8388608L
+			If (size > block) block = ((size + 16383L) / 16384L) * 16384L
+			Set addr As Long = Unsafe.CCall(FnMmap, 0L, block, 3L, 4098L, -1L, 0L)
+			If (addr == -1L Or addr == 0L) {
+				Set u As Long = Unsafe.CCall(FnExit, 137L)
+			}
+			AlDarwin.Free = addr
+			AlDarwin.Limit = addr + block
+		}
+		Set res As Long = AlDarwin.Free
+		AlDarwin.Free = res + size
+		Return res
+	} As Long
+
+	exit (code As Long) {
+		EnsureInit()
+		While (True) {
+			Set u As Long = Unsafe.CCall(FnExit, code)
+		}
+	}
+
+	Clock (clk As Long) {
+		EnsureInit()
+		Set ts As Long = Unsafe.Alloc(16L)
+		Set u As Long = Unsafe.CCall(FnClockGet, clk, ts)
+		Return Unsafe.Load64(ts) * 1000L + Unsafe.Load64(ts + 8L) / 1000000L
+	} As Long
+
+	System_NowMs () { Return Clock(0L) } As Long
+
+	System_UptimeMs () {
+		If (AlDarwin.Started == 0L) AlDarwin.Started = Clock(6L)
+		Return Clock(6L) - AlDarwin.Started
+	} As Long
+
+	System_Sleep (ms As Long) {
+		EnsureInit()
+		If (ms <= 0L) Return
+		Unsafe.GcSafeEnter()
+		Set u As Long = Unsafe.CCall(FnUsleep, ms * 1000L)
+		Unsafe.GcSafeExit()
+	}
+
+	System_CpuCount () {
+		EnsureInit()
+		Set n As Long = Unsafe.CCall(FnSysconf, 58L)
+		If (n <= 0L) Return 1L
+		Return n
+	} As Long
+
+	System_OsName () { Return "macOS" } As String
+	System_NewLine () { Return "\n" } As String
+	System_Architecture () { Return "arm64" } As String
+	System_Target () { Return "macos-arm64" } As String
+
+	System_GetEnv (name As String) {
+		EnsureInit()
+		Set v As Long = Unsafe.CCall(FnGetenv, PathBytes(name))
+		If (v == 0L) Return 0L
+		Return Unsafe.AddressOf(AlRuntime.FromUtf8(v, CStrLen(v)))
+	} As Long
+
+	System_ExecutablePath () {
+		EnsureInit()
+		Set buf As Long = Unsafe.Alloc(4096L)
+		Set szPtr As Long = Unsafe.Alloc(8L)
+		Unsafe.Store32(szPtr, 4096L)
+		If (Unsafe.CCall(FnExecPath, buf, szPtr) != 0L) Return ""
+		Return AlRuntime.FromUtf8(buf, CStrLen(buf))
+	} As String
+
+	System_TempDir () {
+		Set addr As Long = System_GetEnv("TMPDIR")
+		If (addr != 0L) {
+			Set s As String = Unsafe.AsString(addr)
+			If (s.Length() > 0) Return s
+		}
+		Return "/tmp"
+	} As String
+
+	args () {
+		Set result As List As String
+		Set argc As Long = Unsafe.Load64(Unsafe.DarwinArgcAddr())
+		Set argv As Long = Unsafe.Load64(Unsafe.DarwinArgvAddr())
+		If (argv == 0L Or argc <= 1L) Return result
+		Set i As Long = 1L
+		While (i < argc) {
+			Set p As Long = Unsafe.Load64(argv + i * 8L)
+			If (p != 0L) result.Add(AlRuntime.FromUtf8(p, CStrLen(p)))
+			i += 1L
+		}
+		Return result
+	} As List As String
+
+	Print (fd As Long, s As String, nl As Boolean) {
+		EnsureInit()
+		Set utf As Long = AlRuntime.ToUtf8(s)
+		Set n As Long = CStrLen(utf)
+		If (n > 0L) {
+			Set u As Long = Unsafe.CCall(FnWrite, fd, utf, n)
+		}
+		If (nl) {
+			Set lb As Long = Unsafe.Alloc(8L)
+			Unsafe.Store8(lb, 10L)
+			Set u2 As Long = Unsafe.CCall(FnWrite, fd, lb, 1L)
+		}
+	}
+
+	out (s As String) { Print(1L, s, False) }
+	out_line (s As String) { Print(1L, s, True) }
+	err (s As String) { Print(2L, s, False) }
+	err_line (s As String) { Print(2L, s, True) }
+
+	InputByte () {
+		EnsureInit()
+		If (AlDarwin.InputAt >= AlDarwin.InputLength) {
+			If (AlDarwin.Input == 0L) AlDarwin.Input = Unsafe.Alloc(4096L)
+			AlDarwin.InputLength = Unsafe.CCall(FnRead, 0L, AlDarwin.Input, 4096L)
+			AlDarwin.InputAt = 0L
+			If (AlDarwin.InputLength <= 0L) {
+				AlDarwin.InputLength = 0L
+				Return -1L
+			}
+		}
+		Set c As Long = Unsafe.Load8(AlDarwin.Input + AlDarwin.InputAt)
+		AlDarwin.InputAt = AlDarwin.InputAt + 1L
+		Return c
+	} As Long
+
+	ReadInput (line As Boolean) {
+		Set cap As Long = 256L
+		Set buf As Long = Unsafe.Alloc(cap)
+		Set n As Long = 0L
+		While (True) {
+			Set c As Long = InputByte()
+			If (c < 0L) {
+				If (line And n == 0L) Return 0L
+				Break
+			}
+			If (line And c == 10L) Break
+			If (n == cap) {
+				Set big As Long = Unsafe.Alloc(cap * 2L)
+				For (i As Integer In Range(n As Integer)) Unsafe.Store8(big + i, Unsafe.Load8(buf + i))
+				buf = big
+				cap = cap * 2L
+			}
+			Unsafe.Store8(buf + n, c)
+			n += 1L
+		}
+		If (line And n > 0L And Unsafe.Load8(buf + n - 1L) == 13L) n -= 1L
+		Return Unsafe.AddressOf(AlRuntime.FromUtf8(buf, n))
+	} As Long
+
+	read_line () { Return ReadInput(True) } As Long
+	read_all () { Return ReadInput(False) } As Long
+
+	read_bytes (n As Long) {
+		Set buf As Long = Unsafe.Alloc(n + 1L)
+		Set got As Long = 0L
+		While (got < n) {
+			Set c As Long = InputByte()
+			If (c < 0L) Break
+			Unsafe.Store8(buf + got, c)
+			got += 1L
+		}
+		Return AlRuntime.FromUtf8(buf, got)
+	} As String
+
+	OpenFd (path As String, write As Boolean) {
+		EnsureInit()
+		If (write) Return Unsafe.CCall(FnOpen, PathBytes(path), 1537L, 420L)
+		Return Unsafe.CCall(FnOpen, PathBytes(path), 0L, 0L)
+	} As Long
+
+	File_Exists (path As String) {
+		EnsureInit()
+		Return Unsafe.CCall(FnAccess, PathBytes(path), 0L) == 0L
+	} As Boolean
+
+	File_Size (path As String) {
+		Set fd As Long = OpenFd(path, False)
+		If (fd < 0L) Throw Error.Create("Cannot open file: " + path)
+		Set sz As Long = Unsafe.CCall(FnLseek, fd, 0L, 2L)
+		Set u As Long = Unsafe.CCall(FnClose, fd)
+		Return sz
+	} As Long
+
+	ReadFileRaw (path As String, outLen As Long) {
+		Set fd As Long = OpenFd(path, False)
+		If (fd < 0L) Throw Error.Create("Cannot open file: " + path)
+		Set sz As Long = Unsafe.CCall(FnLseek, fd, 0L, 2L)
+		Set u0 As Long = Unsafe.CCall(FnLseek, fd, 0L, 0L)
+		If (sz < 0L) sz = 0L
+		Set buf As Long = AlHeap.Alloc(sz + 1L)
+		Set got As Long = 0L
+		While (got < sz) {
+			Set r As Long = Unsafe.CCall(FnRead, fd, buf + got, sz - got)
+			If (r <= 0L) Break
+			got += r
+		}
+		Unsafe.Store8(buf + got, 0L)
+		Set u1 As Long = Unsafe.CCall(FnClose, fd)
+		Unsafe.Store64(outLen, got)
+		Return buf
+	} As Long
+
+	File_AppendText (path As String, text As String) {
+		EnsureInit()
+		Set fd As Long = Unsafe.CCall(FnOpen, PathBytes(path), 521L, 420L)
+		If (fd < 0L) Throw Error.Create("Cannot write file: " + path)
+		Set ptr As Long = AlRuntime.ToUtf8(text)
+		Set n As Long = CStrLen(ptr)
+		Set done As Long = 0L
+		While (done < n) {
+			Set r As Long = Unsafe.CCall(FnWrite, fd, ptr + done, n - done)
+			If (r <= 0L) {
+				Set u0 As Long = Unsafe.CCall(FnClose, fd)
+				Throw Error.Create("Cannot write file: " + path)
+			}
+			done += r
+		}
+		Set u1 As Long = Unsafe.CCall(FnClose, fd)
+	}
+
+	WriteFileRaw (path As String, ptr As Long, n As Long) {
+		Set fd As Long = OpenFd(path, True)
+		If (fd < 0L) Throw Error.Create("Cannot write file: " + path)
+		Set done As Long = 0L
+		While (done < n) {
+			Set r As Long = Unsafe.CCall(FnWrite, fd, ptr + done, n - done)
+			If (r <= 0L) {
+				Set u0 As Long = Unsafe.CCall(FnClose, fd)
+				Throw Error.Create("Cannot write file: " + path)
+			}
+			done += r
+		}
+		Set u1 As Long = Unsafe.CCall(FnClose, fd)
+	}
+
+	File_ReadText (path As String) {
+		Set lp As Long = AlHeap.AllocZero(8L)
+		Set raw As Long = 0L
+		Set out As String = ""
+		Try {
+			raw = ReadFileRaw(path, lp)
+			Set b As Long = raw
+			Set n As Long = Unsafe.Load64(lp)
+			If (n >= 3L And Unsafe.Load8(b) == 239L And Unsafe.Load8(b + 1L) == 187L And Unsafe.Load8(b + 2L) == 191L) {
+				b += 3L
+				n -= 3L
+			}
+			out = AlRuntime.FromUtf8(b, n)
+		} Finally {
+			If (raw != 0L) AlHeap.Free(raw)
+			AlHeap.Free(lp)
+		}
+		Return out
+	} As String
+
+	File_WriteText (path As String, text As String) {
+		Set p As Long = AlRuntime.ToUtf8(text)
+		WriteFileRaw(path, p, CStrLen(p))
+	}
+
+	File_ReadBytes (path As String) {
+		Set lp As Long = AlHeap.AllocZero(8L)
+		Set b As Long = 0L
+		Set out As List As Integer
+		Try {
+			b = ReadFileRaw(path, lp)
+			For (i As Integer In Range(Unsafe.Load64(lp) As Integer)) out.Add(Unsafe.Load8(b + i) As Integer)
+		} Finally {
+			If (b != 0L) AlHeap.Free(b)
+			AlHeap.Free(lp)
+		}
+		Return out
+	} As List As Integer
+
+	File_WriteBytes (path As String, bytes As Long) {
+		Set cnt As Long = Unsafe.Load64(bytes)
+		Set items As Long = Unsafe.Load64(bytes + 16L)
+		Set buf As Long = AlHeap.Alloc(cnt + 1L)
+		Set i As Long = 0L
+		While (i < cnt) {
+			Unsafe.Store8(buf + i, Unsafe.Load64(items + 8L * i))
+			i += 1L
+		}
+		Try {
+			WriteFileRaw(path, buf, cnt)
+		} Finally {
+			AlHeap.Free(buf)
+		}
+	}
+
+	File_ReadPtr (path As String, outSizePtr As Long) {
+		Set lp As Long = AlHeap.AllocZero(8L)
+		Set b As Long = 0L
+		Try {
+			b = ReadFileRaw(path, lp)
+			If (outSizePtr != 0L) Unsafe.Store64(outSizePtr, Unsafe.Load64(lp))
+		} Finally {
+			AlHeap.Free(lp)
+		}
+		Return b
+	} As Long
+
+	File_WritePtr (path As String, dataPtr As Long, length As Long) {
+		WriteFileRaw(path, dataPtr, length)
+	}
+
+	File_SetExecutable (path As String) {
+		EnsureInit()
+		Set u As Long = Unsafe.CCall(FnChmod, PathBytes(path), 493L)
+	}
+
+	File_Delete (path As String) {
+		EnsureInit()
+		Set u As Long = Unsafe.CCall(FnUnlink, PathBytes(path))
+	}
+
+	File_Move (from As String, to As String) {
+		EnsureInit()
+		If (Unsafe.CCall(FnRename, PathBytes(from), PathBytes(to)) != 0L) Throw Error.Create("Cannot move file: " + from)
+	}
+
+	Directory_Create (path As String) {
+		EnsureInit()
+		Set pb As Long = PathBytes(path)
+		Set p As Long = pb + 1L
+		While (Unsafe.Load8(p) != 0L) {
+			If (Unsafe.Load8(p) == 47L) {
+				Unsafe.Store8(p, 0L)
+				Set u0 As Long = Unsafe.CCall(FnMkdir, pb, 493L)
+				Unsafe.Store8(p, 47L)
+			}
+			p += 1L
+		}
+		Set u1 As Long = Unsafe.CCall(FnMkdir, pb, 493L)
+	}
+
+	Directory_Remove (path As String) {
+		EnsureInit()
+		Set u As Long = Unsafe.CCall(FnRmdir, PathBytes(path))
+	}
+
+	Directory_Exists (path As String) {
+		EnsureInit()
+		Set d As Long = Unsafe.CCall(FnOpendir, PathBytes(path))
+		If (d == 0L) Return False
+		Set u As Long = Unsafe.CCall(FnClosedir, d)
+		Return True
+	} As Boolean
+
+	Directory_Current () {
+		EnsureInit()
+		Set buf As Long = Unsafe.Alloc(4096L)
+		If (Unsafe.CCall(FnGetcwd, buf, 4096L) == 0L) Return ""
+		Return AlRuntime.FromUtf8(buf, CStrLen(buf))
+	} As String
+
+	System_CurrentDirectory () { Return Directory_Current() } As String
+
+	Entries (path As String, folders As Boolean) {
+		EnsureInit()
+		Set d As Long = Unsafe.CCall(FnOpendir, PathBytes(path))
+		If (d == 0L) Throw Error.Create("Cannot open folder: " + path)
+		Set names As List As String
+		While (True) {
+			Set ent As Long = Unsafe.CCall(FnReaddir, d)
+			If (ent == 0L) Break
+			Set dt As Long = Unsafe.Load8(ent + 20L)
+			Set namePtr As Long = ent + 21L
+			Set nl As Long = CStrLen(namePtr)
+			Set isDot As Boolean = Unsafe.Load8(namePtr) == 46L And (nl == 1L Or (nl == 2L And Unsafe.Load8(namePtr + 1L) == 46L))
+			Set isDir As Boolean = dt == 4L
+			If (Not isDot And isDir == folders) names.Add(AlRuntime.FromUtf8(namePtr, nl))
+		}
+		Set u As Long = Unsafe.CCall(FnClosedir, d)
+		Return names
+	} As List As String
+
+	Directory_Files (path As String) { Return Entries(path, False) } As List As String
+	Directory_Folders (path As String) { Return Entries(path, True) } As List As String
+
+	AlOsPage_Alloc_L (bytes As Long) {
+		EnsureInit()
+		Set sz As Long = ((bytes + 16383L) / 16384L) * 16384L
+		If (sz <= 0L) Return 0L
+		Set p As Long = Unsafe.CCall(FnMmap, 0L, sz, 3L, 4098L, -1L, 0L)
+		If (p == -1L) Return 0L
+		Return p
+	} As Long
+
+	AlOsPage_Free_L (ptr As Long, bytes As Long) {
+		EnsureInit()
+		If (ptr == 0L Or bytes <= 0L) Return
+		Set sz As Long = ((bytes + 16383L) / 16384L) * 16384L
+		Set u As Long = Unsafe.CCall(FnMunmap, ptr, sz)
+	}
+
+	Process_RunShell (cmd As String) {
+		EnsureInit()
+		AlDarwin.ProcOut = ""
+		AlDarwin.ProcExit = -1
+		Set fds As Long = Unsafe.Alloc(16L)
+		If (Unsafe.CCall(FnPipe, fds) != 0L) Return False
+		Set rfd As Long = Unsafe.Load32(fds)
+		Set wfd As Long = Unsafe.Load32(fds + 4L)
+		Set argv As Long = Unsafe.Alloc(32L)
+		Set sh As Long = PathBytes("/bin/sh")
+		Unsafe.Store64(argv + 0L, sh)
+		Unsafe.Store64(argv + 8L, PathBytes("-c"))
+		Unsafe.Store64(argv + 16L, PathBytes(cmd))
+		Unsafe.Store64(argv + 24L, 0L)
+		Set envp As Long = Unsafe.Load64(Unsafe.DarwinEnvpAddr())
+		Set pid As Long = Unsafe.CCall(FnFork)
+		If (pid < 0L) {
+			Set uc0 As Long = Unsafe.CCall(FnClose, rfd)
+			Set uc1 As Long = Unsafe.CCall(FnClose, wfd)
+			Return False
+		}
+		If (pid == 0L) {
+			Set uc2 As Long = Unsafe.CCall(FnClose, rfd)
+			Set d1 As Long = Unsafe.CCall(FnDup2, wfd, 1L)
+			Set d2 As Long = Unsafe.CCall(FnDup2, wfd, 2L)
+			If (wfd > 2L) { Set uc3 As Long = Unsafe.CCall(FnClose, wfd) }
+			Set ex As Long = Unsafe.CCall(FnExecve, sh, argv, envp)
+			exit(127L)
+		}
+		Set uc4 As Long = Unsafe.CCall(FnClose, wfd)
+		Set buf As Long = Unsafe.Alloc(65536L)
+		Set total As Long = 0L
+		While (total < 65536L) {
+			Set r As Long = Unsafe.CCall(FnRead, rfd, buf + total, 65536L - total)
+			If (r <= 0L) Break
+			total += r
+		}
+		Set uc5 As Long = Unsafe.CCall(FnClose, rfd)
+		Set stPtr As Long = Unsafe.Alloc(8L)
+		Set wt As Long = Unsafe.CCall(FnWaitpid, pid, stPtr, 0L)
+		Set st As Long = Unsafe.Load32(stPtr)
+		If (Bits.And(st, 127L) == 0L) {
+			AlDarwin.ProcExit = Bits.And(Bits.ShiftRight(st, 8), 255L) As Integer
+		} Else {
+			AlDarwin.ProcExit = (128L + Bits.And(st, 127L)) As Integer
+		}
+		AlDarwin.ProcOut = AlRuntime.FromUtf8(buf, total)
+		Return AlDarwin.ProcExit == 0
+	} As Boolean
+
+	Process_LastExit () { Return AlDarwin.ProcExit } As Integer
+	Process_LastOutput () { Return AlDarwin.ProcOut } As String
+
+	RandomSeed () {
+		EnsureInit()
+		If (FnArc4Random != 0L) Return Bits.And(Unsafe.CCall(FnArc4Random), 4294967295L)
+		Return Bits.And(Bits.Xor(System_NowMs(), System_UptimeMs() * 1000003L), 4294967295L)
+	} As Long
+
+	ResolveExe (exe As String) {
+		If (exe.Contains("/") Or File_Exists(exe)) Return exe
+		Set pAddr As Long = System_GetEnv("PATH")
+		If (pAddr == 0L) Return exe
+		Set pathEnv As String = Unsafe.AsString(pAddr)
+		For (dir As String In pathEnv.Split(":")) {
+			If (dir == "") Continue
+			Set cand As String = dir + "/" + exe
+			If (File_Exists(cand)) Return cand
+		}
+		Return exe
+	} As String
+
+	Process_Exec (exe As String, args As Link As List As String, outBox As Link As List As String) {
+		EnsureInit()
+		outBox.Clear()
+		Set resolved As String = ResolveExe(exe)
+		Set argc As Integer = args.Count()
+		Set argv As Long = AlHeap.AllocZero(((argc + 2) As Long) * 8L)
+		Set exePtr As Long = PathBytes(resolved)
+		Unsafe.Store64(argv, exePtr)
+		For (ai As Integer In Range(argc)) Unsafe.Store64(argv + ((ai + 1) As Long) * 8L, PathBytes(args[ai]))
+		Unsafe.Store64(argv + ((argc + 1) As Long) * 8L, 0L)
+		Set fds As Long = AlHeap.AllocZero(16L)
+		If (Unsafe.CCall(FnPipe, fds) != 0L) {
+			AlHeap.Free(argv)
+			AlHeap.Free(fds)
+			outBox.Add("Process.Exec: pipe() failed")
+			Return -1
+		}
+		Set rfd As Long = Unsafe.Load32(fds)
+		Set wfd As Long = Unsafe.Load32(fds + 4L)
+		Set envp As Long = Unsafe.Load64(Unsafe.DarwinEnvpAddr())
+		Set pid As Long = Unsafe.CCall(FnFork)
+		If (pid < 0L) {
+			Set uc0 As Long = Unsafe.CCall(FnClose, rfd)
+			Set uc1 As Long = Unsafe.CCall(FnClose, wfd)
+			AlHeap.Free(argv)
+			AlHeap.Free(fds)
+			outBox.Add("Process.Exec: fork() failed")
+			Return -1
+		}
+		If (pid == 0L) {
+			Set uc2 As Long = Unsafe.CCall(FnClose, rfd)
+			Set d1 As Long = Unsafe.CCall(FnDup2, wfd, 1L)
+			Set d2 As Long = Unsafe.CCall(FnDup2, wfd, 2L)
+			If (wfd > 2L) { Set uc3 As Long = Unsafe.CCall(FnClose, wfd) }
+			Set ex As Long = Unsafe.CCall(FnExecve, exePtr, argv, envp)
+			exit(127L)
+		}
+		Set uc4 As Long = Unsafe.CCall(FnClose, wfd)
+		Set cap As Long = 65536L
+		Set maxCap As Long = 16777216L
+		Set buf As Long = AlHeap.Alloc(cap)
+		Set drain As Long = AlHeap.Alloc(4096L)
+		Set total As Long = 0L
+		While (True) {
+			If (total == cap And cap < maxCap) {
+				Set newCap As Long = cap * 2L
+				If (newCap > maxCap) newCap = maxCap
+				buf = AlHeap.Realloc(buf, newCap)
+				cap = newCap
+			}
+			Set r As Long = 0L
+			If (total < cap) {
+				r = Unsafe.CCall(FnRead, rfd, buf + total, cap - total)
+				If (r > 0L) total += r
+			} Else {
+				r = Unsafe.CCall(FnRead, rfd, drain, 4096L)
+			}
+			If (r <= 0L) Break
+		}
+		Set uc5 As Long = Unsafe.CCall(FnClose, rfd)
+		Set stPtr As Long = AlHeap.AllocZero(8L)
+		Set wt As Long = Unsafe.CCall(FnWaitpid, pid, stPtr, 0L)
+		Set st As Long = Unsafe.Load32(stPtr)
+		Set ec As Integer = 0
+		If (Bits.And(st, 127L) == 0L) {
+			ec = Bits.And(Bits.ShiftRight(st, 8), 255L) As Integer
+		} Else {
+			ec = (128L + Bits.And(st, 127L)) As Integer
+		}
+		outBox.Add(AlRuntime.FromUtf8(buf, total))
+		AlHeap.Free(buf)
+		AlHeap.Free(drain)
+		AlHeap.Free(stPtr)
+		AlHeap.Free(argv)
+		AlHeap.Free(fds)
+		Return ec
+	} As Integer
+
+
+
+
+
+	AlThreadSys_SpawnNative_L (statePtr As Long) { Return -1L } As Long
+	AlThreadSys_JoinNative_L (statePtr As Long) {}
+	AlThreadSys_RunBg (cmd As String, statePtr As Long) {
+		Set ok As Boolean = Process_RunShell(cmd)
+		Set p As Long = AlRuntime.ToUtf8(AlDarwin.ProcOut)
+		Set n As Long = CStrLen(p)
+		Set hb As Long = 0L
+		If (n > 0L) {
+			hb = AlHeap.Alloc(n + 1L)
+			For (i As Integer In Range(n As Integer)) Unsafe.Store8(hb + i As Long, Unsafe.Load8(p + i As Long))
+			Unsafe.Store8(hb + n, 0L)
+		}
+		Unsafe.Store64(statePtr + 32L, hb)
+		Unsafe.Store64(statePtr + 56L, n)
+		Unsafe.Store64(statePtr + 24L, AlDarwin.ProcExit As Long)
+		Return AlDarwin.ProcExit
+	} As Integer
+	AlThreadSys_CancelBg_L (statePtr As Long) {}
+	AlThreadSys_WaitWord_L (addr As Long, expected As Integer, timeoutMs As Integer) { System_Sleep(1L) }
+	AlThreadSys_WakeOne_L (addr As Long) {}
+	AlThreadSys_WakeAll_L (addr As Long) {}
+
+	FillAddr (buf As Long, ip As String, port As Integer) {
+		Unsafe.Store64(buf, 0L)
+		Unsafe.Store64(buf + 8L, 0L)
+		Unsafe.Store8(buf + 0L, 16L)
+		Unsafe.Store8(buf + 1L, 2L)
+		Unsafe.Store8(buf + 2L, Bits.And(Bits.ShiftRight(port, 8), 255) As Long)
+		Unsafe.Store8(buf + 3L, Bits.And(port, 255) As Long)
+		If (ip == "" Or ip == "0.0.0.0" Or ip == "*") Return True
+		Set parts As List As String = ip.Split(".")
+		If (parts.Count() != 4) Return False
+		For (i As Integer In Range(4)) {
+			Unsafe.Store8(buf + 4L + (i As Long), (parts[i].Trim() As Integer) As Long)
+		}
+		Return True
+	} As Boolean
+
+	AlSocketSys_Open (isUdp As Integer, nonBlock As Integer) {
+		EnsureInit()
+		Set st As Long = 1L
+		If (isUdp != 0) st = 2L
+		Set fd As Long = Unsafe.CCall(FnSocket, 2L, st, 0L)
+		If (fd >= 0L And nonBlock != 0) { Set u As Boolean = AlSocketSys_SetNonBlocking_L(fd, True) }
+		Return fd
+	} As Long
+	AlSocketSys_SetReuseAddr_L (fd As Long, on As Integer) {
+		EnsureInit()
+		Set v As Long = Unsafe.Alloc(8L)
+		Unsafe.Store32(v, on As Long)
+		Return Unsafe.CCall(FnSetSockOpt, fd, 65535L, 4L, v, 4L) == 0L
+	} As Boolean
+	AlSocketSys_SetNonBlocking_L (fd As Long, on As Boolean) {
+		EnsureInit()
+		Set fl As Long = Unsafe.CCall(FnFcntl, fd, 3L, 0L)
+		If (fl < 0L) Return False
+		If (on) { fl = Bits.Or(fl, 4L) } Else { fl = Bits.And(fl, Bits.Not(4L)) }
+		Return Unsafe.CCall(FnFcntl, fd, 4L, fl) == 0L
+	} As Boolean
+	AlSocketSys_Bind_L (fd As Long, ip As String, port As Integer) {
+		EnsureInit()
+		Set a As Long = Unsafe.Alloc(16L)
+		If (Not FillAddr(a, ip, port)) Return False
+		Return Unsafe.CCall(FnBind, fd, a, 16L) == 0L
+	} As Boolean
+	AlSocketSys_Listen_L (fd As Long, backlog As Integer) {
+		EnsureInit()
+		Return Unsafe.CCall(FnListen, fd, backlog As Long) == 0L
+	} As Boolean
+	AlSocketSys_Accept_L (fd As Long) {
+		EnsureInit()
+		Return Unsafe.CCall(FnAccept, fd, 0L, 0L)
+	} As Long
+	AlSocketSys_Connect_L (fd As Long, ip As String, port As Integer) {
+		EnsureInit()
+		Set a As Long = Unsafe.Alloc(16L)
+		If (Not FillAddr(a, ip, port)) Return False
+		Return Unsafe.CCall(FnConnect, fd, a, 16L) == 0L
+	} As Boolean
+	AlSocketSys_Send_L (fd As Long, buf As Long, len As Integer) {
+		EnsureInit()
+		Return Unsafe.CCall(FnSend, fd, buf, len As Long, 0L) As Integer
+	} As Integer
+	AlSocketSys_Recv_L (fd As Long, buf As Long, len As Integer) {
+		EnsureInit()
+		Return Unsafe.CCall(FnRecv, fd, buf, len As Long, 0L) As Integer
+	} As Integer
+	AlSocketSys_SendTo_L (fd As Long, buf As Long, len As Integer, ip As String, port As Integer) {
+		EnsureInit()
+		Set a As Long = Unsafe.Alloc(16L)
+		If (Not FillAddr(a, ip, port)) Return -1
+		Return Unsafe.CCall(FnSendTo, fd, buf, len As Long, 0L, a, 16L) As Integer
+	} As Integer
+	AlSocketSys_RecvFrom_L (fd As Long, buf As Long, len As Integer, outAddr16 As Long) {
+		EnsureInit()
+		Set lp As Long = Unsafe.Alloc(8L)
+		Unsafe.Store32(lp, 16L)
+		Return Unsafe.CCall(FnRecvFrom, fd, buf, len As Long, 0L, outAddr16, lp) As Integer
+	} As Integer
+	AlSocketSys_Close_L (fd As Long) {
+		EnsureInit()
+		If (fd >= 0L) { Set u As Long = Unsafe.CCall(FnClose, fd) }
+	}
+
+	Set UnusedPipeReadBuf As Private Long = 0L
+
+	Pipe_Start (cmd As String) {
+		EnsureInit()
+		Set inFds As Long = Unsafe.Alloc(16L)
+		Set outFds As Long = Unsafe.Alloc(16L)
+		If (Unsafe.CCall(FnPipe, inFds) != 0L) Return 0L
+		If (Unsafe.CCall(FnPipe, outFds) != 0L) Return 0L
+		Set inR As Long = Unsafe.Load32(inFds)
+		Set inW As Long = Unsafe.Load32(inFds + 4L)
+		Set outR As Long = Unsafe.Load32(outFds)
+		Set outW As Long = Unsafe.Load32(outFds + 4L)
+		Set argv As Long = Unsafe.Alloc(32L)
+		Set sh As Long = PathBytes("/bin/sh")
+		Unsafe.Store64(argv + 0L, sh)
+		Unsafe.Store64(argv + 8L, PathBytes("-c"))
+		Unsafe.Store64(argv + 16L, PathBytes(cmd))
+		Unsafe.Store64(argv + 24L, 0L)
+		Set envp As Long = Unsafe.Load64(Unsafe.DarwinEnvpAddr())
+		Set pid As Long = Unsafe.CCall(FnFork)
+		If (pid < 0L) Return 0L
+		If (pid == 0L) {
+			Set u0 As Long = Unsafe.CCall(FnClose, inW)
+			Set u1 As Long = Unsafe.CCall(FnClose, outR)
+			Set d0 As Long = Unsafe.CCall(FnDup2, inR, 0L)
+			Set d1 As Long = Unsafe.CCall(FnDup2, outW, 1L)
+			If (inR > 2L) { Set u2 As Long = Unsafe.CCall(FnClose, inR) }
+			If (outW > 2L) { Set u3 As Long = Unsafe.CCall(FnClose, outW) }
+			Set ex As Long = Unsafe.CCall(FnExecve, sh, argv, envp)
+		exit(127L)
+		}
+		Set u4 As Long = Unsafe.CCall(FnClose, inR)
+		Set u5 As Long = Unsafe.CCall(FnClose, outW)
+		Set fl As Long = Unsafe.CCall(FnFcntl, outR, 3L, 0L)
+		If (fl >= 0L) { Set uFl As Long = Unsafe.CCall(FnFcntl, outR, 4L, Bits.Or(fl, 4L)) }
+		Set st As Long = AlHeap.AllocZero(48L)
+		Unsafe.Store64(st + 0L, pid)
+		Unsafe.Store64(st + 8L, inW)
+		Unsafe.Store64(st + 16L, outR)
+		Unsafe.Store64(st + 24L, 1L)
+		Unsafe.Store64(st + 32L, AlHeap.Alloc(65536L))
+		Unsafe.Store64(st + 40L, AlHeap.AllocZero(8L))
+		Return st
+	} As Long
+
+	Pipe_Write (handle As Long, ptr As Long, len As Long) {
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return -1L
+		Set inW As Long = Unsafe.Load64(handle + 8L)
+		Set done As Long = 0L
+		While (done < len) {
+			Set r As Long = Unsafe.CCall(FnWrite, inW, ptr + done, len - done)
+			If (r <= 0L) {
+				Unsafe.Store64(handle + 24L, 0L)
+				Return -1L
+			}
+			done += r
+		}
+		Return done
+	} As Long
+
+	Pipe_ReadBytes (handle As Long) {
+		Set out As List As Integer
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return out
+		Set outR As Long = Unsafe.Load64(handle + 16L)
+		Set buf As Long = Unsafe.Load64(handle + 32L)
+		Set r As Long = Unsafe.CCall(FnRead, outR, buf, 65536L)
+		If (r > 0L) {
+			For (i As Integer In Range(r As Integer)) out.Add(Unsafe.Load8(buf + i As Long) As Integer)
+		} Else If (r == 0L) { Unsafe.Store64(handle + 24L, 0L) }
+		Return out
+	} As List As Integer
+
+	Pipe_IsAlive (handle As Long) {
+		If (handle == 0L Or Unsafe.Load64(handle + 24L) == 0L) Return False
+		Set pid As Long = Unsafe.Load64(handle + 0L)
+		Set stPtr As Long = Unsafe.Load64(handle + 40L)
+		If (Unsafe.CCall(FnWaitpid, pid, stPtr, 1L) > 0L) {
+			Unsafe.Store64(handle + 24L, 0L)
+			Return False
+		}
+		Return True
+	} As Boolean
+
+	Pipe_Stop (handle As Long) {
+		If (handle == 0L) Return
+		Set inW As Long = Unsafe.Load64(handle + 8L)
+		Set outR As Long = Unsafe.Load64(handle + 16L)
+		Set pid As Long = Unsafe.Load64(handle + 0L)
+		Set stPtr As Long = Unsafe.Load64(handle + 40L)
+		If (inW >= 0L) { Set u0 As Long = Unsafe.CCall(FnClose, inW) }
+		If (outR >= 0L) { Set u1 As Long = Unsafe.CCall(FnClose, outR) }
+		If (pid > 0L) {
+			Set uk As Long = Unsafe.CCall(FnKill, pid, 15L)
+			Set uw As Long = Unsafe.CCall(FnWaitpid, pid, stPtr, 1L)
+		}
+		Unsafe.Store64(handle + 24L, 0L)
+		Set rbuf As Long = Unsafe.Load64(handle + 32L)
+		If (rbuf != 0L) {
+			AlHeap.Free(rbuf)
+			Unsafe.Store64(handle + 32L, 0L)
+		}
+		If (stPtr != 0L) {
+			AlHeap.Free(stPtr)
+			Unsafe.Store64(handle + 40L, 0L)
+		}
+		AlHeap.Free(handle)
+	}
+
+} As Static

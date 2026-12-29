@@ -1,0 +1,16 @@
+Class Directory {
+	Create (path As String)
+	Remove (path As String)
+	Exists (path As String) As Boolean
+	Current () As String
+	Files (path As String) As List As String
+	Folders (path As String) As List As String
+
+	Delete (path As String, recursive As Boolean) {
+		If (recursive) {
+			For (f As String In Directory.Files(path)) File.Delete(path + "/" + f)
+			For (d As String In Directory.Folders(path)) Directory.Delete(path + "/" + d, True)
+		}
+		Directory.Remove(path)
+	}
+} As Static

@@ -1,0 +1,98 @@
+Use ../frontend/Lexer
+Use ../packaging/Library
+Use File
+Use Directory
+Use Text
+Use Unsafe
+Use AlLang
+
+Class AlSymbols {
+	Set SymNames As Public List As String
+	Set SymKinds As Public List As Integer
+	Set SymLines As Public List As Integer
+
+	AddSym (name As String, kind As Integer, line As Integer) {
+		SymNames.Add(name)
+		SymKinds.Add(kind)
+		SymLines.Add(line)
+	}
+
+	Scan (text As String) {
+		Set lx As Lexer
+		Try {
+			lx.Tokenize(text)
+		} Catch (e As Error) {
+			Return False
+		}
+		SymNames.Clear()
+		SymKinds.Clear()
+		SymLines.Clear()
+		Set depth As Integer = 0
+		For (i As Integer In Range(lx.Kinds.Count())) {
+			Set k As String = lx.Kinds[i]
+			Set t As String = lx.Texts[i]
+			If (k == "op" And t == "{") depth += 1
+			If (k == "op" And t == "}") depth -= 1
+			If (k == "id" And i + 1 < lx.Kinds.Count() And lx.Kinds[i + 1] == "id") {
+				Set n As String = lx.Texts[i + 1]
+				If (depth == 0 And t == "Class") AddSym(n, 5, lx.Lines[i] - 1)
+				If (depth == 0 And t == "Struct") AddSym(n, 23, lx.Lines[i] - 1)
+				If (depth == 0 And t == "Interface") AddSym(n, 11, lx.Lines[i] - 1)
+				If (depth == 0 And t == "Enum") AddSym(n, 10, lx.Lines[i] - 1)
+				If (depth == 1 And t == "Set") AddSym(n, 8, lx.Lines[i] - 1)
+			}
+			If (k == "id" And depth == 1 And t != "Set" And i + 1 < lx.Kinds.Count() And lx.Kinds[i + 1] == "op" And lx.Texts[i + 1] == "(") {
+				If (i == 0 Or lx.Kinds[i - 1] == "nl" Or lx.Kinds[i - 1] == "op") AddSym(t, 6, lx.Lines[i] - 1)
+			}
+		}
+		Return True
+	} As Boolean
+
+	EnsureBuiltin () {
+		If (Library.Loaded.Has("<builtin>.all")) Return
+		Set emb As String = Unsafe.Embedded()
+		If (emb != "") Library.LoadText("<builtin>.all", emb)
+	}
+
+	ScanMembersOf (recv As String, dirs As Link As List As String) {
+		SymNames.Clear()
+		SymKinds.Clear()
+		SymLines.Clear()
+		If (recv == "") Return False
+		EnsureBuiltin()
+		For (d As String In dirs) {
+			If (d.EndsWith(".all") And File.Exists(d)) {
+				Library.Load(d)
+				Set dKey As String = d + "/" + recv + ".alc"
+				If (Library.HasSymbols(dKey)) {
+					Set okDS As Boolean = Library.LoadSymbols(dKey, SymNames, SymKinds, SymLines)
+					Return okDS And SymNames.Count() > 0
+				}
+				If (Library.HasEntry(dKey)) {
+					Set okD As Boolean = Scan(Library.Read(dKey))
+					Return okD And SymNames.Count() > 0
+				}
+			}
+			Set packed As String = Library.FindAny(d, recv + ".alc")
+			If (packed != "") {
+				If (Library.HasSymbols(packed)) {
+					Set okPS As Boolean = Library.LoadSymbols(packed, SymNames, SymKinds, SymLines)
+					Return okPS And SymNames.Count() > 0
+				}
+				Set okP As Boolean = Scan(Library.Read(packed))
+				Return okP And SymNames.Count() > 0
+			}
+			If (File.Exists(d + "/" + recv + ".alc")) {
+				Set okF As Boolean = Scan(File.ReadText(d + "/" + recv + ".alc"))
+				Return okF And SymNames.Count() > 0
+			}
+		}
+		If (Library.Loaded.Has("<builtin>.all")) {
+			If (Library.HasEntry("<builtin>.all/" + recv + ".alc")) {
+				Set okB As Boolean = Scan(Library.Read("<builtin>.all/" + recv + ".alc"))
+				Return okB And SymNames.Count() > 0
+			}
+		}
+		Return False
+	} As Boolean
+}

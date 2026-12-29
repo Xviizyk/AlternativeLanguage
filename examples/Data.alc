@@ -1,0 +1,18 @@
+Use Math
+
+Class Data {
+	Set Id As Public Integer
+	Set Position As Public Vector2F
+	Set Size As Public Vector2F
+
+	Tick (delta As Double) {
+		Position.X += delta As Float
+		Position.X = ClampPosition(Position.X)
+	} As Public
+
+	ClampPosition (value As Float) {
+		If (value < 0F) Return 0F
+		If (value > 1000F) Return 1000F
+		Return value
+	} As Private Float
+}

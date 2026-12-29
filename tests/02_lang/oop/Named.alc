@@ -1,0 +1,3 @@
+Interface Named {
+	Name () As String
+}

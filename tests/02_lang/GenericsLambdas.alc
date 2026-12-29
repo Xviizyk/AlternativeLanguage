@@ -1,0 +1,52 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+Use Assert
+Use Algorithm
+Use Collections/Stack
+Use Collections/Pair
+
+Class GenericsLambdas {
+	Apply (f As Func As Integer To Integer, x As Integer) {
+		Return f(x)
+	} As Integer
+
+	Main () {
+		Set xs As List As Integer = [5, 2, 9, 1]
+		Algorithm.Sort(xs)
+		Assert.Eq(xs[0], 1, "sort min")
+		Assert.Eq(xs[3], 9, "sort max")
+		Assert.Eq(Algorithm.Sum(xs), 17, "sum")
+
+		Set k As Integer = 3
+		Set add As Func As Integer To Integer = Lambda (x As Integer) { Return x + k } As Integer
+		Assert.Eq(add(4), 7, "closure initial")
+		k = 100
+		Assert.Eq(add(4), 104, "closure mutable capture")
+		Assert.Eq(Apply(Lambda (x As Integer) { Return x * x } As Integer, 9), 81, "lambda arg")
+
+		Set nested As Func As Integer To Integer = Lambda (x As Integer) {
+			Return Apply(Lambda (y As Integer) { Return y + 1 } As Integer, x)
+		} As Integer
+		Assert.Eq(nested(10), 11, "nested lambda")
+
+		Set evens As List As Integer = Algorithm.Filter([1, 2, 3, 4, 5, 6], Lambda (n As Integer) { Return n % 2 == 0 } As Boolean)
+		Set total As Integer = Algorithm.Fold(evens, 0, Lambda (acc As Integer, n As Integer) { Return acc + n } As Integer)
+		Assert.Eq(total, 12, "filter+fold")
+
+		Set st As Stack As String
+		st.Push("a")
+		st.Push("b")
+		Assert.EqS(st.Pop(), "b", "generic stack pop")
+		Assert.Eq(st.Count(), 1, "generic stack count")
+
+		Set p As Pair As String And Integer
+		p.First = "age"
+		p.Second = 42
+		Set p2 As Pair As String And Integer = p
+		p2.Second = 99
+		Assert.Eq(p.Second, 42, "generic pair value copy")
+		Assert.Eq(p2.Second, 99, "generic pair copy mutated")
+		Assert.Done()
+	}
+}

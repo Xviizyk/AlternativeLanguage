@@ -1,0 +1,63 @@
+Use MathF
+
+Class Vector3F {
+	Set X As Public Float
+	Set Y As Public Float
+	Set Z As Public Float
+
+	Init (x As Float, y As Float, z As Float) {
+		X = x
+		Y = y
+		Z = z
+	}
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y + Z * Z)
+	} As Float
+
+	OpAdd (o As Link As Vector3F) {
+		Set r As Vector3F
+		r.Init(X + o.X, Y + o.Y, Z + o.Z)
+		Return r
+	} As Vector3F
+
+	OpSub (o As Link As Vector3F) {
+		Set r As Vector3F
+		r.Init(X - o.X, Y - o.Y, Z - o.Z)
+		Return r
+	} As Vector3F
+
+	OpMul (s As Float) {
+		Set r As Vector3F
+		r.Init(X * s, Y * s, Z * s)
+		Return r
+	} As Vector3F
+
+	OpDiv (s As Float) {
+		Set r As Vector3F
+		r.Init(X / s, Y / s, Z / s)
+		Return r
+	} As Vector3F
+
+	OpNeg () {
+		Set r As Vector3F
+		r.Init(-X, -Y, -Z)
+		Return r
+	} As Vector3F
+
+	Dot (o As Link As Vector3F) { Return X * o.X + Y * o.Y + Z * o.Z } As Float
+
+	Cross (o As Link As Vector3F) {
+		Set r As Vector3F
+		r.Init(Y * o.Z - Z * o.Y, Z * o.X - X * o.Z, X * o.Y - Y * o.X)
+		Return r
+	} As Vector3F
+
+	Normalized () {
+		Set len As Float = Length()
+		Set r As Vector3F
+		If (len <= 0.000001F) Return r
+		r.Init(X / len, Y / len, Z / len)
+		Return r
+	} As Vector3F
+}

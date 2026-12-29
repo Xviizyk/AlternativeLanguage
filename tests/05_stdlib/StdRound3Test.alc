@@ -1,0 +1,64 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default #
+# @tags regression #
+Use Assert
+Use Json
+Use DateTime
+Use Regex
+Use Process
+Use System
+
+Class StdRound3Test {
+	Main () {
+		# 1. Json #
+		Set j As Json = Json.Parse("{\"name\":\"AL\\u0021\",\"n\":42.5,\"ok\":true,\"arr\":[1,null,\"x\"]}")
+		Assert.EqS(j.GetString("name"), "AL!", "json unicode escape")
+		Assert.Approx(j.GetNumber("n"), 42.5, 0.0001, "json number")
+		Assert.True(j.GetBool("ok"), "json bool")
+		Set badJson As Boolean = False
+		Try { Set x As Json = Json.Parse("{bad}") } Catch (e As Error) { badJson = True }
+		Assert.True(badJson, "invalid json throws")
+
+		# 2. DateTime #
+		Set epoch As DateTime = DateTime.FromUnixMs(0L)
+		Assert.EqS(epoch.FormatIso(), "1970-01-01T00:00:00Z", "epoch iso")
+		Assert.Eq(epoch.DayOfWeek(), 4, "epoch thursday")
+		Assert.True(DateTime.IsLeapYear(2000), "2000 leap")
+		Assert.False(DateTime.IsLeapYear(1900), "1900 not leap")
+		Assert.True(DateTime.IsLeapYear(2024), "2024 leap")
+		Set pre As DateTime = DateTime.FromUnixMs(-1000L)
+		Assert.EqS(pre.FormatIso(), "1969-12-31T23:59:59Z", "pre-1970")
+		Set parsed As DateTime = DateTime.ParseIso("2026-12-29T21:41:00+02:00")
+		Assert.Eq(parsed.OffsetMinutes, 120, "iso tz offset")
+		Assert.EqS(parsed.AddDays(3).FormatIso(), "2027-01-01T21:41:00+02:00", "year rollover")
+
+		# 3. Regex (including ReDoS linear-time test) #
+		Set rx As Regex
+		rx.Compile("^\\w+@\\w+\\.\\w+$")
+		Assert.True(rx.IsMatch("user@example.com"), "regex email ok")
+		Assert.False(rx.IsMatch("bad@@com"), "regex email fail")
+		Set r2 As Regex
+		r2.Compile("[0-9]{2,4}")
+		Assert.Eq(r2.FindAll("a1 b22 c33333").Count(), 2, "regex quantifier findAll")
+		Assert.EqS(r2.Replace("id=42", "#"), "id=#", "regex replace")
+		Set redos As Regex
+		redos.Compile("(a+)+b")
+		Assert.False(redos.IsMatch("a".Repeat(40) + "c"), "regex ReDoS safe")
+
+		# 4. Process.Exec (no shell injection + >64KB output) #
+		If (System.OsName() != "Windows") {
+			Set out1 As List As String
+			Set ec1 As Integer = Process.Exec("echo", ["hello; echo PWNED"], out1)
+			Assert.Eq(ec1, 0, "exec exit 0")
+			Assert.EqS(out1[0].Trim(), "hello; echo PWNED", "exec no shell injection")
+
+			Set out2 As List As String
+			Set ec2 As Integer = Process.Exec("seq", ["1", "20000"], out2)
+			Assert.Eq(ec2, 0, "seq exit 0")
+			Assert.True(out2[0].Length() > 100000, "exec output > 100KB not truncated")
+			Assert.True(out2[0].Contains("20000"), "exec tail preserved")
+		}
+		Assert.Done()
+	}
+}

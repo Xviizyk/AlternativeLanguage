@@ -1,0 +1,31 @@
+name: AL Compiler CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  bootstrap-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap stage1 and stage2
+        run: |
+          chmod +x ../.bin/alc || true
+          ./alc compiler/Alc.alc ./alc_s1
+          ./alc_s1 compiler/Alc.alc ./alc_s2
+          ./alc_s2 --help
+
+      - name: Smoke tests (frontend/mem/thread/libs)
+        run: |
+          set -e
+          ./alc_s2 tests/frontend/Hello.alc /tmp/t_hello && /tmp/t_hello
+          ./alc_s2 tests/mem/Main.alc /tmp/t_gc && /tmp/t_gc
+          ./alc_s2 tests/mem/OwnTest.alc /tmp/t_own --mem own && /tmp/t_own
+          ./alc_s2 tests/thread/Main.alc /tmp/t_thread && /tmp/t_thread
+          ! ./alc_s2 tests/mem/MoveErr.alc /tmp/t_mv --mem own
+          ! ./alc_s2 tests/mem/BorrowErr.alc /tmp/t_br --mem own
+
+      - name: Compiler fuzz smoke
+        run: python3 tools/fuzz_smoke.py ./alc_s2 --iters 200

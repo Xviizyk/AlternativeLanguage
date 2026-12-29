@@ -1,0 +1,194 @@
+Use Unsafe
+Use Bits
+Use AlHeap
+Use AlMemory
+Use AlThreadSys
+
+Class AlThread {
+	Set RootFns As Private List As Long
+	Set RootArgs As Private List As Long
+	Set RootErrs As Private List As Long
+	Set RootsReady As Private Boolean = False
+
+	EnsureRoots () {
+		If (RootsReady) Return
+		While (RootFns.Count() < 64) {
+			RootFns.Add(0L)
+			RootArgs.Add(0L)
+			RootErrs.Add(0L)
+		}
+		RootsReady = True
+	}
+
+	IsSupported () {
+		Set arch As Long = Unsafe.Arch()
+		Return arch == 0L Or arch == 2L
+	} As Boolean
+
+	LockMem () {
+		Set lp As Long = Unsafe.MemLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) {
+			Unsafe.CpuPause()
+		}
+	}
+
+	UnlockMem () {
+		Unsafe.MemFence()
+		Unsafe.Store64(Unsafe.MemLockAddr(), 0L)
+	}
+
+	ActiveCount () {
+		LockMem()
+		Set c As Long = AlMemory.ActiveWorkers
+		UnlockMem()
+		Return c As Integer
+	} As Integer
+
+	AllocSlot () {
+		LockMem()
+		Set base As Long = Unsafe.ThreadSlotsAddr()
+		Set found As Long = -1L
+		For (i As Integer In Range(64)) {
+			Set sp As Long = base + (i * 96) As Long
+			If (Unsafe.Load64(sp) == 0L And Unsafe.Load64(sp + 8L) == 0L) {
+				Unsafe.Store64(sp, 1L)
+				Unsafe.Store64(sp + 8L, 1L)
+				Unsafe.Store64(sp + 16L, 0L)
+				Unsafe.Store64(sp + 24L, 2L)
+				Unsafe.Store64(sp + 32L, 0L)
+				Set cntAddr As Long = Unsafe.ThreadCountAddr()
+				Unsafe.Store64(cntAddr, Unsafe.Load64(cntAddr) + 1L)
+				AlMemory.ActiveWorkers = AlMemory.ActiveWorkers + 1L
+				found = i As Long
+				Break
+			}
+		}
+		UnlockMem()
+		Return found
+	} As Long
+
+	FreeSlot (idx As Long) {
+		LockMem()
+		If (idx >= 0L And idx < 64L) {
+			If (RootsReady) {
+				RootFns[idx As Integer] = 0L
+				RootArgs[idx As Integer] = 0L
+			}
+			Set sp As Long = Unsafe.ThreadSlotsAddr() + idx * 96L
+			Set k As Long = 0L
+			While (k < 96L) {
+				Unsafe.Store64(sp + k, 0L)
+				k += 8L
+			}
+			Set cntAddr As Long = Unsafe.ThreadCountAddr()
+			Set cur As Long = Unsafe.Load64(cntAddr)
+			If (cur > 0L) Unsafe.Store64(cntAddr, cur - 1L)
+		}
+		If (AlMemory.ActiveWorkers > 0L) AlMemory.ActiveWorkers = AlMemory.ActiveWorkers - 1L
+		UnlockMem()
+	}
+
+	Entry (statePtr As Long) {
+		Unsafe.GcSafeExit()
+		Set fnObj As Long = Unsafe.Load64(statePtr)
+		Set arg As Long = Unsafe.Load64(statePtr + 8L)
+		Set hasArg As Long = Unsafe.Load64(statePtr + 16L)
+		If (fnObj != 0L) {
+			Try {
+				Set desc As Long = Unsafe.Load64(fnObj)
+				Set code As Long = Unsafe.Load64(desc + 24L)
+				Set words As Long = Unsafe.Alloc(16L)
+				Unsafe.Store64(words, fnObj)
+				If (hasArg != 0L) {
+					Unsafe.Store64(words + 8L, arg)
+					Set u1 As Long = Unsafe.CallAl(code, words, 2L)
+				} Else {
+					Set u2 As Long = Unsafe.CallAl(code, words, 1L)
+				}
+			} Catch (e As Error) {
+				Set errSlot As Long = Unsafe.Load64(statePtr + 64L)
+				If (errSlot >= 0L And errSlot < 64L And RootsReady) {
+					RootErrs[errSlot As Integer] = Unsafe.AddressOf(e.Message)
+				}
+				Unsafe.Store64(statePtr + 40L, Unsafe.AddressOf(e.Message))
+				Unsafe.MemFence()
+				Unsafe.Store64(statePtr + 32L, 1L)
+			}
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(statePtr + 24L, 1L)
+		Set exitSlot As Long = Unsafe.Load64(statePtr + 88L)
+		If (exitSlot != 0L) {
+			Unsafe.Store64(exitSlot + 32L, 0L)
+			Unsafe.MemFence()
+			Unsafe.Store64(exitSlot + 24L, 2L)
+			Unsafe.MemFence()
+		}
+	}
+
+	SpawnRaw (fnObj As Long, arg As Long, hasArg As Long) {
+		If (Not IsSupported()) Throw Error.Create("Thread: multithreading is supported on x64 and arm64 targets only")
+		If (fnObj == 0L) Throw Error.Create("Thread: null function passed to Thread.Spawn")
+		EnsureRoots()
+		Set slotIdx As Long = AllocSlot()
+		If (slotIdx < 0L) Throw Error.Create("Thread: concurrent thread limit reached (max 64)")
+		RootErrs[slotIdx As Integer] = 0L
+		RootFns[slotIdx As Integer] = fnObj
+		RootArgs[slotIdx As Integer] = arg
+		Set slotPtr As Long = Unsafe.ThreadSlotsAddr() + slotIdx * 96L
+		Set st As Long = AlHeap.AllocZero(128L)
+		Unsafe.Store64(st + 0L, fnObj)
+		Unsafe.Store64(st + 8L, arg)
+		Unsafe.Store64(st + 16L, hasArg)
+		Unsafe.Store64(st + 24L, 0L)
+		Unsafe.Store64(st + 32L, 0L)
+		Unsafe.Store64(st + 40L, 0L)
+		Unsafe.Store64(st + 48L, 0L)
+		Unsafe.Store64(st + 56L, 0L)
+		Unsafe.Store64(st + 64L, slotIdx)
+		Unsafe.Store64(st + 72L, 0L)
+		Unsafe.Store64(st + 80L, 0L)
+		Unsafe.Store64(st + 88L, slotPtr)
+		Unsafe.Store64(st + 96L, 0L)
+		Unsafe.MemFence()
+		Set rc As Long = AlThreadSys.SpawnNative(st)
+		If (rc < 0L) {
+			FreeSlot(slotIdx)
+			Throw Error.Create("Thread: failed to create OS thread")
+		}
+		Return st
+	} As Long
+
+	IsDone (statePtr As Long) {
+		If (statePtr == 0L) Return True
+		Unsafe.MemFence()
+		Return Unsafe.Load64(statePtr + 24L) != 0L
+	} As Boolean
+
+	HasError (statePtr As Long) {
+		If (statePtr == 0L) Return False
+		Unsafe.MemFence()
+		Return Unsafe.Load64(statePtr + 32L) != 0L
+	} As Boolean
+
+	ErrorMessage (statePtr As Long) {
+		If (statePtr == 0L) Return ""
+		Unsafe.MemFence()
+		Set p As Long = Unsafe.Load64(statePtr + 40L)
+		If (p == 0L) Return ""
+		Return Unsafe.AsString(p)
+	} As String
+
+	Join (statePtr As Long) {
+		If (statePtr == 0L) Return
+		If (Unsafe.Load64(statePtr + 96L) != 0L) Return
+		AlThreadSys.JoinNative(statePtr)
+		Unsafe.Store64(statePtr + 96L, 1L)
+		Unsafe.Store64(statePtr + 24L, 1L)
+		FreeSlot(Unsafe.Load64(statePtr + 64L))
+	}
+
+	Release (statePtr As Long) {
+		If (statePtr != 0L) AlHeap.Free(statePtr)
+	}
+} As Static

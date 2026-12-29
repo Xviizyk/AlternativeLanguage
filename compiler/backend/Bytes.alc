@@ -1,0 +1,67 @@
+Use Bits
+
+Class Bytes {
+	Set Data As Public List As Integer
+
+	Count () {
+		Return Data.Count()
+	} As Integer
+
+	Byte (value As Integer) {
+		Data.Add(Bits.And(value, 255))
+	}
+
+	U16 (value As Integer) {
+		Byte(value)
+		Byte(Bits.ShiftRight(value, 8))
+	}
+
+	U32 (value As Integer) {
+		Byte(value)
+		Byte(Bits.ShiftRight(value, 8))
+		Byte(Bits.ShiftRight(value, 16))
+		Byte(Bits.ShiftRight(value, 24))
+	}
+
+	U64 (value As Long) {
+		For (i As Integer In Range(8)) {
+			Data.Add(Bits.And(Bits.ShiftRight(value, 8 * i), 255L) As Integer)
+		}
+	}
+
+	Pad (alignment As Integer) {
+		While (Data.Count() % alignment != 0) Data.Add(0)
+	}
+
+	PatchU32 (position As Integer, value As Integer) {
+		For (i As Integer In Range(4)) {
+			Data.Put(position + i, Bits.And(Bits.ShiftRight(value, 8 * i), 255))
+		}
+	}
+
+	PatchU64 (position As Integer, value As Long) {
+		For (i As Integer In Range(8)) {
+			Data.Put(position + i, Bits.And(Bits.ShiftRight(value, 8 * i), 255L) As Integer)
+		}
+	}
+
+	Word (value As Long) {
+		For (i As Integer In Range(4)) {
+			Data.Add(Bits.And(Bits.ShiftRight(value, 8 * i), 255L) As Integer)
+		}
+	}
+
+	GetWord (position As Integer) {
+		Set v As Long = 0L
+		For (i As Integer In Range(4)) {
+			v = v + Bits.ShiftLeft(Data[position + 3 - i] As Long, 8 * (3 - i))
+		}
+		Return v
+	} As Long
+
+	PatchWord (position As Integer, value As Long) {
+		For (i As Integer In Range(4)) {
+			Data.Put(position + i, Bits.And(Bits.ShiftRight(value, 8 * i), 255L) As Integer)
+		}
+	}
+}

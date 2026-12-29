@@ -1,0 +1,31 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @timeout 30 #
+# @tags stress,regression,memory #
+Use Assert
+Use File
+Use Directory
+Use System
+
+Class FileLoopLeakTest {
+	Main () {
+		Set dir As String = "al_leak_loop"
+		If (Directory.Exists(dir)) Directory.Delete(dir, True)
+		Directory.Create(dir)
+		Set fp As String = dir + "/data.txt"
+		For (i As Integer In Range(1500)) {
+			File.WriteText(fp, "iter-" + i As String + "\n")
+			File.AppendText(fp, "more\n")
+			Set ok As Boolean = File.Exists(fp)
+			Set content As String = File.ReadText(fp)
+			If (i == 0) Assert.True(ok And content.Contains("more"), "initial file ok")
+			If (i % 50 == 0) {
+				Set fs As List As String = Directory.Files(dir)
+				Set e As Maybe String = System.Env("PATH")
+			}
+		}
+		Directory.Delete(dir, True)
+		Assert.Done()
+	}
+}

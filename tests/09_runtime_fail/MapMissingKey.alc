@@ -1,0 +1,12 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains Key not found #
+# @tags runtime_fail #
+
+Class MapMissingKey {
+	Main () {
+		Set m As Map As String And Integer
+		Set v As Integer = m.Get("missing")
+	}
+}

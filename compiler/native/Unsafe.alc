@@ -1,0 +1,121 @@
+Class Unsafe {
+	AddressOf (s As String) As Long
+	AsString (address As Long) As String
+	Alloc (bytes As Long) As Long
+	Arch () As Long
+	DoubleBits (value As Double) As Long
+	AsDouble (bits As Long) As Double
+	Sqrt (value As Double) As Double
+	Import (index As Long) As Long
+	WinCall (function As Long) As Long
+	WinCall (function As Long, a1 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long) As Long
+	WinCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long) As Long
+	WndProcAddress () As Long
+	WlDispatchAddress () As Long
+	Load8 (address As Long) As Long
+	Load16 (address As Long) As Long
+	Load32 (address As Long) As Long
+	Load32S (address As Long) As Long
+	Load64 (address As Long) As Long
+	Store8 (address As Long, value As Long)
+	Store16 (address As Long, value As Long)
+	Store32 (address As Long, value As Long)
+	Store64 (address As Long, value As Long)
+	Syscall (number As Long) As Long
+	Syscall (number As Long, a As Long) As Long
+	Syscall (number As Long, a As Long, b As Long) As Long
+	Syscall (number As Long, a As Long, b As Long, c As Long) As Long
+	Syscall (number As Long, a As Long, b As Long, c As Long, d As Long) As Long
+	Syscall (number As Long, a As Long, b As Long, c As Long, d As Long, e As Long) As Long
+	Syscall (number As Long, a As Long, b As Long, c As Long, d As Long, e As Long, f As Long) As Long
+	InitialStack () As Long
+	FlushCode (start As Long, length As Long)
+	Call0 (address As Long)
+	CallAl (function As Long, words As Long, count As Long) As Long
+	Embedded () As String
+	Assets () As Long
+	DynSym (index As Long) As Long
+	CCall (function As Long) As Long
+	CCall (function As Long, a1 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long, a17 As Long) As Long
+	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long, a17 As Long, a18 As Long) As Long
+	CCallFp (function As Long, fpMask As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long) As Long
+	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long) As Long
+	WinCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long) As Long
+	GcRootsRegs () As Long
+	GcGlobals () As Long
+	GcParkReqAddr () As Long
+	GcMainSlotAddr () As Long
+	GcSafeEnter ()
+	GcSafeExit ()
+	FuncAddr (f As Func) As Long
+	FuncAddr (f As Func As Long) As Long
+	ThreadSpawn (stackTop As Long, fnAddr As Long, arg As Long, ctidPtr As Long) As Long
+	ThreadEntryAddr () As Long
+	WinThreadThunkAddr () As Long
+	AllocLockAddr () As Long
+	MemLockAddr () As Long
+	RtLockAddr () As Long
+	IoLockAddr () As Long
+	ThreadCountAddr () As Long
+	ThreadSlotsAddr () As Long
+	AtomicCas64 (address As Long, expected As Long, desired As Long) As Long
+	CpuPause ()
+	MemFence ()
+	LastFpAddr () As Long
+	DarwinArgcAddr () As Long
+	DarwinArgvAddr () As Long
+	DarwinEnvpAddr () As Long
+	FnTableAddr () As Long
+	SimdCaps () As Long
+	SimdBinF32 (a As Long, b As Long, out As Long, count As Integer, op As Integer)
+	SimdScaleF32 (a As Long, scaleBits As Long, out As Long, count As Integer)
+	SimdFmaF32 (a As Long, b As Long, c As Long, out As Long, count As Integer)
+	SimdDotF32 (a As Long, b As Long, count As Integer) As Long
+	SimdMat4MulBatch (matsA As Long, matsB As Long, outMats As Long, count As Integer)
+	SimdMat4Vec4Batch (matPtr As Long, inVecs As Long, outVecs As Long, count As Integer)
+} As Static

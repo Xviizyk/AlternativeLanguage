@@ -1,0 +1,163 @@
+Use Unsafe
+Use Bits
+Use File
+Use Memory
+
+Class ByteBuffer {
+	Set Data As Private Long = 0L
+	Set Len As Private Long = 0L
+	Set Cap As Private Long = 0L
+
+	Init (size As Long) {
+		If (size < 0L) Throw Error.Create("ByteBuffer: negative size")
+		Free()
+		If (size > 0L) {
+			Data = Memory.HeapAllocZero(size)
+			Len = size
+			Cap = size
+		}
+	}
+
+	Reserve (newCap As Long) {
+		If (newCap <= Cap) Return
+		Set grown As Long = Cap * 2L
+		If (grown < 64L) grown = 64L
+		If (grown < newCap) grown = newCap
+		Data = Memory.HeapRealloc(Data, grown)
+		Cap = grown
+	}
+
+	Resize (newLen As Long) {
+		If (newLen < 0L) Throw Error.Create("ByteBuffer: negative length")
+		If (newLen > Cap) Reserve(newLen)
+		Len = newLen
+	}
+
+	Zero () {
+		If (Data == 0L Or Len <= 0L) Return
+		Set i As Long = 0L
+		While (i + 8L <= Len) {
+			Unsafe.Store64(Data + i, 0L)
+			i += 8L
+		}
+		While (i < Len) {
+			Unsafe.Store8(Data + i, 0L)
+			i += 1L
+		}
+	}
+
+	Free () {
+		If (Data != 0L) {
+			Memory.HeapFree(Data)
+			Data = 0L
+		}
+		Len = 0L
+		Cap = 0L
+	}
+
+	ReadFromFile (path As String) {
+		Free()
+		Set szSlot As Long = Memory.HeapAllocZero(8L)
+		Set ptr As Long = 0L
+		Try {
+			ptr = File.ReadPtr(path, szSlot)
+			Len = Unsafe.Load64(szSlot)
+			Cap = Len + 1L
+			Data = ptr
+		} Finally {
+			Memory.HeapFree(szSlot)
+		}
+		Return Data != 0L
+	} As Boolean
+
+	WriteToFile (path As String) {
+		File.WritePtr(path, Data, Len)
+	}
+
+	CopyFrom (srcPtr As Long, dstOff As Long, byteCount As Long) {
+		If (srcPtr == 0L Or byteCount <= 0L) Return
+		If (dstOff < 0L) Throw Error.Create("ByteBuffer: negative offset")
+		If (dstOff + byteCount > Cap) Reserve(dstOff + byteCount)
+		If (dstOff + byteCount > Len) Len = dstOff + byteCount
+		Set i As Long = 0L
+		Set dst As Long = Data + dstOff
+		If (srcPtr % 8L == 0L And dst % 8L == 0L) {
+			While (i + 8L <= byteCount) {
+				Unsafe.Store64(dst + i, Unsafe.Load64(srcPtr + i))
+				i += 8L
+			}
+		}
+		While (i < byteCount) {
+			Unsafe.Store8(dst + i, Unsafe.Load8(srcPtr + i))
+			i += 1L
+		}
+	}
+
+	Check (off As Long, width As Long) {
+		If (Data == 0L Or off < 0L Or off + width > Len) Throw Error.Create("ByteBuffer: out of bounds")
+	} As Private
+
+	GetU8 (off As Long) {
+		Check(off, 1L)
+		Return Unsafe.Load8(Data + off) As Integer
+	} As Integer
+
+	PutU8 (off As Long, v As Integer) {
+		Check(off, 1L)
+		Unsafe.Store8(Data + off, v As Long)
+	}
+
+	GetU16 (off As Long) {
+		Check(off, 2L)
+		Return Unsafe.Load16(Data + off) As Integer
+	} As Integer
+
+	PutU16 (off As Long, v As Integer) {
+		Check(off, 2L)
+		Unsafe.Store16(Data + off, v As Long)
+	}
+
+	GetI32 (off As Long) {
+		Check(off, 4L)
+		Return Unsafe.Load32S(Data + off) As Integer
+	} As Integer
+
+	PutI32 (off As Long, v As Integer) {
+		Check(off, 4L)
+		Unsafe.Store32(Data + off, v As Long)
+	}
+
+	GetI64 (off As Long) {
+		Check(off, 8L)
+		Return Unsafe.Load64(Data + off)
+	} As Long
+
+	PutI64 (off As Long, v As Long) {
+		Check(off, 8L)
+		Unsafe.Store64(Data + off, v)
+	}
+
+	GetF32 (off As Long) {
+		Check(off, 4L)
+		Return Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(Data + off))) As Float
+	} As Float
+
+	PutF32 (off As Long, v As Float) {
+		Check(off, 4L)
+		Unsafe.Store32(Data + off, AlRuntime.Float64To32(Unsafe.DoubleBits(v As Double)))
+	}
+
+	GetF64 (off As Long) {
+		Check(off, 8L)
+		Return Unsafe.AsDouble(Unsafe.Load64(Data + off))
+	} As Double
+
+	PutF64 (off As Long, v As Double) {
+		Check(off, 8L)
+		Unsafe.Store64(Data + off, Unsafe.DoubleBits(v))
+	}
+
+	Ptr () { Return Data } As Long
+	Size () { Return Len } As Long
+	Capacity () { Return Cap } As Long
+} As Reference

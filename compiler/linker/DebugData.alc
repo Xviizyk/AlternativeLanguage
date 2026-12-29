@@ -1,0 +1,83 @@
+Use Text
+
+Class DebugData {
+	Set Enabled As Public Boolean = False
+	Set MainFile As Public String = ""
+	Set CompDir As Public String = ""
+	Set PointerSize As Public Integer = 8
+	Set Arch As Public String = "x64"
+
+	Set Files As Public List As String
+
+	Set FnLabel As Public List As String
+	Set FnName As Public List As String
+	Set FnFile As Public List As Integer
+	Set FnLine As Public List As Integer
+	Set FnRet As Public List As String
+	Set FnStart As Public List As Integer
+	Set FnEnd As Public List As Integer
+	Set FnNParams As Public List As Integer
+	Set FnHasEnv As Public List As Boolean
+	Set FnHasHot As Public List As Boolean
+	Set FnLineStart As Public List As Integer
+	Set FnLineCount As Public List As Integer
+	Set FnVarStart As Public List As Integer
+	Set FnVarCount As Public List As Integer
+
+	Set LinePos As Public List As Integer
+	Set LineFile As Public List As Integer
+	Set LineNum As Public List As Integer
+
+	Set VarIsParam As Public List As Boolean
+	Set VarSlot As Public List As Integer
+	Set VarName As Public List As String
+	Set VarType As Public List As String
+	Set VarFile As Public List As Integer
+	Set VarLine As Public List As Integer
+
+	Utf8Of (s As String) {
+		Set out As List As Integer
+		Set n As Integer = s.Length()
+		Set i As Integer = 0
+		While (i < n) {
+			Set c As Integer = s.Code(i)
+			If (c >= 55296 And c < 56320 And i + 1 < n) {
+				Set lo As Integer = s.Code(i + 1)
+				If (lo >= 56320 And lo < 57344) {
+					c = 65536 + (c - 55296) * 1024 + (lo - 56320)
+					i += 1
+				}
+			}
+			If (c < 128) {
+				out.Add(c)
+			} Else If (c < 2048) {
+				out.Add(192 + c / 64)
+				out.Add(128 + c % 64)
+			} Else If (c < 65536) {
+				out.Add(224 + c / 4096)
+				out.Add(128 + (c / 64) % 64)
+				out.Add(128 + c % 64)
+			} Else {
+				out.Add(240 + c / 262144)
+				out.Add(128 + (c / 4096) % 64)
+				out.Add(128 + (c / 64) % 64)
+				out.Add(128 + c % 64)
+			}
+			i += 1
+		}
+		Return out
+	} As Static List As Integer
+
+	SlotDisp (nParams As Integer, slot As Integer) {
+		If (slot < nParams) Return 16 + 8 * (nParams - 1 - slot)
+		Return 0 - 8 * (slot - nParams + 1)
+	} As Static Integer
+
+	TypeKind (t As String) {
+		If (t.StartsWith("Maybe ") Or t.StartsWith("Link ")) Return 4
+		If (t == "Integer" Or t == "Long") Return 1
+		If (t == "Float" Or t == "Double") Return 2
+		If (t == "Boolean") Return 3
+		Return 4
+	} As Static Integer
+}

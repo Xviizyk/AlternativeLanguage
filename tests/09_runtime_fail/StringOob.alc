@@ -1,0 +1,13 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains out of range #
+# @tags runtime_fail #
+Use Terminal
+
+Class StringOob {
+	Main () {
+		Set s As String = "ab"
+		Terminal.OutLine(s.Get(5))
+	}
+}

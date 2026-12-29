@@ -1,0 +1,48 @@
+Use Unsafe
+Use Mutex
+Use AlThreadSys
+
+Class CondVar {
+	Set SeqSlot As Private Long = 0L
+
+	Ensure () {
+		If (SeqSlot != 0L) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (SeqSlot == 0L) SeqSlot = Unsafe.Alloc(8L)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	} As Private
+
+	Bump () {
+		Ensure()
+		While (True) {
+			Set cur As Long = Unsafe.Load64(SeqSlot)
+			If (Unsafe.AtomicCas64(SeqSlot, cur, cur + 1L) == cur) Return
+			Unsafe.CpuPause()
+		}
+	} As Private
+
+	Signal () {
+		Bump()
+		Unsafe.MemFence()
+		AlThreadSys.WakeOne(SeqSlot)
+	}
+
+	Broadcast () {
+		Bump()
+		Unsafe.MemFence()
+		AlThreadSys.WakeAll(SeqSlot)
+	}
+
+	Wait (mu As Link As Mutex, timeoutMs As Integer = -1) {
+		Ensure()
+		Set seq As Integer = Unsafe.Load32S(SeqSlot) As Integer
+		mu.Unlock()
+		AlThreadSys.WaitWord(SeqSlot, seq, timeoutMs)
+		mu.Lock()
+	}
+} As Reference

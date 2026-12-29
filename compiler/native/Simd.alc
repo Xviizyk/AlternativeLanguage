@@ -1,0 +1,154 @@
+Use Unsafe
+
+Class Simd {
+	Caps () {
+		If (Unsafe.Arch() != 0L) Return 0L
+		Return Unsafe.SimdCaps()
+	} As Long
+
+	HasAvx2 () {
+		Return (Caps() % 2L) == 1L
+	} As Boolean
+
+	HasFma () {
+		Return ((Caps() / 2L) % 2L) == 1L
+	} As Boolean
+
+	LoadF32 (p As Long) {
+		Return Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(p))) As Float
+	} As Private Float
+
+	StoreF32 (p As Long, v As Float) {
+		Unsafe.Store32(p, AlRuntime.Float64To32(Unsafe.DoubleBits(v As Double)))
+	} As Private
+
+	AddF32 (a As Long, b As Long, out As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdBinF32(a, b, out, count, 0)
+			Return
+		}
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			StoreF32(out + off, LoadF32(a + off) + LoadF32(b + off))
+		}
+	}
+
+	SubF32 (a As Long, b As Long, out As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdBinF32(a, b, out, count, 1)
+			Return
+		}
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			StoreF32(out + off, LoadF32(a + off) - LoadF32(b + off))
+		}
+	}
+
+	MulF32 (a As Long, b As Long, out As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdBinF32(a, b, out, count, 2)
+			Return
+		}
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			StoreF32(out + off, LoadF32(a + off) * LoadF32(b + off))
+		}
+	}
+
+	ScaleF32 (a As Long, scale As Float, out As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdScaleF32(a, Unsafe.DoubleBits(scale As Double), out, count)
+			Return
+		}
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			StoreF32(out + off, LoadF32(a + off) * scale)
+		}
+	}
+
+	FmaF32 (a As Long, b As Long, c As Long, out As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdFmaF32(a, b, c, out, count)
+			Return
+		}
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			StoreF32(out + off, LoadF32(a + off) * LoadF32(b + off) + LoadF32(c + off))
+		}
+	}
+
+	DotF32 (a As Long, b As Long, count As Integer) {
+		If (count <= 0) Return 0.0F
+		If (Unsafe.Arch() == 0L) {
+			Return Unsafe.AsDouble(Unsafe.SimdDotF32(a, b, count)) As Float
+		}
+		Set sum As Float = 0.0F
+		For (i As Integer In Range(count)) {
+			Set off As Long = (i As Long) * 4L
+			sum += LoadF32(a + off) * LoadF32(b + off)
+		}
+		Return sum
+	} As Float
+
+	Mat4Mul (a As Long, b As Long, out As Long) {
+		Mat4MulBatch(a, b, out, 1)
+	}
+
+	Mat4MulBatch (matsA As Long, matsB As Long, outMats As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdMat4MulBatch(matsA, matsB, outMats, count)
+			Return
+		}
+		For (k As Integer In Range(count)) {
+			Set base As Long = (k As Long) * 64L
+			Set ap As Long = matsA + base
+			Set bp As Long = matsB + base
+			Set op As Long = outMats + base
+			Set tmp As List As Float
+			For (j As Integer In Range(4)) {
+				Set bj0 As Float = LoadF32(bp + (16 * j + 0) As Long)
+				Set bj1 As Float = LoadF32(bp + (16 * j + 4) As Long)
+				Set bj2 As Float = LoadF32(bp + (16 * j + 8) As Long)
+				Set bj3 As Float = LoadF32(bp + (16 * j + 12) As Long)
+				For (r As Integer In Range(4)) {
+					tmp.Add(
+						LoadF32(ap + (0 + 4 * r) As Long) * bj0 +
+						LoadF32(ap + (16 + 4 * r) As Long) * bj1 +
+						LoadF32(ap + (32 + 4 * r) As Long) * bj2 +
+						LoadF32(ap + (48 + 4 * r) As Long) * bj3
+					)
+				}
+			}
+			For (w As Integer In Range(16)) StoreF32(op + (4 * w) As Long, tmp[w])
+		}
+	}
+
+	Mat4TransformVec4Batch (matPtr As Long, inVecs As Long, outVecs As Long, count As Integer) {
+		If (count <= 0) Return
+		If (Unsafe.Arch() == 0L) {
+			Unsafe.SimdMat4Vec4Batch(matPtr, inVecs, outVecs, count)
+			Return
+		}
+		For (k As Integer In Range(count)) {
+			Set off As Long = (k As Long) * 16L
+			Set vx As Float = LoadF32(inVecs + off + 0L)
+			Set vy As Float = LoadF32(inVecs + off + 4L)
+			Set vz As Float = LoadF32(inVecs + off + 8L)
+			Set vw As Float = LoadF32(inVecs + off + 12L)
+			For (r As Integer In Range(4)) {
+				StoreF32(outVecs + off + (4 * r) As Long,
+					LoadF32(matPtr + (0 + 4 * r) As Long) * vx +
+					LoadF32(matPtr + (16 + 4 * r) As Long) * vy +
+					LoadF32(matPtr + (32 + 4 * r) As Long) * vz +
+					LoadF32(matPtr + (48 + 4 * r) As Long) * vw
+				)
+			}
+		}
+	}
+} As Static

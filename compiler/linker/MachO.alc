@@ -1,0 +1,383 @@
+Use ../backend/Bytes
+Use ../backend/DataSection
+Use ../backend/Target
+Use ../arch/Arch
+Use Bits
+Use Sha256
+Use DebugData
+
+Class MachO {
+	Align (v As Integer, a As Integer) {
+		Return ((v + a - 1) / a) * a
+	} As Static Integer
+
+	U32L (out As Link As Bytes, v As Long) {
+		out.Byte(Bits.And(v, 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
+	} As Static
+
+	U32BE (out As Link As Bytes, v As Long) {
+		out.Byte(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
+		out.Byte(Bits.And(v, 255L) As Integer)
+	} As Static
+
+	U64BE (out As Link As Bytes, v As Long) {
+		U32BE(out, Bits.ShiftRight(v, 32))
+		U32BE(out, v)
+	} As Static
+
+	Uleb128 (out As Link As Bytes, v As Long) {
+		Set x As Long = v
+		While (True) {
+			Set b As Integer = Bits.And(x, 127L) As Integer
+			x = Bits.ShiftRight(x, 7)
+			If (x != 0L) {
+				out.Byte(b + 128)
+			} Else {
+				out.Byte(b)
+				Break
+			}
+		}
+	} As Static
+
+	PutFixed16 (out As Link As Bytes, s As String) {
+		For (i As Integer In Range(16)) {
+			If (i < s.Length()) {
+				out.Byte(s.Code(i))
+			} Else {
+				out.Byte(0)
+			}
+		}
+	} As Static
+
+	PutCStr (out As Link As Bytes, s As String) {
+		Set b As List As Integer = DebugData.Utf8Of(s)
+		For (x As Integer In b) out.Data.Add(x)
+		out.Byte(0)
+	} As Static
+
+	AddrOf (name As String, labels As Link As Map As String And Integer, dataSyms As Link As Map As String And Integer, codeOff As Integer, dataOff As Integer) {
+		If (labels.Has(name)) Return codeOff + labels[name]
+		If (dataSyms.Has(name)) Return dataOff + dataSyms[name]
+		Throw Error.Create("undefined symbol: " + name)
+		Return 0
+	} As Static Integer
+
+	BuildCodeSig (imageData As Link As List As Integer, sigOff As Integer, textFileSize As Integer, ident As String) {
+		Set identBytes As List As Integer = DebugData.Utf8Of(ident)
+		Set identLen As Integer = identBytes.Count() + 1
+		Set nCodeSlots As Integer = (sigOff + 4095) / 4096
+		Set identOff As Integer = 88
+		Set hashOff As Integer = identOff + identLen
+		Set cdLen As Integer = hashOff + nCodeSlots * 32
+		Set superLen As Integer = 20 + cdLen
+
+		Set sb As Bytes
+		U32BE(sb, 4205710528L)
+		U32BE(sb, superLen As Long)
+		U32BE(sb, 1L)
+		U32BE(sb, 0L)
+		U32BE(sb, 20L)
+
+		U32BE(sb, 4205710338L)
+		U32BE(sb, cdLen As Long)
+		U32BE(sb, 132096L)
+		U32BE(sb, 131074L)
+		U32BE(sb, hashOff As Long)
+		U32BE(sb, identOff As Long)
+		U32BE(sb, 0L)
+		U32BE(sb, nCodeSlots As Long)
+		U32BE(sb, sigOff As Long)
+		sb.Byte(32)
+		sb.Byte(2)
+		sb.Byte(0)
+		sb.Byte(12)
+		U32BE(sb, 0L)
+		U32BE(sb, 0L)
+		U32BE(sb, 0L)
+		U32BE(sb, 0L)
+		U64BE(sb, 0L)
+		U64BE(sb, 0L)
+		U64BE(sb, textFileSize As Long)
+		U64BE(sb, 1L)
+
+		For (ib As Integer In identBytes) sb.Byte(ib)
+		sb.Byte(0)
+
+		For (pi As Integer In Range(nCodeSlots)) {
+			Set pStart As Integer = pi * 4096
+			Set pLen As Integer = 4096
+			If (pStart + pLen > sigOff) pLen = sigOff - pStart
+			Set dig As List As Integer = Sha256.DigestRange(imageData, pStart, pLen)
+			For (db As Integer In dig) sb.Byte(db)
+		}
+		sb.Pad(16)
+		Return sb
+	} As Static Bytes
+
+	Build (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, outName As String) {
+		Set pageSize As Integer = 16384
+		Set vmBase As Long = 4294967296L
+		Set codeOff As Integer = pageSize
+		Set codeLen As Integer = tr.Count()
+		Set textSize As Integer = Align(codeOff + codeLen, pageSize)
+		Set dataOff As Integer = textSize
+		Set dataLen As Integer = ds.Count()
+		Set dataSize As Integer = Align(dataLen, pageSize)
+		If (dataSize == 0) dataSize = pageSize
+		Set leOff As Integer = dataOff + dataSize
+
+		For (i As Integer In Range(tr.FixPos.Count())) {
+			Set targetOff As Integer = AddrOf(tr.FixName[i], tr.Labels, ds.Syms, codeOff, dataOff)
+			tr.Apply(tr.FixKind[i], tr.FixPos[i], targetOff, codeOff)
+		}
+
+		Set rebase As Bytes
+		If (ds.FixPos.Count() > 0) {
+			rebase.Byte(17)
+			For (di As Integer In Range(ds.FixPos.Count())) {
+				Set dTarget As Integer = AddrOf(ds.FixName[di], tr.Labels, ds.Syms, codeOff, dataOff)
+				ds.PatchU64(ds.FixPos[di], vmBase + (dTarget As Long))
+				rebase.Byte(34)
+				Uleb128(rebase, ds.FixPos[di] As Long)
+				rebase.Byte(81)
+			}
+		}
+		rebase.Byte(0)
+		rebase.Pad(8)
+
+		Set dynSymOff As Integer = 0
+		If (ds.Syms.Has("g_dynsym")) dynSymOff = ds.Syms["g_dynsym"]
+		Set bind As Bytes
+		bind.Byte(17)
+		bind.Byte(81)
+		Set impSyms As List As String = ["_dlopen", "_dlsym", "_dlclose"]
+		For (si As Integer In Range(impSyms.Count())) {
+			bind.Byte(64)
+			PutCStr(bind, impSyms[si])
+			bind.Byte(114)
+			Uleb128(bind, (dynSymOff + si * 8) As Long)
+			bind.Byte(144)
+		}
+		bind.Byte(0)
+		bind.Pad(8)
+
+		Set strTab As Bytes
+		strTab.Byte(32)
+		strTab.Byte(0)
+		Set offStartS As Integer = strTab.Count()
+		PutCStr(strTab, "_start")
+		Set offDlopen As Integer = strTab.Count()
+		PutCStr(strTab, "_dlopen")
+		Set offDlsym As Integer = strTab.Count()
+		PutCStr(strTab, "_dlsym")
+		Set offDlclose As Integer = strTab.Count()
+		PutCStr(strTab, "_dlclose")
+		strTab.Pad(8)
+
+		Set symTab As Bytes
+		Set startOff As Integer = 0
+		If (tr.Labels.Has("_start")) startOff = tr.Labels["_start"]
+		symTab.U32(offStartS)
+		symTab.Byte(15)
+		symTab.Byte(1)
+		symTab.U16(0)
+		symTab.U64(vmBase + (codeOff + startOff) As Long)
+		For (uOff As Integer In [offDlopen, offDlsym, offDlclose]) {
+			symTab.U32(uOff)
+			symTab.Byte(1)
+			symTab.Byte(0)
+			symTab.U16(256)
+			symTab.U64(0L)
+		}
+
+		Set rebaseOff As Integer = leOff
+		Set bindOff As Integer = rebaseOff + rebase.Count()
+		Set symOff As Integer = bindOff + bind.Count()
+		Set strOff As Integer = symOff + symTab.Count()
+		Set sigOff As Integer = Align(strOff + strTab.Count(), 16)
+
+		Set normOut As String = outName.Replace("\\", "/")
+		Set slash As Integer = normOut.LastIndexOf("/")
+		Set ident As String = normOut
+		If (slash >= 0) ident = normOut.Substring(slash + 1)
+		If (ident == "") ident = "al-program"
+
+		Set identLen As Integer = DebugData.Utf8Of(ident).Count() + 1
+		Set nCodeSlots As Integer = (sigOff + 4095) / 4096
+		Set sigSize As Integer = Align(20 + 88 + identLen + nCodeSlots * 32, 16)
+		Set totalFileSize As Integer = sigOff + sigSize
+		Set leFileSize As Integer = totalFileSize - leOff
+		Set leVmSize As Integer = Align(leFileSize, pageSize)
+
+		Set uuid As List As Integer = Sha256.DigestRange(tr.Data, 0, tr.Count())
+
+		Set out As Bytes
+		U32L(out, 4277009103L)
+		U32L(out, 16777228L)
+		U32L(out, 0L)
+		U32L(out, 2L)
+		U32L(out, 13L)
+		U32L(out, 776L)
+		U32L(out, 2097285L)
+		U32L(out, 0L)
+
+		out.U32(25)
+		out.U32(72)
+		PutFixed16(out, "__PAGEZERO")
+		out.U64(0L)
+		out.U64(vmBase)
+		out.U64(0L)
+		out.U64(0L)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+
+		out.U32(25)
+		out.U32(152)
+		PutFixed16(out, "__TEXT")
+		out.U64(vmBase)
+		out.U64(textSize As Long)
+		out.U64(0L)
+		out.U64(textSize As Long)
+		out.U32(5)
+		out.U32(5)
+		out.U32(1)
+		out.U32(0)
+		PutFixed16(out, "__text")
+		PutFixed16(out, "__TEXT")
+		out.U64(vmBase + (codeOff As Long))
+		out.U64(codeLen As Long)
+		out.U32(codeOff)
+		out.U32(4)
+		out.U32(0)
+		out.U32(0)
+		U32L(out, 2147484672L)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+
+		out.U32(25)
+		out.U32(152)
+		PutFixed16(out, "__DATA")
+		out.U64(vmBase + (dataOff As Long))
+		out.U64(dataSize As Long)
+		out.U64(dataOff As Long)
+		out.U64(dataSize As Long)
+		out.U32(3)
+		out.U32(3)
+		out.U32(1)
+		out.U32(0)
+		PutFixed16(out, "__data")
+		PutFixed16(out, "__DATA")
+		out.U64(vmBase + (dataOff As Long))
+		out.U64(dataLen As Long)
+		out.U32(dataOff)
+		out.U32(3)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+
+		out.U32(25)
+		out.U32(72)
+		PutFixed16(out, "__LINKEDIT")
+		out.U64(vmBase + (leOff As Long))
+		out.U64(leVmSize As Long)
+		out.U64(leOff As Long)
+		out.U64(leFileSize As Long)
+		out.U32(1)
+		out.U32(1)
+		out.U32(0)
+		out.U32(0)
+
+		U32L(out, 2147483682L)
+		out.U32(48)
+		out.U32(rebaseOff)
+		out.U32(rebase.Count())
+		out.U32(bindOff)
+		out.U32(bind.Count())
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+
+		out.U32(2)
+		out.U32(24)
+		out.U32(symOff)
+		out.U32(4)
+		out.U32(strOff)
+		out.U32(strTab.Count())
+
+		out.U32(11)
+		out.U32(80)
+		out.U32(0)
+		out.U32(0)
+		out.U32(0)
+		out.U32(1)
+		out.U32(1)
+		out.U32(3)
+		For (zi As Integer In Range(12)) out.U32(0)
+
+		out.U32(14)
+		out.U32(32)
+		out.U32(12)
+		PutCStr(out, "/usr/lib/dyld")
+		For (p1 As Integer In Range(6)) out.Byte(0)
+
+		out.U32(27)
+		out.U32(24)
+		For (ui As Integer In Range(16)) out.Byte(uuid[ui])
+
+		out.U32(50)
+		out.U32(24)
+		out.U32(1)
+		out.U32(851968)
+		out.U32(917504)
+		out.U32(0)
+
+		U32L(out, 2147483688L)
+		out.U32(24)
+		out.U64((codeOff + startOff) As Long)
+		out.U64(0L)
+
+		out.U32(12)
+		out.U32(56)
+		out.U32(24)
+		out.U32(2)
+		out.U32(85983232)
+		out.U32(65536)
+		PutCStr(out, "/usr/lib/libSystem.B.dylib")
+		For (p2 As Integer In Range(5)) out.Byte(0)
+
+		out.U32(29)
+		out.U32(16)
+		out.U32(sigOff)
+		out.U32(sigSize)
+
+		While (out.Count() < codeOff) out.Byte(0)
+		For (b As Integer In tr.Data) out.Data.Add(b)
+		While (out.Count() < dataOff) out.Byte(0)
+		For (b As Integer In ds.Data) out.Data.Add(b)
+		While (out.Count() < leOff) out.Byte(0)
+		For (b As Integer In rebase.Data) out.Data.Add(b)
+		For (b As Integer In bind.Data) out.Data.Add(b)
+		For (b As Integer In symTab.Data) out.Data.Add(b)
+		For (b As Integer In strTab.Data) out.Data.Add(b)
+		While (out.Count() < sigOff) out.Byte(0)
+
+		Set sigBlob As Bytes = BuildCodeSig(out.Data, sigOff, textSize, ident)
+		For (sb As Integer In sigBlob.Data) out.Data.Add(sb)
+		While (out.Count() < totalFileSize) out.Byte(0)
+		Return out.Data
+	} As Static List As Integer
+} As Static

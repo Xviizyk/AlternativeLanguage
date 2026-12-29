@@ -1,0 +1,64 @@
+Class IrReader {
+	Tokens (line As String) {
+		Set result As List As String
+		Set i As Integer = 0
+		Set n As Integer = line.Length()
+		While (i < n) {
+			Set c As String = line.Get(i)
+			If (c == " " Or c == "\t" Or c == "\r") {
+				i += 1
+			} Else If (c == "#") {
+				i = n
+			} Else If (c == "\"") {
+				i += 1
+				Set word As String = ""
+				While (i < n And line.Get(i) != "\"") {
+					Set ch As String = line.Get(i)
+					If (ch == "\\") {
+						i += 1
+						If (i >= n) Break
+						Set e As String = line.Get(i)
+						If (e == "n") {
+							ch = "\n"
+						} Else If (e == "r") {
+							ch = "\r"
+						} Else If (e == "t") {
+							ch = "\t"
+						} Else {
+							ch = e
+						}
+					}
+					word = word + ch
+					i += 1
+				}
+				i += 1
+				result.Add(word)
+			} Else {
+				Set start As Integer = i
+				While (i < n And line.Get(i) != " " And line.Get(i) != "\t" And line.Get(i) != "\r") i += 1
+				result.Add(line.Substring(start, i - start))
+			}
+		}
+		Return result
+	} As List As String
+
+	ExtractFunc (ir As String, cls As String, meth As String) {
+		Set out As List As String
+		If (meth == "") Return out
+		Set pat As String = "_" + meth + "_"
+		If (cls != "") pat = "F_" + cls + "_" + meth + "_"
+		Set inFn As Boolean = False
+		For (line As String In ir.Replace("\r\n", "\n").Split("\n")) {
+			If (Not inFn) {
+				If (line.StartsWith("func ") And (line.Contains(pat) Or line.StartsWith("func " + meth + " "))) {
+					inFn = True
+					out.Add(line)
+				}
+			} Else {
+				out.Add(line)
+				If (line.Trim() == "endfunc") Break
+			}
+		}
+		Return out
+	} As List As String
+} As Static

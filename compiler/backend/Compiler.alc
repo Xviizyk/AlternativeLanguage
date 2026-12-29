@@ -1,0 +1,23 @@
+Use System
+Use File
+Use Terminal
+Use Backend
+
+Class Compiler {
+	Main () {
+		Set args As List As String = System.Args()
+		If (args.Count() < 2) {
+			Terminal.ErrLine("usage: alc <program.ir> <output> [target]")
+			Return 2
+		}
+		Try {
+			Set target As String = System.Target()
+			If (args.Count() > 2) target = args[2]
+			Backend.Compile(File.ReadText(args[0]), args[1], target)
+		} Catch (e As Error) {
+			Terminal.ErrLine("alc: " + e.Message)
+			Return 1
+		}
+		Return 0
+	} As Integer
+}

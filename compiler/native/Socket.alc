@@ -1,0 +1,139 @@
+Use Unsafe
+Use AlSocketSys
+Use Text
+
+Class Socket {
+	Set Handle As Public Long = -1L
+	Set IsUdp As Public Boolean = False
+	Set LastAddr As Private Long = 0L
+	Set RecvBuf As Private Long = 0L
+	Set RecvBufCap As Private Integer = 0
+
+	EnsureRecvBuf (maxBytes As Integer) {
+		If (maxBytes <= 0) Return 0L
+		If (RecvBuf == 0L Or maxBytes + 1 > RecvBufCap) {
+			Set cap As Integer = maxBytes + 1
+			If (cap < 4096) cap = 4096
+			RecvBuf = Unsafe.Alloc(cap As Long)
+			RecvBufCap = cap
+		}
+		Return RecvBuf
+	} As Private Long
+
+	TcpListen (ip As String, port As Integer, backlog As Integer = 16, nonBlocking As Boolean = False) {
+		Set nb As Integer = 0
+		If (nonBlocking) nb = 1
+		Set s As Socket
+		s.IsUdp = False
+		s.Handle = AlSocketSys.Open(0, nb)
+		If (s.Handle < 0L) Throw Error.Create("Socket: cannot create TCP socket")
+		Set uR As Boolean = AlSocketSys.SetReuseAddr(s.Handle, 1)
+		If (Not AlSocketSys.Bind(s.Handle, ip, port)) {
+			AlSocketSys.Close(s.Handle)
+			Throw Error.Create("Socket: bind failed on " + ip + ":" + port As String)
+		}
+		If (Not AlSocketSys.Listen(s.Handle, backlog)) {
+			AlSocketSys.Close(s.Handle)
+			Throw Error.Create("Socket: listen failed")
+		}
+		Return s
+	} As Static Socket
+
+	TcpConnect (ip As String, port As Integer, nonBlocking As Boolean = False) {
+		Set nb As Integer = 0
+		If (nonBlocking) nb = 1
+		Set s As Socket
+		s.IsUdp = False
+		s.Handle = AlSocketSys.Open(0, nb)
+		If (s.Handle < 0L) Throw Error.Create("Socket: cannot create TCP socket")
+		If (Not AlSocketSys.Connect(s.Handle, ip, port)) {
+			AlSocketSys.Close(s.Handle)
+			Throw Error.Create("Socket: connect failed to " + ip + ":" + port As String)
+		}
+		Return s
+	} As Static Socket
+
+	UdpBind (ip As String, port As Integer, nonBlocking As Boolean = True) {
+		Set nb As Integer = 0
+		If (nonBlocking) nb = 1
+		Set s As Socket
+		s.IsUdp = True
+		s.Handle = AlSocketSys.Open(1, nb)
+		If (s.Handle < 0L) Throw Error.Create("Socket: cannot create UDP socket")
+		Set uR As Boolean = AlSocketSys.SetReuseAddr(s.Handle, 1)
+		If (Not AlSocketSys.Bind(s.Handle, ip, port)) {
+			AlSocketSys.Close(s.Handle)
+			Throw Error.Create("Socket: UDP bind failed on " + ip + ":" + port As String)
+		}
+		Return s
+	} As Static Socket
+
+	IsOpen () { Return Handle >= 0L } As Boolean
+
+	AcceptClient () {
+		Set cfd As Long = AlSocketSys.Accept(Handle)
+		If (cfd < 0L) Return Null
+		Set cs As Socket
+		cs.Handle = cfd
+		cs.IsUdp = False
+		Return cs
+	} As Maybe Socket
+
+	SetBlocking (blocking As Boolean) {
+		Return AlSocketSys.SetNonBlocking(Handle, Not blocking)
+	} As Boolean
+
+	SendPtr (buf As Long, len As Integer) {
+		Return AlSocketSys.Send(Handle, buf, len)
+	} As Integer
+
+	RecvPtr (buf As Long, maxLen As Integer) {
+		Return AlSocketSys.Recv(Handle, buf, maxLen)
+	} As Integer
+
+	SendText (text As String) {
+		Set utf8 As Long = AlRuntime.ToUtf8(text)
+		Set n As Integer = Text.Utf8Length(text)
+		Return AlSocketSys.Send(Handle, utf8, n)
+	} As Integer
+
+	RecvText (maxBytes As Integer = 4096) {
+		Set buf As Long = EnsureRecvBuf(maxBytes)
+		If (buf == 0L) Return ""
+		Set n As Integer = AlSocketSys.Recv(Handle, buf, maxBytes)
+		If (n <= 0) Return ""
+		Return AlRuntime.FromUtf8(buf, n As Long)
+	} As String
+
+	SendToText (text As String, ip As String, port As Integer) {
+		Set utf8 As Long = AlRuntime.ToUtf8(text)
+		Set n As Integer = Text.Utf8Length(text)
+		Return AlSocketSys.SendTo(Handle, utf8, n, ip, port)
+	} As Integer
+
+	RecvFromText (maxBytes As Integer = 4096) {
+		If (LastAddr == 0L) LastAddr = Unsafe.Alloc(16L)
+		Set buf As Long = EnsureRecvBuf(maxBytes)
+		If (buf == 0L) Return ""
+		Set n As Integer = AlSocketSys.RecvFrom(Handle, buf, maxBytes, LastAddr)
+		If (n <= 0) Return ""
+		Return AlRuntime.FromUtf8(buf, n As Long)
+	} As String
+
+	LastPeerIp () {
+		If (LastAddr == 0L) Return ""
+		Return Unsafe.Load8(LastAddr + 4L) As String + "." + Unsafe.Load8(LastAddr + 5L) As String + "." + Unsafe.Load8(LastAddr + 6L) As String + "." + Unsafe.Load8(LastAddr + 7L) As String
+	} As String
+
+	LastPeerPort () {
+		If (LastAddr == 0L) Return 0
+		Return (Unsafe.Load8(LastAddr + 2L) * 256L + Unsafe.Load8(LastAddr + 3L)) As Integer
+	} As Integer
+
+	Shutdown () {
+		If (Handle >= 0L) {
+			AlSocketSys.Close(Handle)
+			Handle = -1L
+		}
+	}
+} As Reference

@@ -1,0 +1,46 @@
+Use Bits
+
+Class Random {
+	Set SeedSeq As Static Long = 0L
+	Set State As Long = 0L
+
+	Lshr (v As Long, n As Integer) {
+		If (n <= 0) Return v
+		If (n >= 64) Return 0L
+		Return Bits.And(Bits.ShiftRight(v, n), Bits.ShiftRight(9223372036854775807L, n - 1))
+	} As Long
+
+	Step () {
+		If (State == 0L) {
+			SeedSeq = (SeedSeq + 1L) % 1000000000L
+			State = Bits.Xor(System.NowMs(), SeedSeq * 1000003L) + 88172645463325252L
+			If (State == 0L) State = 88172645463325252L
+		}
+		State = Bits.Xor(State, Bits.ShiftLeft(State, 13))
+		State = Bits.Xor(State, Lshr(State, 7))
+		State = Bits.Xor(State, Bits.ShiftLeft(State, 17))
+		Return State
+	} As Long
+
+	NextInt (max As Integer) {
+		If (max <= 0) Return 0
+		Set v As Long = Step() % 2147483647L
+		If (v < 0L) v = 0L - v
+		Return (v % max) As Integer
+	} As Integer
+
+	Between (min As Integer, max As Integer) {
+		If (max <= min) Return min
+		Return min + NextInt(max - min)
+	} As Integer
+
+	NextDouble () {
+		Set v As Long = Lshr(Step(), 11) % 9007199254740992L
+		If (v < 0L) v = 0L - v
+		Return v As Double / 9007199254740992.0
+	} As Double
+
+	NextBool () {
+		Return NextInt(2) == 1
+	} As Boolean
+} As Reference

@@ -1,0 +1,2143 @@
+Use Expr
+Use Lexer
+Use Text
+Use File
+Use Directory
+Use ../packaging/Library
+Use ../packaging/NativeLib
+Use Unsafe
+Use ../diag/Diag
+Use Bits
+
+Class Frontend By Expr {
+	Set MainClass As Public Integer = 0
+	Set CheckOnly As Public Boolean = False
+	Set Shared As Public Boolean = False
+	Set ExportClasses As Public List As String
+	Set ExtraRoots As Public List As String
+	Set Overrides As Public Map As String And String
+
+	Set EmittedFuncs As Public Map As String And Boolean
+	Set EmittedStrings As Public Map As String And Boolean
+	Set EmittedGlobals As Public Map As String And Boolean
+	Set EmittedDescs As Public Map As String And Boolean
+
+	Init () {
+		AddClass("Error", "", False, False, False, -1, False, "", False, "", "", -1)
+		CRef[0] = True
+		CSize[0] = 16
+		CCompiled[0] = True
+		FClass.Add(0)
+		FName.Add("Message")
+		FType.Add("String")
+		FStatic.Add(False)
+		FOffset.Add(8)
+		FInit.Add(-1)
+		FLabel.Add("")
+		FVis.Add(0)
+		IndexField(0, "Message", 0)
+		FileNames.Add("<builtin>")
+		FileTokStart.Add(0)
+		FileTokEnd.Add(0)
+		FileIsLibOwn.Add(False)
+		FileClassIdx.Add(0)
+		FileEnumIdx.Add(-1)
+		FileUsesRaw.Add("")
+		FileEmbedsRaw.Add("")
+	}
+
+	FileBase (path As String) {
+		Set s As Integer = path.LastIndexOf("/")
+		Set name As String = path.Substring(s + 1)
+		Return name.Substring(0, name.Length() - 4)
+	} As String
+
+	DirOf (path As String) {
+		Set s As Integer = path.LastIndexOf("/")
+		If (s < 0) Return "."
+		Return path.Substring(0, s)
+	} As String
+
+	NormalizePath (path As String) {
+		Set p As String = path.Replace("\\", "/")
+		If (Library.IsVirtual(p) Or NativeLib.IsVirtual(p)) Return p
+		Set abs As Boolean = p.StartsWith("/")
+		Set prefix As String = ""
+		If (p.Length() >= 2 And p.Substring(1, 1) == ":") {
+			prefix = p.Substring(0, 2)
+			p = p.Substring(2)
+			abs = p.StartsWith("/")
+		}
+		Set parts As List As String
+		For (seg As String In p.Split("/")) {
+			If (seg == "" Or seg == ".") {
+				Continue
+			} Else If (seg == "..") {
+				If (parts.Count() > 0 And parts[parts.Count() - 1] != "..") {
+					parts.RemoveAt(parts.Count() - 1)
+				} Else If (Not abs) {
+					parts.Add("..")
+				}
+			} Else {
+				parts.Add(seg)
+			}
+		}
+		Set joined As String = Text.Join(parts, "/")
+		If (abs) Return prefix + "/" + joined
+		If (joined == "") Return "."
+		Return prefix + joined
+	} As String
+
+	KeyOfPath (path As String) {
+		Set norm As String = NormalizePath(path)
+		If (Library.IsVirtual(norm)) {
+			Set arch As String = Library.ArchiveOf(norm)
+			Set inner As String = norm.Substring(norm.IndexOf(".all/", 0) + 5)
+			If (inner.EndsWith(".alc")) inner = inner.Substring(0, inner.Length() - 4)
+			If (arch != "<builtin>.all") {
+				Set libN As String = Library.Header(arch, "name")
+				If (libN != "") Return libN + "/" + inner
+			}
+			Return inner
+		}
+		If (NativeLib.IsVirtual(norm)) {
+			Set ninner As String = norm.Substring(norm.IndexOf(".als/", 0) + 5)
+			If (ninner.EndsWith(".alc")) ninner = ninner.Substring(0, ninner.Length() - 4)
+			Return ninner
+		}
+		For (d As String In SearchDirs) {
+			Set nd As String = NormalizePath(d)
+			If (nd == ".") {
+				If (Not norm.StartsWith("/") And norm.EndsWith(".alc")) Return norm.Substring(0, norm.Length() - 4)
+			} Else If (norm.StartsWith(nd + "/")) {
+				Set rel As String = norm.Substring(nd.Length() + 1)
+				If (rel.EndsWith(".alc")) rel = rel.Substring(0, rel.Length() - 4)
+				Return rel
+			}
+		}
+		If (norm.EndsWith(".alc")) Return norm.Substring(0, norm.Length() - 4)
+		Return norm
+	} As String
+
+	RegisterClass (ci As Integer, key As String, shortName As String) {
+		CKey[ci] = key
+		ClassIndex[key] = ci
+		Set slash As Integer = key.IndexOf("/", 0)
+		While (slash >= 0) {
+			PathPrefixes[key.Substring(0, slash)] = True
+			slash = key.IndexOf("/", slash + 1)
+		}
+		If (Not ClassIndex.Has(shortName)) {
+			ClassIndex[shortName] = ci
+		} Else If (ClassIndex[shortName] != ci) {
+			AmbigClass[shortName] = True
+		}
+	}
+
+	SkipSearchDir (name As String) {
+		Return name == ".git" Or name == "_archive" Or name == "bin" Or name == "vscode" Or name == ".vscode" Or name == "node_modules" Or name == "build" Or name == "target" Or name == "__pycache__" Or name == ".alcache"
+	} As Boolean
+
+	SuggestUses (shortName As String) {
+		Set target As String = shortName + ".alc"
+		Set found As List As String
+		Set seen As Map As String And Boolean
+		Set qDir As List As String
+		Set qRel As List As String
+		Set qDepth As List As Integer
+		For (d As String In SearchDirs) {
+			Set nd As String = NormalizePath(d)
+			If (Not seen.Has(nd) And Directory.Exists(nd)) {
+				seen[nd] = True
+				qDir.Add(nd)
+				qRel.Add("")
+				qDepth.Add(0)
+			}
+		}
+		Set head As Integer = 0
+		While (head < qDir.Count() And head < 256 And found.Count() < 3) {
+			Set cur As String = qDir[head]
+			Set rel As String = qRel[head]
+			Set depth As Integer = qDepth[head]
+			head += 1
+			Try {
+				For (f As String In Directory.Files(cur)) {
+					If (f == target And found.Count() < 3) {
+						Set mod As String = shortName
+						If (rel != "") mod = rel + "/" + shortName
+						If (Not found.Contains(mod)) found.Add(mod)
+					}
+				}
+				If (depth < 6) {
+					For (sub As String In Directory.Folders(cur)) {
+						If (SkipSearchDir(sub)) Continue
+						Set child As String = cur + "/" + sub
+						If (cur == ".") child = sub
+						If (Not seen.Has(child)) {
+							seen[child] = True
+							qDir.Add(child)
+							If (rel == "") {
+								qRel.Add(sub)
+							} Else {
+								qRel.Add(rel + "/" + sub)
+							}
+							qDepth.Add(depth + 1)
+						}
+					}
+				}
+			} Catch (e As Error) {
+				Continue
+			}
+		}
+		For (d2 As String In SearchDirs) {
+			If (found.Count() >= 3) Break
+			Set allList As String = Library.LibrariesIn(d2)
+			If (d2.EndsWith(".all") And File.Exists(d2)) allList = d2
+			If (allList != "") {
+				For (archS As String In allList.Split("|")) {
+					Set okS As Boolean = True
+					Try {
+						Library.Load(archS)
+					} Catch (e As Error) {
+						okS = False
+					}
+					If (okS) {
+						Set libNs As String = Library.Header(archS, "name")
+						For (entryS As String In Library.Files(archS).Split("\n")) {
+							Set es As String = entryS.Trim()
+							If (es == target Or es.EndsWith("/" + target)) {
+								Set modS As String = es.Substring(0, es.Length() - 4)
+								If (libNs != "") modS = libNs + "/" + modS
+								If (Not found.Contains(modS)) found.Add(modS)
+							}
+						}
+					}
+				}
+			}
+		}
+		If (Library.Loaded.Has("<builtin>.all") And found.Count() < 3) {
+			For (entry As String In Library.Files("<builtin>.all").Split("\n")) {
+				Set e As String = entry.Trim()
+				If (e == target Or e.EndsWith("/" + target)) {
+					Set bmod As String = e.Substring(0, e.Length() - 4)
+					If (Not found.Contains(bmod)) found.Add(bmod)
+				}
+			}
+		}
+		If (found.Count() == 0) Return ""
+		If (found.Count() == 1) Return " (did you mean 'Use " + found[0] + "'?)"
+		Return " (did you mean 'Use " + Text.Join(found, "' or 'Use ") + "'?)"
+	} As String
+
+	NormalizeVirtual (path As String) {
+		Set marker As Integer = path.IndexOf(".all/", 0)
+		If (marker < 0) Return path
+		Set arch As String = path.Substring(0, marker + 4)
+		Set inner As String = path.Substring(marker + 5).Replace("\\", "/")
+		Set parts As List As String
+		For (seg As String In inner.Split("/")) {
+			If (seg == "" Or seg == ".") {
+				Continue
+			} Else If (seg == "..") {
+				If (parts.Count() > 0) parts.RemoveAt(parts.Count() - 1)
+			} Else {
+				parts.Add(seg)
+			}
+		}
+		Return arch + "/" + Text.Join(parts, "/")
+	} As String
+
+	FindClassFile (name As String, fromDir As String = "") {
+		If (fromDir != "") {
+			If (Library.IsVirtual(fromDir) Or fromDir.EndsWith(".all")) {
+				Set candV As String = fromDir + "/" + name + ".alc"
+				If (Library.HasEntry(candV)) Return candV
+				Set archF As String = fromDir
+				If (Library.IsVirtual(fromDir)) archF = Library.ArchiveOf(fromDir)
+				Set candRoot As String = archF + "/" + name + ".alc"
+				If (Library.HasEntry(candRoot)) Return candRoot
+			} Else If (Not NativeLib.IsVirtual(fromDir)) {
+				Set localPath As String = NormalizePath(fromDir + "/" + name + ".alc")
+				If (File.Exists(localPath)) Return localPath
+			}
+		}
+		For (d As String In SearchDirs) {
+			Set cand As String = NormalizePath(d + "/" + name + ".alc")
+			If (File.Exists(cand)) Return cand
+		}
+		If (Library.Loaded.Has("<builtin>.all")) {
+			If (Library.HasEntry("<builtin>.all/" + name + ".alc")) Return "<builtin>.all/" + name + ".alc"
+			If (name.StartsWith("Collections/") And Library.HasEntry("<builtin>.all/" + name.Substring(12) + ".alc")) Return "<builtin>.all/" + name.Substring(12) + ".alc"
+		}
+		For (d As String In SearchDirs) {
+			Set packed As String = Library.Find(d, name + ".alc")
+			If (packed != "") Return packed
+		}
+		For (d As String In SearchDirs) {
+			Set shared As String = NativeLib.Find(d, name)
+			If (shared != "") Return shared
+		}
+		Return ""
+	} As String
+
+	LoadClass (path0 As String, at As Integer = -1, fromDir As String = "") {
+		Set name As String = path0
+		Set slash As Integer = path0.LastIndexOf("/")
+		If (slash >= 0) name = path0.Substring(slash + 1)
+		If (name == "Terminal" Or name == "System") Return -1
+		Set path As String = FindClassFile(path0, fromDir)
+		If (path == "") {
+			If (ClassIndex.Has(path0)) Return ClassIndex[path0]
+			If (ClassIndex.Has(name) And Not path0.Contains("/")) Return ClassIndex[name]
+			If (EnumIndex.Has(name) And Not path0.Contains("/")) Return -1
+			FailAt(at, "cannot find the class " + path0 + SuggestUses(name))
+		}
+		Return LoadFile(path)
+	} As Integer
+
+	IsOwnLibPath (normPath As String) {
+		If (Not LibMode) Return False
+		If (normPath == "<builtin>" Or normPath.StartsWith("<builtin>.all/") Or Library.IsVirtual(normPath) Or NativeLib.IsVirtual(normPath)) Return False
+		If (normPath.Contains("/compiler/native/") Or normPath.StartsWith("compiler/native/") Or normPath.Contains("/compiler/lib/") Or normPath.StartsWith("compiler/lib/")) Return False
+		For (sdEx As String In StdExcludeDirs) {
+			Set ndEx As String = NormalizePath(sdEx)
+			If (ndEx == ".") Continue
+			If (normPath.StartsWith(ndEx + "/")) Return False
+		}
+		Return True
+	} As Boolean
+
+	LoadAll2Entry (normPath As String, arch As String) {
+		Set curDir As String = DirOf(normPath)
+		Set fileIndex As Integer = FileNames.Count()
+		FileNames.Add(normPath)
+		Set tokBase As Integer = Kinds.Count()
+		FileTokStart.Add(tokBase)
+		If (Library.HasTokens(normPath)) {
+			Set lkKinds As List As String
+			Set lkTexts As List As String
+			Set lkLines As List As Integer
+			Set lkCols As List As Integer
+			If (Library.LoadTokens(normPath, lkKinds, lkTexts, lkLines, lkCols)) {
+				For (i As Integer In Range(lkKinds.Count())) {
+					Kinds.Add(lkKinds[i])
+					Texts.Add(lkTexts[i])
+					Lines.Add(lkLines[i])
+					TokCol.Add(lkCols[i])
+					TokFile.Add(fileIndex)
+				}
+			}
+		}
+		FileTokEnd.Add(Kinds.Count())
+		FileIsLibOwn.Add(False)
+		FileClassIdx.Add(-1)
+		FileEnumIdx.Add(-1)
+		FileUsesRaw.Add("")
+		FileEmbedsRaw.Add("")
+
+		If (Not LoadedIrArchs.Contains(arch)) LoadedIrArchs.Add(arch)
+		Set aid As Integer = Library.MetaArchId(normPath)
+		Set buf As Link As List As Integer = Library.BinPayloads[aid]
+		Set strs As Link As List As String = Library.BinStrings[aid]
+		Set pBox As List As Integer = [Library.MetaStart(normPath)]
+
+		Set nUses As Integer = Library.GetUleb(buf, pBox)
+		Set uses As List As String
+		Set useAliases As List As String
+		For (ui As Integer In Range(nUses)) {
+			uses.Add(strs[Library.GetUleb(buf, pBox)])
+			useAliases.Add(strs[Library.GetUleb(buf, pBox)])
+		}
+		Set nEmbeds As Integer = Library.GetUleb(buf, pBox)
+		For (ei As Integer In Range(nEmbeds)) {
+			Set eKey As String = strs[Library.GetUleb(buf, pBox)]
+			Set eRaw As String = strs[Library.GetUleb(buf, pBox)]
+			EmbedKeys.Add(eKey)
+			EmbedPaths.Add(NormalizePath(eRaw))
+		}
+
+		Set mFlags As Integer = buf[pBox[0]]
+		pBox[0] = pBox[0] + 1
+		Set isEnum As Boolean = Bits.And(mFlags, 1) != 0
+		If (isEnum) {
+			Set en As String = strs[Library.GetUleb(buf, pBox)]
+			Set eir As String = strs[Library.GetUleb(buf, pBox)]
+			Set nMem As Integer = Library.GetUleb(buf, pBox)
+			Set eIdx As Integer = ENames.Count()
+			ENames.Add(en)
+			EIrName.Add(eir)
+			EPrecompiled.Add(True)
+			LibOwnEnum.Add(False)
+			EnumIndex[en] = eIdx
+			EnumByPath[normPath] = eIdx
+			FileEnumIdx[fileIndex] = eIdx
+			For (mi As Integer In Range(nMem)) {
+				EMEnum.Add(eIdx)
+				EMName.Add(strs[Library.GetUleb(buf, pBox)])
+				EMValue.Add(Library.ZzDec(Library.GetUleb(buf, pBox)))
+			}
+			For (ui2 As Integer In Range(uses.Count())) {
+				Set uciE As Integer = LoadClass(uses[ui2], -1, curDir)
+				If (uciE >= 0) {
+					Set ebind As String = useAliases[ui2]
+					If (ebind == "") ebind = CName[uciE]
+					Set elk As String = fileIndex As String + ":" + ebind
+					If (LocalAlias.Has(elk) And LocalAlias[elk] != uciE) {
+						LocalAlias[elk] = -2
+					} Else {
+						LocalAlias[elk] = uciE
+					}
+				}
+			}
+			Return -1
+		}
+
+		Set isStruct As Boolean = Bits.And(mFlags, 4) != 0
+		Set isIface As Boolean = Bits.And(mFlags, 8) != 0
+		Set isStatic As Boolean = Bits.And(mFlags, 16) != 0
+		Set isAbstract As Boolean = Bits.And(mFlags, 32) != 0
+		Set isReference As Boolean = Bits.And(mFlags, 64) != 0
+		Set isMaybe As Boolean = Bits.And(mFlags, 128) != 0
+		Set name As String = strs[Library.GetUleb(buf, pBox)]
+		Set cid As String = strs[Library.GetUleb(buf, pBox)]
+		Set base As String = strs[Library.GetUleb(buf, pBox)]
+		Set impl As String = strs[Library.GetUleb(buf, pBox)]
+		Set genParams As String = strs[Library.GetUleb(buf, pBox)]
+		Set usesUnsafe As Boolean = buf[pBox[0]] != 0
+		pBox[0] = pBox[0] + 1
+
+		Set key As String = KeyOfPath(normPath)
+		Set newClass As Integer = AddClass(name, base, isAbstract, isStatic, isReference, -1, isIface, impl, False, genParams, "", -1)
+		If (cid != "" And cid != CId[newClass] And Not UsedCIds.Has(cid)) {
+			UsedCIds[cid] = True
+			CId[newClass] = cid
+		}
+		CStruct[newClass] = isStruct
+		RegisterClass(newClass, key, name)
+		ClassByPath[normPath] = newClass
+		FileClassIdx[fileIndex] = newClass
+		CMaybe[newClass] = isMaybe
+		CUsesUnsafe[newClass] = usesUnsafe
+		Set isNative As Boolean = Library.Header(arch, "ondemand") == "true"
+		COnDemand[newClass] = isNative And isStatic
+		CNoOwn[newClass] = isNative Or usesUnsafe
+		CPrecomp[newClass] = True
+
+		For (ui3 As Integer In Range(uses.Count())) {
+			Set uci As Integer = LoadClass(uses[ui3], -1, curDir)
+			If (uci >= 0) {
+				Set bind As String = useAliases[ui3]
+				If (bind == "") bind = CName[uci]
+				Set lk As String = fileIndex As String + ":" + bind
+				If (LocalAlias.Has(lk) And LocalAlias[lk] != uci) {
+					LocalAlias[lk] = -2
+				} Else {
+					LocalAlias[lk] = uci
+				}
+			}
+		}
+		If (base != "") {
+			Set blk As String = fileIndex As String + ":" + base
+			If (LocalAlias.Has(blk) And LocalAlias[blk] >= 0) {
+				CBase[newClass] = CKey[LocalAlias[blk]]
+			} Else {
+				Set bci As Integer = LoadClass(base, -1, curDir)
+				If (bci >= 0) CBase[newClass] = CKey[bci]
+			}
+		}
+		If (impl != "") {
+			Set resolvedImpl As List As String
+			For (iname As String In impl.Split("|")) {
+				Set ilk As String = fileIndex As String + ":" + iname
+				If (LocalAlias.Has(ilk) And LocalAlias[ilk] >= 0) {
+					resolvedImpl.Add(CKey[LocalAlias[ilk]])
+				} Else {
+					Set ici As Integer = LoadClass(iname, -1, curDir)
+					If (ici >= 0) {
+						resolvedImpl.Add(CKey[ici])
+					} Else {
+						resolvedImpl.Add(iname)
+					}
+				}
+			}
+			CImpl[newClass] = Text.Join(resolvedImpl, "|")
+		}
+
+		Set nFields As Integer = Library.GetUleb(buf, pBox)
+		For (fi As Integer In Range(nFields)) {
+			Set fnm As String = strs[Library.GetUleb(buf, pBox)]
+			Set fty As String = strs[Library.GetUleb(buf, pBox)]
+			Set ff As Integer = buf[pBox[0]]
+			pBox[0] = pBox[0] + 1
+			Set fvis As Integer = buf[pBox[0]]
+			pBox[0] = pBox[0] + 1
+			Set fInit As Integer = -1
+			If (Bits.And(ff, 2) != 0) fInit = tokBase + Library.GetUleb(buf, pBox)
+			FClass.Add(newClass)
+			FName.Add(fnm)
+			FType.Add(fty)
+			FStatic.Add(Bits.And(ff, 1) != 0)
+			FOffset.Add(-1)
+			FInit.Add(fInit)
+			FLabel.Add("G_" + CId[newClass] + "_" + fnm)
+			FVis.Add(fvis)
+			IndexField(newClass, fnm, FName.Count() - 1)
+		}
+
+		Set nMeths As Integer = Library.GetUleb(buf, pBox)
+		For (mi2 As Integer In Range(nMeths)) {
+			Set mnm As String = strs[Library.GetUleb(buf, pBox)]
+			Set mpNames As String = strs[Library.GetUleb(buf, pBox)]
+			Set mpTypes As String = strs[Library.GetUleb(buf, pBox)]
+			Set mRet As String = strs[Library.GetUleb(buf, pBox)]
+			Set mLbl As String = strs[Library.GetUleb(buf, pBox)]
+			Set mf As Integer = buf[pBox[0]]
+			pBox[0] = pBox[0] + 1
+			Set mvis As Integer = buf[pBox[0]]
+			pBox[0] = pBox[0] + 1
+			Set nDefs As Integer = Library.GetUleb(buf, pBox)
+			Set defParts As List As String
+			For (di As Integer In Range(nDefs)) {
+				Set enc As Integer = Library.GetUleb(buf, pBox)
+				If (enc == 0) {
+					defParts.Add("-1")
+				} Else {
+					defParts.Add((tokBase + enc - 1) As String)
+				}
+			}
+			MClass.Add(newClass)
+			MName.Add(mnm)
+			MPNames.Add(mpNames)
+			MPTypes.Add(mpTypes)
+			MPDef.Add(Text.Join(defParts, "|"))
+			MRet.Add(mRet)
+			MStatic.Add(Bits.And(mf, 1) != 0)
+			MAbstract.Add(Bits.And(mf, 2) != 0)
+			MPrivate.Add(Bits.And(mf, 4) != 0)
+			MVis.Add(mvis)
+			MBody.Add(-1)
+			MLabel.Add(mLbl)
+			MSlot.Add(-1)
+			MSel.Add(-1)
+			MGen.Add("")
+			MTemplate.Add(-1)
+			MTArgs.Add("")
+			MExtern.Add(Bits.And(mf, 8) != 0)
+			MPrecompiled.Add(True)
+			IndexMethod(newClass, mnm, MName.Count() - 1)
+		}
+		Return newClass
+	} As Integer
+
+	LoadFile (path As String) {
+		Set normPath As String = NormalizePath(path)
+		If (ClassByPath.Has(normPath)) Return ClassByPath[normPath]
+		If (EnumByPath.Has(normPath)) Return -1
+		If (Not Overrides.Has(path) And Not Overrides.Has(normPath) And Library.IsVirtual(normPath)) {
+			Set arch As String = Library.ArchiveOf(normPath)
+			If (Library.HasMeta(normPath)) {
+				Set aidM As Integer = Library.MetaArchId(normPath)
+				Set bufM As Link As List As Integer = Library.BinPayloads[aidM]
+				Set pBoxM As List As Integer = [Library.MetaStart(normPath)]
+				Set nU As Integer = Library.GetUleb(bufM, pBoxM)
+				For (uiM As Integer In Range(nU)) {
+					Set sk0 As Integer = Library.GetUleb(bufM, pBoxM)
+					Set sk1 As Integer = Library.GetUleb(bufM, pBoxM)
+				}
+				Set nE As Integer = Library.GetUleb(bufM, pBoxM)
+				For (eiM As Integer In Range(nE)) {
+					Set sk2 As Integer = Library.GetUleb(bufM, pBoxM)
+					Set sk3 As Integer = Library.GetUleb(bufM, pBoxM)
+				}
+				Set mFlagsM As Integer = bufM[pBoxM[0]]
+				Set hasGenM As Boolean = Bits.And(mFlagsM, 2) != 0
+				Set canUseIr As Boolean = Library.HasIr(arch) And (Library.Header(arch, "ondemand") == "true" Or Library.Header(arch, "memmode") == MemMode)
+				If (Not hasGenM And canUseIr) Return LoadAll2Entry(normPath, arch)
+			}
+		}
+		Set curDir As String = DirOf(normPath)
+		Set lx As Lexer
+		If (Not Overrides.Has(path) And Not Overrides.Has(normPath) And Library.IsVirtual(normPath) And Library.HasTokens(normPath)) {
+			Set okTok As Boolean = Library.LoadTokens(normPath, lx.Kinds, lx.Texts, lx.Lines, lx.Cols)
+			If (Not okTok) Throw Error.Create("cannot load tokens from " + normPath)
+		} Else {
+			Set src As String = ""
+			If (Overrides.Has(path)) {
+				src = Overrides[path]
+			} Else If (Overrides.Has(normPath)) {
+				src = Overrides[normPath]
+			} Else If (NativeLib.IsVirtual(normPath)) {
+				src = NativeLib.Stub(normPath)
+				NativeLibs[FileBase(normPath)] = NativeLib.ArchiveOf(normPath)
+			} Else {
+				src = Library.Source(normPath)
+			}
+			Try {
+				lx.Tokenize(src)
+			} Catch (e As Error) {
+				Set lmsg As String = e.Message
+				Set cIdx As Integer = lmsg.IndexOf(": ", 0)
+				If (cIdx >= 0) lmsg = lmsg.Substring(cIdx + 2)
+				Diag.SetLocation(normPath, lx.ErrLine, lx.ErrCol, 1, lmsg)
+				Throw Error.Create(normPath + ":" + lx.ErrLine As String + ": " + lmsg)
+			}
+		}
+		Set isOwnLib As Boolean = IsOwnLibPath(normPath)
+		Set fileIndex As Integer = FileNames.Count()
+		FileNames.Add(normPath)
+		Set start As Integer = Kinds.Count()
+		FileTokStart.Add(start)
+		For (i As Integer In Range(lx.Kinds.Count())) {
+			Kinds.Add(lx.Kinds[i])
+			Texts.Add(lx.Texts[i])
+			Lines.Add(lx.Lines[i])
+			TokCol.Add(lx.Cols[i])
+			TokFile.Add(fileIndex)
+		}
+		FileTokEnd.Add(Kinds.Count())
+		FileIsLibOwn.Add(isOwnLib)
+		FileClassIdx.Add(-1)
+		FileEnumIdx.Add(-1)
+		FileUsesRaw.Add("")
+		FileEmbedsRaw.Add("")
+		Set saved As Integer = Pos
+		Pos = start
+		SkipNl()
+		Set uses As List As String
+		Set usePos As List As Integer
+		Set useAliases As List As String
+		Set uRawList As List As String
+		Set eRawList As List As String
+		While (IsWord("Use") Or IsWord("Embed")) {
+			If (IsWord("Embed")) {
+				Next()
+				Set ePos As Integer = Pos
+				If (Kind() != "str") FailAt(ePos, "Embed expects a quoted file or directory path")
+				Set rawAsset As String = Tok()
+				Next()
+				Set assetKey As String = rawAsset.Replace("\\", "/")
+				If (assetKey.StartsWith("./")) assetKey = assetKey.Substring(2)
+				If (TryWord("As")) {
+					If (Kind() != "str") FailAt(Pos, "Embed ... As expects a quoted virtual path")
+					assetKey = Tok().Replace("\\", "/")
+					If (assetKey.StartsWith("./")) assetKey = assetKey.Substring(2)
+					Next()
+				}
+				Set resolvedAsset As String = NormalizePath(rawAsset)
+				If (Not File.Exists(resolvedAsset) And Not Directory.Exists(resolvedAsset)) {
+					If (curDir != "" And Not Library.IsVirtual(curDir) And Not NativeLib.IsVirtual(curDir)) {
+						Set relCand As String = NormalizePath(curDir + "/" + rawAsset)
+						If (File.Exists(relCand) Or Directory.Exists(relCand)) resolvedAsset = relCand
+					}
+				}
+				If (Not File.Exists(resolvedAsset) And Not Directory.Exists(resolvedAsset)) {
+					For (sd As String In SearchDirs) {
+						Set sdCand As String = NormalizePath(sd + "/" + rawAsset)
+						If (File.Exists(sdCand) Or Directory.Exists(sdCand)) {
+							resolvedAsset = sdCand
+							Break
+						}
+					}
+				}
+				If (Not File.Exists(resolvedAsset) And Not Directory.Exists(resolvedAsset)) {
+					FailAt(ePos, "cannot find embedded asset '" + rawAsset + "'")
+				}
+				EmbedKeys.Add(assetKey)
+				EmbedPaths.Add(resolvedAsset)
+				eRawList.Add(assetKey + "=" + rawAsset)
+				EndOfStmt()
+				Continue
+			}
+			Next()
+			Set uPos As Integer = Pos
+			Set u As String = UseSeg()
+			While (TryOp("/")) u = u + "/" + UseSeg()
+			Set alias As String = ""
+			If (TryWord("As")) alias = Ident()
+			uses.Add(u)
+			usePos.Add(uPos)
+			useAliases.Add(alias)
+			If (alias != "") {
+				uRawList.Add(u + "=" + alias)
+			} Else {
+				uRawList.Add(u)
+			}
+			EndOfStmt()
+		}
+		FileUsesRaw[fileIndex] = Text.Join(uRawList, "|")
+		FileEmbedsRaw[fileIndex] = Text.Join(eRawList, "|")
+		If (IsWord("Enum")) {
+			Next()
+			Set enPos As Integer = Pos
+			Set en As String = Ident()
+			If (en != FileBase(normPath)) FailAt(enPos, "the enum name must match the file name " + FileBase(normPath))
+			SkipNl()
+			ExpectOp("{")
+			SkipNl()
+			Set ei As Integer = ENames.Count()
+			ENames.Add(en)
+			Set eir As String = en
+			If (LibMode And isOwnLib And LibTag != "") eir = LibTag + "_" + en
+			EIrName.Add(eir)
+			EPrecompiled.Add(False)
+			LibOwnEnum.Add(isOwnLib)
+			EnumIndex[en] = ei
+			EnumByPath[normPath] = ei
+			FileEnumIdx[fileIndex] = ei
+			Set nextValue As Integer = 0
+			While (Not IsOp("}")) {
+				Set mn As String = Ident()
+				If (TryOp("=")) {
+					Set neg As Boolean = TryOp("-")
+					If (Kind() != "int") Fail("expected an integer value for enum member " + mn)
+					nextValue = Tok() As Integer
+					If (neg) nextValue = 0 - nextValue
+					Next()
+				}
+				EMEnum.Add(ei)
+				EMName.Add(mn)
+				EMValue.Add(nextValue)
+				nextValue += 1
+				TryOp(",")
+				SkipNl()
+			}
+			For (ui As Integer In Range(uses.Count())) {
+				Set uciE As Integer = LoadClass(uses[ui], usePos[ui], curDir)
+				If (uciE >= 0) {
+					Set ebind As String = useAliases[ui]
+					If (ebind == "") ebind = CName[uciE]
+					Set elk As String = fileIndex As String + ":" + ebind
+					If (LocalAlias.Has(elk) And LocalAlias[elk] != uciE) {
+						LocalAlias[elk] = -2
+					} Else {
+						LocalAlias[elk] = uciE
+					}
+				}
+			}
+			Pos = saved
+			Return -1
+		}
+		Set isStruct As Boolean = IsWord("Struct")
+		Set isIface As Boolean = IsWord("Interface")
+		If (isStruct Or isIface) {
+			Next()
+		} Else {
+			ExpectWord("Class")
+		}
+		Set cnPos As Integer = Pos
+		Set name As String = Ident()
+		If (name != FileBase(normPath)) FailAt(cnPos, "the class name must match the file name " + FileBase(normPath))
+		Set genParams As String = ""
+		If (TryWord("Of")) {
+			genParams = Ident()
+			While (TryOp("&&")) genParams = genParams + "|" + Ident()
+		}
+		Set base As String = ""
+		Set basePos As Integer = -1
+		Set baseErrPos As Integer = -1
+		If (TryWord("By")) {
+			baseErrPos = Pos
+			base = Ident()
+			If (IsWord("As")) {
+				basePos = Pos - 1
+				While (Not IsOp("{") And Kind() != "nl" And Kind() != "eof" And Not IsWord("Implements")) Next()
+			}
+		}
+		Set impl As String = ""
+		Set implPos As List As Integer
+		If (TryWord("Implements")) {
+			implPos.Add(Pos)
+			impl = Ident()
+			While (TryOp("&&")) {
+				implPos.Add(Pos)
+				impl = impl + "|" + Ident()
+			}
+		}
+		If (IsWord("As")) Fail("unexpected 'As' in the class header")
+		SkipNl()
+		If (Not IsOp("{")) Fail("expected { after the class header")
+		Set open As Integer = Pos
+		Next()
+		Set bodyStart As Integer = Pos
+		Pos = open
+		SkipBlock()
+		Set isStatic As Boolean = False
+		Set isAbstract As Boolean = False
+		Set isReference As Boolean = False
+		Set isMaybe As Boolean = False
+		If (TryWord("As")) {
+			While (Kind() == "id" And (IsWord("Static") Or IsWord("Abstract") Or IsWord("Public") Or IsWord("Private") Or IsWord("Maybe") Or IsWord("Reference"))) {
+				If (IsWord("Reference")) isReference = True
+				If (IsWord("Static")) isStatic = True
+				If (IsWord("Abstract")) isAbstract = True
+				If (IsWord("Maybe")) isMaybe = True
+				Next()
+			}
+		}
+		Set key As String = KeyOfPath(normPath)
+		If (LibMode And isOwnLib And LibName != "") key = LibName + "/" + key
+		If (isStruct And (base != "" Or impl != "")) FailAt(cnPos, "a Struct cannot inherit or implement interfaces")
+		Set newClass As Integer = AddClass(name, base, isAbstract, isStatic, isReference, bodyStart, isIface, impl, genParams != "", genParams, "", -1)
+		CStruct[newClass] = isStruct
+		RegisterClass(newClass, key, name)
+		ClassByPath[normPath] = newClass
+		FileClassIdx[fileIndex] = newClass
+		CBasePos[newClass] = basePos
+		CMaybe[newClass] = isMaybe
+		LibOwnClass[newClass] = isOwnLib
+		If (LibMode And isOwnLib And LibTag != "") {
+			Set pCid As String = LibTag + "_" + Sanitize(name)
+			If (UsedCIds.Has(pCid)) {
+				Set baseP As String = pCid
+				Set seqP As Integer = 1
+				While (UsedCIds.Has(baseP + "_" + seqP As String)) seqP += 1
+				pCid = baseP + "_" + seqP As String
+			}
+			UsedCIds[pCid] = True
+			CId[newClass] = pCid
+		}
+		Set isNative As Boolean = normPath.Contains("/compiler/native/") Or normPath.StartsWith("compiler/native/")
+		If (Not isNative And normPath.StartsWith("<builtin>.all/")) {
+			Set nativeHdr As String = Library.Header("<builtin>.all", "native")
+			If (nativeHdr != "") {
+				Set innerName As String = normPath.Substring(14)
+				If (("|" + nativeHdr + "|").Contains("|" + innerName + "|")) isNative = True
+			}
+		}
+		Set usesUnsafe As Boolean = False
+		For (uu As String In uses) {
+			If (uu == "Unsafe" Or uu.EndsWith("/Unsafe")) usesUnsafe = True
+		}
+		CUsesUnsafe[newClass] = usesUnsafe
+		If (Not isNative And Library.IsVirtual(normPath)) {
+			Set archPath As String = Library.ArchiveOf(normPath)
+			If (Library.Header(archPath, "ondemand") == "true") isNative = True
+		}
+		COnDemand[newClass] = isNative And isStatic
+		CNoOwn[newClass] = isNative Or usesUnsafe Or (LibMode And LibOnDemand)
+		For (ui As Integer In Range(uses.Count())) {
+			Set uci As Integer = LoadClass(uses[ui], usePos[ui], curDir)
+			If (uci >= 0) {
+				Set bind As String = useAliases[ui]
+				If (bind == "") bind = CName[uci]
+				Set lk As String = fileIndex As String + ":" + bind
+				If (LocalAlias.Has(lk) And LocalAlias[lk] != uci) {
+					LocalAlias[lk] = -2
+				} Else {
+					LocalAlias[lk] = uci
+				}
+			}
+		}
+		If (base != "") {
+			Set blk As String = fileIndex As String + ":" + base
+			If (LocalAlias.Has(blk) And LocalAlias[blk] >= 0) {
+				CBase[newClass] = CKey[LocalAlias[blk]]
+			} Else {
+				Set bci As Integer = LoadClass(base, baseErrPos, curDir)
+				If (bci >= 0) CBase[newClass] = CKey[bci]
+			}
+		}
+		If (impl != "") {
+			Set implNames As List As String = impl.Split("|")
+			Set resolvedImpl As List As String
+			For (ii As Integer In Range(implNames.Count())) {
+				Set iname As String = implNames[ii]
+				Set ilk As String = fileIndex As String + ":" + iname
+				If (LocalAlias.Has(ilk) And LocalAlias[ilk] >= 0) {
+					resolvedImpl.Add(CKey[LocalAlias[ilk]])
+				} Else {
+					Set ici As Integer = LoadClass(iname, implPos[ii], curDir)
+					If (ici >= 0) {
+						resolvedImpl.Add(CKey[ici])
+					} Else {
+						resolvedImpl.Add(iname)
+					}
+				}
+			}
+			CImpl[newClass] = Text.Join(resolvedImpl, "|")
+		}
+		Pos = saved
+		Return newClass
+	} As Integer
+
+	ScanAll () {
+		Set i As Integer = 1
+		While (i < CName.Count()) {
+			If (CBasePos[i] >= 0) {
+				Pos = CBasePos[i]
+				TParams.Clear()
+				TArgs.Clear()
+				CBase[i] = ParseType()
+				CBasePos[i] = -1
+			}
+			i += 1
+		}
+		i = 1
+		While (i < CName.Count()) {
+			If (Not CGeneric[i] And CTemplate[i] < 0 And Not CPrecomp[i]) ScanMembers(i)
+			i += 1
+		}
+		i = 1
+		While (i < CName.Count()) {
+			If (Not CGeneric[i]) Layout(i)
+			i += 1
+		}
+		ScanDone = True
+	}
+
+	Chain (ci As Integer) {
+		Set up As List As Integer
+		Set c As Integer = ci
+		While (c >= 0) {
+			up.Add(c)
+			If (CBase[c] == "") {
+				c = -1
+			} Else {
+				c = ClassOf(CBase[c])
+			}
+		}
+		Set result As List As Integer
+		Set i As Integer = up.Count() - 1
+		While (i >= 0) {
+			result.Add(up[i])
+			i -= 1
+		}
+		Return result
+	} As List As Integer
+
+	GenMethod (mi As Integer) {
+		Set ci As Integer = MClass[mi]
+		ActivateSubst(ci)
+		ActivateMethodSubst(mi)
+		CurClass = ci
+		CurStatic = MStatic[mi]
+		RetType = MRet[mi]
+		CurMethod = MName[mi]
+		Set names As List As String
+		Set types As List As String
+		If (MPTypes[mi] != "") {
+			names = MPNames[mi].Split("|")
+			types = MPTypes[mi].Split("|")
+		}
+		Set first As Integer = 0
+		If (Not CurStatic) first = 1
+		Set hasSret As Boolean = IsStruct(RetType) And Not IsLink(RetType)
+		Set sretExtra As Integer = 0
+		If (hasSret) sretExtra = 1
+		BeginFunc(MLabel[mi], types.Count() + first + sretExtra)
+		If (DebugInfo And MBody[mi] >= 0 And MBody[mi] < Lines.Count() And MBody[mi] < TokFile.Count()) {
+			SetDbgFunc(CName[ci] + "." + MName[mi], FileNames[TokFile[MBody[mi]]], Lines[MBody[mi]], RetType)
+		}
+		If (hasSret) CurSretSlot = types.Count() + first
+		If (HasLambdaInBlock(MBody[mi])) {
+			EnvSlot = NewSlot()
+			Ins("__envalloc__")
+			Ins("stloc " + EnvSlot As String)
+			For (pi As Integer In Range(types.Count() + first + sretExtra)) {
+				Ins("ldloc " + EnvSlot As String)
+				Ins("ldloc " + pi As String)
+				Ins("stf " + (8 + 8 * pi) As String)
+			}
+		}
+		For (i As Integer In Range(types.Count())) {
+			DeclareParam(names[i], types[i], i + first)
+			If (IsStruct(types[i]) And Not IsLink(types[i])) {
+				Set pWords As Integer = CSize[ClassOf(types[i])] / 8
+				Set pBase As Integer = ReserveStructSlots(pWords)
+				Set pSrc As Integer = NewSlot()
+				Set pDst As Integer = NewSlot()
+				LoadVar(i + first)
+				Ins("stloc " + pSrc As String)
+				EmitStructAddr(pBase, pWords)
+				Ins("stloc " + pDst As String)
+				Ins("ldloc " + pDst As String)
+				Ins("ldloc " + pSrc As String)
+				EmitStructCopy(pWords)
+				Ins("ldloc " + pDst As String)
+				StoreVar(i + first)
+			} Else If (Not OwnActive() And NeedsCopy(types[i])) {
+				Ins("ldloc " + (i + first) As String)
+				EmitCopy(types[i])
+				StoreVar(i + first)
+			}
+		}
+		Pos = MBody[mi]
+		Terminated = False
+		ParseBlock()
+		If (RetType != "Void" And Not Terminated And Not IsOnDemand(mi) And Not (LibMode And LibOnDemand)) {
+			Diag.Warn(Diag.ShortPath(FileNames[TokFile[MBody[mi]]]) + ":" + Lines[MBody[mi]] As String + ": method '" + CName[ci] + "." + MName[mi] + "' may not return a value on all code paths")
+		}
+		If (OwnActive() And Not Terminated) EmitDropRange(0)
+		If (hasSret) {
+			Set zSret As Integer = NewSlot()
+			LoadVar(CurSretSlot)
+			Ins("stloc " + zSret As String)
+			EmitStructZeroSlot(zSret, CSize[ClassOf(RetType)] / 8)
+			Ins("ldloc " + zSret As String)
+			Ins("ret")
+		} Else {
+			Ins("const 0")
+			Ins("ret")
+		}
+		EndFunc()
+	}
+
+	GenNew (ci As Integer) {
+		BeginFunc("new_" + CId[ci], 0)
+		Set self As Integer = NewSlot()
+		Ins("new " + CSize[ci] As String + " D_" + CId[ci])
+		Ins("stloc " + self As String)
+		For (c As Integer In Chain(ci)) {
+			For (f As Integer In Range(FName.Count())) {
+				If (FClass[f] == c And Not FStatic[f]) {
+					CurClass = c
+					CurStatic = False
+					ActivateSubst(c)
+					If (IsStruct(FType[f]) And Not IsLink(FType[f])) {
+						Set sfCi As Integer = ClassOf(FType[f])
+						Set sfPtr As Integer = NewSlot()
+						Ins("ldloc " + self As String)
+						Ins("const " + FOffset[f] As String)
+						Ins("add")
+						Ins("stloc " + sfPtr As String)
+						If (FInit[f] >= 0) {
+							Pos = FInit[f]
+							Expect = FType[f]
+							Set tSt As String = ParseExpr()
+							Expect = ""
+							CheckAssign(FType[f], tSt)
+							Set sfSrc As Integer = NewSlot()
+							Ins("stloc " + sfSrc As String)
+							Ins("ldloc " + sfPtr As String)
+							Ins("ldloc " + sfSrc As String)
+							EmitStructCopy(CSize[sfCi] / 8)
+						} Else {
+							EmitStructInitAtSlot(sfCi, sfPtr)
+						}
+					} Else {
+						Ins("ldloc " + self As String)
+						If (FInit[f] >= 0) {
+							Pos = FInit[f]
+							Expect = FType[f]
+							Set t As String = ParseExpr()
+							Expect = ""
+							CheckAssign(FType[f], t)
+							If (NeedsCopy(FType[f]) And Not Fresh) EmitCopy(FType[f])
+						} Else {
+							EmitDefault(FType[f])
+						}
+						Ins("stf " + FOffset[f] As String)
+					}
+				}
+			}
+		}
+		Ins("ldloc " + self As String)
+		Ins("ret")
+		EndFunc()
+	}
+
+	GenCopy (ci As Integer) {
+		BeginFunc("cp_" + CId[ci], 1)
+		Set res As Integer = NewSlot()
+		Ins("new " + CSize[ci] As String + " D_" + CId[ci])
+		Ins("stloc " + res As String)
+		For (c As Integer In Chain(ci)) {
+			For (f As Integer In Range(FName.Count())) {
+				If (FClass[f] == c And Not FStatic[f]) {
+					If (IsStruct(FType[f]) And Not IsLink(FType[f])) {
+						Set cfCi As Integer = ClassOf(FType[f])
+						For (cwi As Integer In Range(CSize[cfCi] / 8)) {
+							Ins("ldloc " + res As String)
+							Ins("ldloc 0")
+							Ins("ldf " + (FOffset[f] + 8 * cwi) As String)
+							Ins("stf " + (FOffset[f] + 8 * cwi) As String)
+						}
+					} Else {
+						Ins("ldloc " + res As String)
+						Ins("ldloc 0")
+						Ins("ldf " + FOffset[f] As String)
+						If (NeedsCopy(FType[f])) EmitCopy(FType[f])
+						Ins("stf " + FOffset[f] As String)
+					}
+				}
+			}
+		}
+		Ins("ldloc " + res As String)
+		Ins("ret")
+		EndFunc()
+	}
+
+	FindImpl (ci As Integer, name As String, ptypes As String) {
+		Set c As Integer = ci
+		While (c >= 0) {
+			Set mk As String = c As String + ":" + name
+			If (MethHead.Has(mk)) {
+				Set m As Integer = MethHead[mk]
+				While (m >= 0) {
+					If (MPTypes[m] == ptypes And (MBody[m] >= 0 Or MPrecompiled[m] Or MExtern[m])) Return m
+					m = NextMeth[m]
+				}
+			}
+			If (CBase[c] == "") Return -1
+			c = ClassOf(CBase[c])
+		}
+		Return -1
+	} As Integer
+
+	GenDesc (ci As Integer) {
+		Set words As List As String
+		If (CBase[ci] == "") {
+			words.Add("-")
+		} Else {
+			words.Add("D_" + CId[ClassOf(CBase[ci])])
+		}
+		words.Add(CSize[ci] As String)
+		If (CRef[ci]) {
+			words.Add("-")
+		} Else {
+			words.Add("cp_" + CId[ci])
+		}
+		Set labels As List As String
+		For (i As Integer In Range(CSlots[ci])) labels.Add("-")
+		For (c As Integer In Chain(ci)) {
+			For (m As Integer In Range(MName.Count())) {
+				If (MClass[m] == c And MSlot[m] >= 0 And Not MAbstract[m]) labels[MSlot[m]] = MLabel[m]
+			}
+		}
+		If (Not CAbstract[ci]) {
+			For (c As Integer In Chain(ci)) {
+				For (m As Integer In Range(MName.Count())) {
+					If (MClass[m] == c And MSlot[m] >= 0 And MAbstract[m] And labels[MSlot[m]] == "-") {
+						Pos = CStart[ci]
+						Fail("the class " + CName[ci] + " does not implement " + CName[c] + "." + MName[m])
+					}
+				}
+			}
+		}
+		For (l As String In labels) words.Add(l)
+		If (IfaceCount > 0) {
+			Set sel As List As String
+			For (i As Integer In Range(IfaceCount)) sel.Add("-")
+			For (ic As Integer In Range(CName.Count())) {
+				If (CIface[ic] And ImplementsIface(ci, ic)) {
+					sel[CMark[ic]] = "1"
+					For (m As Integer In Range(MName.Count())) {
+						If (MClass[m] == ic) {
+							Set impl As Integer = FindImpl(ci, MName[m], MPTypes[m])
+							If (impl < 0 And Not CAbstract[ci]) {
+								Pos = CStart[ci]
+								Fail("the class " + CName[ci] + " does not implement " + CName[ic] + "." + MName[m])
+							}
+							If (impl >= 0) sel[MSel[m]] = MLabel[impl]
+						}
+					}
+				}
+			}
+			Set rev As List As String
+			Set k As Integer = IfaceCount - 1
+			While (k >= 0) {
+				rev.Add(sel[k])
+				k -= 1
+			}
+			Out.Add("desc IT_" + CId[ci] + " " + Text.Join(rev, " "))
+		}
+		If (Not CAbstract[ci]) {
+			For (i As Integer In Range(labels.Count())) {
+				If (labels[i] == "-") Fail("the class " + CName[ci] + " does not implement an abstract method")
+			}
+		}
+		Out.Add("desc D_" + CId[ci] + " " + Text.Join(words, " "))
+	}
+
+	GenEnum (ei As Integer) {
+		Set n As String = EIrName[ei]
+		BeginFunc("en_" + n + "_name", 1)
+		For (m As Integer In Range(EMEnum.Count())) {
+			If (EMEnum[m] == ei) {
+				Set l As String = NewLabel()
+				Ins("ldloc 0")
+				Ins("const " + EMValue[m] As String)
+				Ins("eq")
+				Ins("jz " + l)
+				PushStr(EMName[m])
+				Ins("ret")
+				Lbl(l)
+			}
+		}
+		PushStr("")
+		Ins("ret")
+		EndFunc()
+		BeginFunc("en_" + n + "_ord", 1)
+		Ins("ldloc 0")
+		Ins("ret")
+		EndFunc()
+		BeginFunc("en_" + n + "_parse", 1)
+		For (m As Integer In Range(EMEnum.Count())) {
+			If (EMEnum[m] == ei) {
+				Set l As String = NewLabel()
+				Ins("ldloc 0")
+				PushStr(EMName[m])
+				Ins("callrt rt_str_eq 2")
+				Ins("jz " + l)
+				Ins("const " + EMValue[m] As String)
+				Ins("ret")
+				Lbl(l)
+			}
+		}
+		Ins("new 16 D_Error")
+		Ins("dup")
+		PushStr("Unknown member of " + ENames[ei])
+		Ins("stf 8")
+		Ins("throw")
+		EndFunc()
+		BeginFunc("en_" + n + "_from", 1)
+		For (m As Integer In Range(EMEnum.Count())) {
+			If (EMEnum[m] == ei) {
+				Set l As String = NewLabel()
+				Ins("ldloc 0")
+				Ins("const " + EMValue[m] As String)
+				Ins("eq")
+				Ins("jz " + l)
+				Ins("const " + EMValue[m] As String)
+				Ins("ret")
+				Lbl(l)
+			}
+		}
+		Ins("new 16 D_Error")
+		Ins("dup")
+		PushStr("No member of " + ENames[ei] + " with this ordinal")
+		Ins("stf 8")
+		Ins("throw")
+		EndFunc()
+		BeginFunc("en_" + n + "_values", 0)
+		Set res As Integer = NewSlot()
+		Ins("callrt rt_list_new 0")
+		Ins("stloc " + res As String)
+		For (m As Integer In Range(EMEnum.Count())) {
+			If (EMEnum[m] == ei) {
+				Ins("ldloc " + res As String)
+				Ins("const " + EMValue[m] As String)
+				Ins("callrt rt_list_add 2")
+				Ins("drop")
+			}
+		}
+		Ins("ldloc " + res As String)
+		Ins("ret")
+		EndFunc()
+	}
+
+	SigOf (m As Integer) {
+		Set sig As String = SigLetter(MRet[m])
+		If (MRet[m] == "") sig = "v"
+		sig = sig + ":"
+		If (MPTypes[m] != "") {
+			For (t As String In MPTypes[m].Split("|")) sig = sig + SigLetter(t)
+		}
+		Return sig
+	} As String
+
+	EmitLibFunc (fnName As String) {
+		If (fnName == "" Or EmittedFuncs.Has(fnName) Or Not Library.HasIrFunc(fnName)) Return
+		Set queue As List As String = [fnName]
+		While (queue.Count() > 0) {
+			Set curFn As String = queue[0]
+			queue.RemoveAt(0)
+			If (EmittedFuncs.Has(curFn) Or Not Library.HasIrFunc(curFn)) Continue
+			EmittedFuncs[curFn] = True
+			Set fHeads As List As String
+			Set fAs As List As String
+			Set fBs As List As String
+			Set fInfo As List As Integer
+			If (Not Library.ReadIrFunc(curFn, fHeads, fAs, fBs, fInfo)) Continue
+
+			Set bodyLines As List As String
+			For (ii As Integer In Range(fHeads.Count())) {
+				Set h As String = fHeads[ii]
+				Set a As String = fAs[ii]
+				Set b As String = fBs[ii]
+				If (h == "callvi") {
+					Set parts As List As String = a.Split("|")
+					Set ici As Integer = ClassOf(parts[0])
+					Set mName As String = parts[1]
+					Set mPt As String = ""
+					If (parts.Count() >= 3) mPt = parts[2]
+					Set foundM As Integer = -1
+					For (mm As Integer In Range(MName.Count())) {
+						If (MClass[mm] == ici And MName[mm] == mName And MPTypes[mm] == mPt) {
+							foundM = mm
+							Break
+						}
+					}
+					If (foundM < 0) Throw Error.Create("unresolved interface call in ALL2 IR: " + a)
+					h = "callv"
+					a = (0 - (MSel[foundM] + 1)) As String
+				} Else If (h == "ldfimark") {
+					Set ici2 As Integer = ClassOf(a)
+					If (ici2 < 0) Throw Error.Create("unresolved interface IsA in ALL2 IR: " + a)
+					h = "ldf"
+					a = (0 - 8 * (CMark[ici2] + 1)) As String
+				}
+
+				If (h == "str" And Not EmittedStrings.Has(a) And Library.HasIrString(a)) {
+					EmittedStrings[a] = True
+					Out.Add("string " + a + " \"" + EscapeIr(Library.GetIrString(a)) + "\"")
+				}
+				If ((h == "gload" Or h == "gstore" Or h == "gaddr") And Not EmittedGlobals.Has(a) And Library.HasIrGlobal(a)) {
+					EmittedGlobals[a] = True
+					Out.Add("global " + a)
+				}
+				If (h == "new" And b.StartsWith("LM_") And Not EmittedDescs.Has(b) And Library.HasIrDesc(b)) {
+					EmittedDescs[b] = True
+					Out.Add("desc " + b + " " + Library.GetIrDescWords(b))
+					Set lamFn As String = b.Substring(3)
+					If (Library.HasIrFunc(lamFn) And Not EmittedFuncs.Has(lamFn)) queue.Add(lamFn)
+				}
+				If (h == "descaddr" And a.StartsWith("LM_") And Not EmittedDescs.Has(a) And Library.HasIrDesc(a)) {
+					EmittedDescs[a] = True
+					Out.Add("desc " + a + " " + Library.GetIrDescWords(a))
+					Set lamFn2 As String = a.Substring(3)
+					If (Library.HasIrFunc(lamFn2) And Not EmittedFuncs.Has(lamFn2)) queue.Add(lamFn2)
+				}
+				If ((h == "call" Or h == "faddr" Or h == "descaddr") And Library.HasIrAuxFunc(a) And Not EmittedFuncs.Has(a)) {
+					queue.Add(a)
+				}
+
+				If (b != "") {
+					bodyLines.Add("  " + h + " " + a + " " + b)
+				} Else If (a != "") {
+					bodyLines.Add("  " + h + " " + a)
+				} Else {
+					bodyLines.Add("  " + h)
+				}
+			}
+
+			Out.Add("func " + curFn + " " + fInfo[0] As String + " " + fInfo[1] As String)
+			For (bl As String In bodyLines) Out.Add(bl)
+			Out.Add("endfunc")
+		}
+	}
+
+	GenStatics () {
+		If (Not LibMode) {
+			For (arch As String In LoadedIrArchs) {
+				If (Library.ArchStaticsFn.Has(arch) And Library.ArchStaticsFn[arch] != "") {
+					EmitLibFunc(Library.ArchStaticsFn[arch])
+				}
+				If (Library.ArchGlobals.Has(arch) And Library.ArchGlobals[arch] != "") {
+					For (lg As String In Library.ArchGlobals[arch].Split("|")) {
+						If (lg != "" And Not EmittedGlobals.Has(lg)) {
+							EmittedGlobals[lg] = True
+							Out.Add("global " + lg)
+						}
+					}
+				}
+			}
+		}
+		Set stFnName As String = "__statics"
+		If (LibMode And LibTag != "") stFnName = "__statics_" + LibTag
+		BeginFunc(stFnName, 0)
+		If (Not LibMode) {
+			For (arch2 As String In LoadedIrArchs) {
+				If (Library.ArchStaticsFn.Has(arch2) And Library.ArchStaticsFn[arch2] != "") {
+					Ins("call " + Library.ArchStaticsFn[arch2] + " 0")
+					Ins("drop")
+				}
+			}
+			Set loaded As Map As String And Integer
+			For (m As Integer In Range(MName.Count())) {
+				If (MExtern[m] And NativeLibs.Has(CName[MClass[m]])) {
+					Set archive As String = NativeLibs[CName[MClass[m]]]
+					Out.Add("global NL_" + m As String)
+					If (Not loaded.Has(archive)) {
+						Set h As Integer = NewSlot()
+						PushStr(archive.Substring(archive.LastIndexOf("/") + 1, archive.Length() - archive.LastIndexOf("/") - 1))
+						Ins("callrt rt_Native_Load 1")
+						Ins("stloc " + h As String)
+						loaded[archive] = h
+					}
+					Set sym As String = NativeLib.SymbolOf(archive, CName[MClass[m]], MName[m], SigOf(m))
+					If (sym == "") Fail("the library " + archive + " has no function " + CName[MClass[m]] + "." + MName[m])
+					Ins("ldloc " + loaded[archive] As String)
+					PushStr(sym + "$al")
+					Ins("callrt rt_Native_Symbol 2")
+					Ins("gstore NL_" + m As String)
+				}
+			}
+		}
+		For (f As Integer In Range(FName.Count())) {
+			If (FStatic[f] And ((LibMode And LibOwnClass[FClass[f]]) Or (Not LibMode And Not CPrecomp[FClass[f]]))) {
+				Out.Add("global " + FLabel[f])
+				CurClass = FClass[f]
+				CurStatic = True
+				ActivateSubst(CurClass)
+				If (IsStruct(FType[f]) And Not IsLink(FType[f])) {
+					Set stCi As Integer = ClassOf(FType[f])
+					Set stPtr As Integer = NewSlot()
+					Ins("const " + CSize[stCi] As String)
+					Ins("callrt rt_raw_alloc 1")
+					Ins("stloc " + stPtr As String)
+					If (FInit[f] >= 0) {
+						Pos = FInit[f]
+						Expect = FType[f]
+						Set tSt2 As String = ParseExpr()
+						Expect = ""
+						CheckAssign(FType[f], tSt2)
+						Set stSrc As Integer = NewSlot()
+						Ins("stloc " + stSrc As String)
+						Ins("ldloc " + stPtr As String)
+						Ins("ldloc " + stSrc As String)
+						EmitStructCopy(CSize[stCi] / 8)
+					} Else {
+						EmitStructInitAtSlot(stCi, stPtr)
+					}
+					Ins("ldloc " + stPtr As String)
+					Ins("gstore " + FLabel[f])
+				} Else {
+					If (FInit[f] >= 0) {
+						Pos = FInit[f]
+						Expect = FType[f]
+						Set t As String = ParseExpr()
+						Expect = ""
+						CheckAssign(FType[f], t)
+						If (NeedsCopy(FType[f]) And Not Fresh) EmitCopy(FType[f])
+					} Else {
+						EmitDefault(FType[f])
+					}
+					Ins("gstore " + FLabel[f])
+				}
+			}
+		}
+		If (Not LibMode) {
+			Set groots As List As String
+			For (f As Integer In Range(FName.Count())) {
+				If (FStatic[f]) groots.Add(FLabel[f])
+			}
+			If (groots.Count() > 0) {
+				Out.Add("desc g_gc_globals " + Text.Join(groots, " ") + " -")
+			} Else {
+				Out.Add("desc g_gc_globals -")
+			}
+		}
+		Ins("const 0")
+		Ins("ret")
+		EndFunc()
+	}
+
+	GenFloatConsts () {
+		If (LibMode) {
+			If (FCText.Count() == 0) Return
+			BeginFunc("__fconsts_" + LibTag, 0)
+		} Else {
+			For (arch As String In LoadedIrArchs) {
+				If (Library.ArchFConstsFn.Has(arch) And Library.ArchFConstsFn[arch] != "") {
+					EmitLibFunc(Library.ArchFConstsFn[arch])
+				}
+			}
+			BeginFunc("__fconsts", 0)
+			For (arch2 As String In LoadedIrArchs) {
+				If (Library.ArchFConstsFn.Has(arch2) And Library.ArchFConstsFn[arch2] != "") {
+					Ins("call " + Library.ArchFConstsFn[arch2] + " 0")
+					Ins("drop")
+				}
+			}
+		}
+		For (i As Integer In Range(FCText.Count())) {
+			Out.Add("global " + FCLabel[i])
+			PushStr(FCText[i])
+			If (FCSingle[i]) {
+				Ins("callrt rt_f_parse32 1")
+			} Else {
+				Ins("callrt rt_f_parse 1")
+			}
+			Ins("gstore " + FCLabel[i])
+		}
+		Ins("const 0")
+		Ins("ret")
+		EndFunc()
+	}
+
+	GenHelpers () {
+		Out.Add("func __isa 2 1")
+		Out.Add("  ldloc 0")
+		Out.Add("  jz no")
+		Out.Add("  ldloc 0")
+		Out.Add("  ldf 0")
+		Out.Add("  stloc 2")
+		Out.Add("  label top")
+		Out.Add("  ldloc 2")
+		Out.Add("  jz no")
+		Out.Add("  ldloc 2")
+		Out.Add("  ldloc 1")
+		Out.Add("  eq")
+		Out.Add("  jnz yes")
+		Out.Add("  ldloc 2")
+		Out.Add("  ldf 0")
+		Out.Add("  stloc 2")
+		Out.Add("  jmp top")
+		Out.Add("  label yes")
+		Out.Add("  const 1")
+		Out.Add("  ret")
+		Out.Add("  label no")
+		Out.Add("  const 0")
+		Out.Add("  ret")
+		Out.Add("endfunc")
+		Out.Add("func __args 0 0")
+		Out.Add("  callrt rt_args 0")
+		Out.Add("  ret")
+		Out.Add("endfunc")
+	}
+
+	GenMain () {
+		If (CheckOnly Or LibMode) Return
+		If (Shared) {
+			BeginFunc("main", 0)
+			Ins("call __fconsts 0")
+			Ins("drop")
+			Ins("call __statics 0")
+			Ins("drop")
+			Ins("const 0")
+			Ins("ret")
+			EndFunc()
+			Return
+		}
+		Set mc As Integer = MainClass
+		Set m As Integer = ByArity(mc, "Main", 0)
+		Set withArgs As Boolean = False
+		If (m < 0) {
+			m = ByArity(mc, "Main", 1)
+			withArgs = True
+		}
+		If (m < 0) Fail("the class " + CName[mc] + " has no Main method")
+		BeginFunc("main", 0)
+		If (DebugInfo And m >= 0 And MBody[m] >= 0 And MBody[m] < Lines.Count() And MBody[m] < TokFile.Count()) {
+			SetDbgFunc("main", FileNames[TokFile[MBody[m]]], Lines[MBody[m]], "Integer")
+		}
+		Ins("call __fconsts 0")
+		Ins("drop")
+		Ins("call __statics 0")
+		Ins("drop")
+		If (Not MStatic[m]) {
+			If (CStruct[mc]) Fail("a Struct cannot have an instance Main method")
+			Ins("call new_" + CId[mc] + " 0")
+		}
+		Set n As Integer = 0
+		If (withArgs) {
+			Ins("call __args 0")
+			n = 1
+		}
+		EmitCallTo(m, n, False)
+		If (MRet[m] == "Integer") {
+			Ins("ret")
+		} Else {
+			Ins("drop")
+			Ins("const 0")
+			Ins("ret")
+		}
+		EndFunc()
+	}
+
+	IsOnDemand (m As Integer) {
+		Return COnDemand[MClass[m]]
+	} As Boolean
+
+	GenNeeded (needed As Link As Map As String And Integer, byName As Link As Map As String And Integer, byWindows As Link As Map As String And Integer, byDarwin As Link As Map As String And Integer, from As Integer) {
+		Set at As Integer = from
+		While (at < Out.Count()) {
+			Set line As String = Out[at]
+			at += 1
+			If (Not line.StartsWith("  call")) Continue
+			Set words As List As String = line.Trim().Split(" ")
+			Set found As List As Integer
+			If (words[0] == "call") {
+				If (needed.Has(words[1])) found.Add(needed[words[1]])
+			} Else If (words[0] == "callrt") {
+				If (byName.Has(words[1])) found.Add(byName[words[1]])
+				If (byWindows.Has(words[1])) found.Add(byWindows[words[1]])
+				If (byDarwin.Has(words[1])) found.Add(byDarwin[words[1]])
+			}
+			For (m As Integer In found) {
+				If (needed.Has(MLabel[m])) {
+					needed.Remove(MLabel[m])
+					If (MPrecompiled[m]) {
+						EmitLibFunc(MLabel[m])
+					} Else {
+						GenMethod(m)
+					}
+				}
+			}
+		}
+		Return at
+	} As Integer
+
+	PortWindows (ir As Link As List As String, name As String, types As List As String) {
+		ir.Add("winport rt_" + name + " " + MLabel[FindLib("AlWindows", name, types)])
+	}
+
+	PortLinux (ir As Link As List As String, name As String, types As List As String) {
+		ir.Add("linuxport rt_" + name + " " + MLabel[FindLib("AlLinux", name, types)])
+	}
+
+	PortDarwin (ir As Link As List As String, name As String, types As List As String) {
+		ir.Add("darwinport rt_" + name + " " + MLabel[FindLib("AlDarwin", name, types)])
+	}
+
+	PortWindow (ir As Link As List As String, name As String, types As List As String) {
+		Set gname As String = "Graphics_" + name
+		Set suffix As String = ""
+		If (name == "Blit") suffix = "_L"
+		ir.Add("winport rt_AlWindow_" + name + suffix + " " + MLabel[FindLib("AlWindows", gname, types)])
+		ir.Add("linuxport rt_AlWindow_" + name + suffix + " " + MLabel[FindLib("AlLinux", gname, types)])
+		ir.Add("darwinport rt_AlWindow_" + name + suffix + " " + MLabel[FindLib("AlDarwin", gname, types)])
+	}
+
+	Port (name As String, types As List As String) {
+		Set n As Integer = types.Count()
+		Ported["callrt rt_" + name + " " + n As String] = "call " + MLabel[FindLib("AlRuntime", name, types)] + " " + n As String
+	}
+
+	CompileProgram (mainPath As String, libDirs As List As String) {
+		Init()
+		Set emb As String = Unsafe.Embedded()
+		If (emb != "") Library.LoadText("<builtin>.all", emb)
+		SearchDirs.Add(DirOf(mainPath))
+		For (d As String In libDirs) SearchDirs.Add(d)
+		LoadClass("StringLib")
+		LoadClass("AlRuntime")
+		LoadClass("AlMemory")
+		LoadClass("AlThreadSys")
+		LoadClass("AlThread")
+		LoadClass("AlOsPage")
+		LoadClass("AlHeap")
+		LoadClass("Memory")
+		LoadClass("AlLinux")
+		LoadClass("AlWindows")
+		LoadClass("AlDarwin")
+		For (pre As String In ["Vector2F", "Vector2I"]) {
+			If (FindClassFile(pre) != "") LoadClass(pre)
+		}
+		MainClass = LoadFile(mainPath)
+		If (MainClass < 0 And ClassIndex.Has(FileBase(mainPath))) MainClass = ClassIndex[FileBase(mainPath)]
+		For (extra As String In ExtraRoots) {
+			LoadFile(extra)
+		}
+		ScanAll()
+		Port("str_eq", ["String", "String"])
+		Port("str_cmp", ["String", "String"])
+		Port("str_concat", ["String", "String"])
+		Port("str_substring", ["String", "Integer", "Integer"])
+		Port("str_index_of", ["String", "String", "Integer"])
+		Port("str_char", ["String", "Integer"])
+		Port("str_code", ["String", "Integer"])
+		Port("str_from_i64", ["Long"])
+		Port("str_from_bool", ["Boolean"])
+		Port("Text_FromCode", ["Integer"])
+		Port("list_new", [])
+		Port("list_clear", ["Long"])
+		Port("list_add", ["Long", "Long"])
+		Port("list_get", ["Long", "Long"])
+		Port("list_remove_at", ["Long", "Long"])
+		Port("list_set", ["Long", "Long", "Long"])
+		Port("list_insert", ["Long", "Long", "Long"])
+		Port("map_new", ["Long"])
+		Port("map_put", ["Long", "Long", "Long"])
+		Port("map_get", ["Long", "Long"])
+		Port("map_find", ["Long", "Long"])
+		Port("map_has", ["Long", "Long"])
+		Port("map_clear", ["Long"])
+		Port("map_remove", ["Long", "Long"])
+		Port("map_keys", ["Long"])
+		Port("fail", ["Long"])
+		Port("Math_Sqrt_D", ["Double"])
+		Port("str_from_f64", ["Double"])
+		Port("str_from_f32", ["Double"])
+		Port("str_to_f64", ["String"])
+		Port("str_to_f32", ["String"])
+		Port("f_parse", ["String"])
+		Port("f_parse32", ["String"])
+		Port("Math_Sin_D", ["Double"])
+		Port("Math_Cos_D", ["Double"])
+		Port("Math_Tan_D", ["Double"])
+		Port("Math_Atan_D", ["Double"])
+		Port("Math_Asin_D", ["Double"])
+		Port("Math_Acos_D", ["Double"])
+		Port("Math_Exp_D", ["Double"])
+		Port("Math_Log_D", ["Double"])
+		Port("Math_Floor_D", ["Double"])
+		Port("Math_Ceil_D", ["Double"])
+		Port("Math_Truncate_D", ["Double"])
+		Port("Math_Round_D", ["Double"])
+		Port("Math_Log10_D", ["Double"])
+		Port("Math_Atan2_D", ["Double", "Double"])
+		Port("Math_Pow_D", ["Double", "Double"])
+		Port("map_copy", ["Long"])
+		Port("Text_Join", ["Long", "String"])
+		Port("Text_Utf8Length", ["String"])
+		Port("Bits_Count", ["Integer"])
+		Ported["callrt rt_map_count 1"] = "ld64"
+		Ported["callrt rt_list_count 1"] = "ld64"
+		Set doneM As Integer = 0
+		Set doneC As Integer = 0
+		While (doneM < MName.Count() Or doneC < CName.Count()) {
+			While (doneM < MName.Count()) {
+				If (LibMode) {
+					If (MBody[doneM] >= 0 And MGen[doneM] == "" And (LibOwnClass[MClass[doneM]] Or CTemplate[MClass[doneM]] >= 0 Or MTemplate[doneM] >= 0)) GenMethod(doneM)
+				} Else If (MPrecompiled[doneM]) {
+					If (Not IsOnDemand(doneM)) EmitLibFunc(MLabel[doneM])
+				} Else {
+					If (MBody[doneM] >= 0 And MGen[doneM] == "" And Not IsOnDemand(doneM)) GenMethod(doneM)
+				}
+				doneM += 1
+			}
+			While (doneC < CName.Count()) {
+				Set ci As Integer = doneC
+				If (LibMode) {
+					If (ci > 0 And Not CGeneric[ci] And Not CIface[ci] And Not CStruct[ci] And (LibOwnClass[ci] Or CTemplate[ci] >= 0)) {
+						If (Not CAbstract[ci] And Not CStatic[ci]) GenNew(ci)
+						If (Not CRef[ci]) GenCopy(ci)
+						If (CTemplate[ci] >= 0 And Not LibOwnClass[ci]) GenDesc(ci)
+					}
+				} Else If (CPrecomp[ci]) {
+					If (ci > 0 And Not CGeneric[ci] And Not CIface[ci] And Not CStruct[ci]) {
+						If (Not CAbstract[ci] And Not CStatic[ci]) EmitLibFunc("new_" + CId[ci])
+						If (Not CRef[ci]) EmitLibFunc("cp_" + CId[ci])
+						GenDesc(ci)
+					}
+				} Else {
+					If (ci == 0) GenDesc(0)
+					If (ci > 0 And Not CGeneric[ci] And Not CIface[ci] And Not CStruct[ci]) {
+						If (Not CAbstract[ci] And Not CStatic[ci]) GenNew(ci)
+						If (Not CRef[ci]) GenCopy(ci)
+						GenDesc(ci)
+					}
+				}
+				doneC += 1
+			}
+		}
+		For (ei As Integer In Range(ENames.Count())) {
+			If (LibMode) {
+				If (LibOwnEnum[ei]) GenEnum(ei)
+			} Else If (EPrecompiled[ei]) {
+				Set eirN As String = EIrName[ei]
+				EmitLibFunc("en_" + eirN + "_name")
+				EmitLibFunc("en_" + eirN + "_ord")
+				EmitLibFunc("en_" + eirN + "_parse")
+				EmitLibFunc("en_" + eirN + "_from")
+				EmitLibFunc("en_" + eirN + "_values")
+			} Else {
+				GenEnum(ei)
+			}
+		}
+		GenStatics()
+		If (LibMode) {
+			GenCopyFns()
+			GenDropFns()
+			GenFloatConsts()
+			Return ""
+		}
+		GenHelpers()
+		GenMain()
+		Set needed As Map As String And Integer
+		Set byName As Map As String And Integer
+		Set byWindows As Map As String And Integer
+		Set byDarwin As Map As String And Integer
+		For (m As Integer In Range(MName.Count())) {
+			If ((MBody[m] >= 0 Or MPrecompiled[m]) And IsOnDemand(m)) {
+				needed[MLabel[m]] = m
+				If (CName[MClass[m]] == "AlLinux") {
+					byName["rt_" + MName[m]] = m
+					If (MName[m].StartsWith("Graphics_")) {
+						Set wname As String = "rt_AlWindow_" + MName[m].Substring(9)
+						byName[wname] = m
+						If (MName[m] == "Graphics_Blit") byName[wname + "_L"] = m
+					}
+				}
+				If (CName[MClass[m]] == "AlWindows") {
+					byWindows["rt_" + MName[m]] = m
+					If (MName[m].StartsWith("Graphics_")) {
+						Set wname2 As String = "rt_AlWindow_" + MName[m].Substring(9)
+						byWindows[wname2] = m
+						If (MName[m] == "Graphics_Blit") byWindows[wname2 + "_L"] = m
+					}
+				}
+				If (CName[MClass[m]] == "AlDarwin") {
+					byDarwin["rt_" + MName[m]] = m
+					If (MName[m].StartsWith("Graphics_")) {
+						Set wname3 As String = "rt_AlWindow_" + MName[m].Substring(9)
+						byDarwin[wname3] = m
+						If (MName[m] == "Graphics_Blit") byDarwin[wname3 + "_L"] = m
+					}
+				}
+			}
+		}
+		Set scanned As Integer = GenNeeded(needed, byName, byWindows, byDarwin, 0)
+		GenCopyFns()
+		GenDropFns()
+		For (m As Integer In [FindLib("AlLinux", "alloc", ["Long"]), FindLib("AlWindows", "alloc", ["Long"]), FindLib("AlDarwin", "alloc", ["Long"]), FindLib("AlLinux", "exit", ["Long"]), FindLib("AlWindows", "exit", ["Long"]), FindLib("AlDarwin", "exit", ["Long"])]) {
+			If (needed.Has(MLabel[m])) {
+				needed.Remove(MLabel[m])
+				GenMethod(m)
+			}
+		}
+		Set failing As Integer = FindLib("AlRuntime", "fail", ["Long"])
+		If (needed.Has(MLabel[failing])) {
+			needed.Remove(MLabel[failing])
+			GenMethod(failing)
+		}
+		Set unhandled As Integer = FindLib("AlRuntime", "unhandled", ["Long"])
+		If (needed.Has(MLabel[unhandled])) {
+			needed.Remove(MLabel[unhandled])
+			GenMethod(unhandled)
+		}
+		Set mulChk As Integer = FindLib("AlRuntime", "mul_checked", ["Long", "Long"])
+		Set divChk As Integer = FindLib("AlRuntime", "div_checked", ["Long", "Long"])
+		Set modChk As Integer = FindLib("AlRuntime", "mod_checked", ["Long", "Long"])
+		Set shlFn As Integer = FindLib("AlRuntime", "shl64", ["Long", "Long"])
+		Set shrFn As Integer = FindLib("AlRuntime", "shr64", ["Long", "Long"])
+		Set sarFn As Integer = FindLib("AlRuntime", "sar64", ["Long", "Long"])
+		Set l2dFn As Integer = FindLib("AlRuntime", "l2d", ["Long"])
+		Set d2lFn As Integer = FindLib("AlRuntime", "d2l", ["Long"])
+		For (hm As Integer In [mulChk, divChk, modChk, shlFn, shrFn, sarFn, l2dFn, d2lFn]) {
+			If (needed.Has(MLabel[hm])) {
+				needed.Remove(MLabel[hm])
+				GenMethod(hm)
+			}
+		}
+		Set expEntry As Integer = -1
+		If (Shared) {
+			expEntry = FindLib("AlRuntime", "export_entry", ["Long", "Long", "Long"])
+			If (needed.Has(MLabel[expEntry])) {
+				needed.Remove(MLabel[expEntry])
+				GenMethod(expEntry)
+			}
+		}
+		Set wndProc As Integer = -1
+		Set wlDispatch As Integer = -1
+		If (ClassIndex.Has("AlWindowsWindow")) {
+			Set wpM As Integer = FindMethod(ClassIndex["AlWindowsWindow"], "WndProc", ["Long", "Long", "Long", "Long"])
+			If (wpM >= 0) {
+				wndProc = wpM
+				If (needed.Has(MLabel[wndProc])) {
+					needed.Remove(MLabel[wndProc])
+					If (MPrecompiled[wndProc]) { EmitLibFunc(MLabel[wndProc]) } Else { GenMethod(wndProc) }
+				}
+			}
+		}
+		If (ClassIndex.Has("AlWayland")) {
+			Set wlM As Integer = FindMethod(ClassIndex["AlWayland"], "Dispatch", ["Long", "Long", "Long", "Long", "Long"])
+			If (wlM >= 0) {
+				wlDispatch = wlM
+				If (needed.Has(MLabel[wlDispatch])) {
+					needed.Remove(MLabel[wlDispatch])
+					If (MPrecompiled[wlDispatch]) { EmitLibFunc(MLabel[wlDispatch]) } Else { GenMethod(wlDispatch) }
+				}
+			}
+		}
+		Set gcAllocFn As Integer = FindLib("AlMemory", "GcAlloc", ["Long"])
+		Set gcNoScanFn As Integer = FindLib("AlMemory", "GcAllocNoScan", ["Long"])
+		Set ownAllocFn As Integer = FindLib("AlMemory", "OwnAlloc", ["Long"])
+		Set ownFreeFn As Integer = FindLib("AlMemory", "OwnFree", ["Long"])
+		Set noopFreeFn As Integer = FindLib("AlMemory", "NoOpFree", ["Long"])
+		Set threadEntryFn As Integer = FindLib("AlThread", "Entry", ["Long"])
+		For (mm As Integer In [gcAllocFn, gcNoScanFn, ownAllocFn, ownFreeFn, noopFreeFn, threadEntryFn]) {
+			If (needed.Has(MLabel[mm])) {
+				needed.Remove(MLabel[mm])
+				GenMethod(mm)
+			}
+		}
+		scanned = GenNeeded(needed, byName, byWindows, byDarwin, scanned)
+		GenFloatConsts()
+		scanned = GenNeeded(needed, byName, byWindows, byDarwin, scanned)
+		Set result As List As String
+		result.Add("entry main")
+		If (DebugInfo) {
+			result.Add("debuginfo 1")
+			result.Add("dbgmain \"" + EscapeIr(NormalizePath(mainPath)) + "\"")
+			For (dfi As Integer In Range(DbgFileList.Count())) {
+				result.Add("dbgfile " + (dfi + 1) As String + " \"" + EscapeIr(DbgFileList[dfi]) + "\"")
+			}
+		}
+		For (ai As Integer In Range(EmbedKeys.Count())) {
+			result.Add("embed \"" + EscapeIr(EmbedKeys[ai]) + "\" \"" + EscapeIr(EmbedPaths[ai]) + "\"")
+		}
+		result.Add("memmode " + MemMode)
+		result.Add("threadentryport " + MLabel[threadEntryFn])
+		result.Add("gcallocport " + MLabel[gcAllocFn])
+		result.Add("gcnoscanport " + MLabel[gcNoScanFn])
+		result.Add("ownallocport " + MLabel[ownAllocFn])
+		result.Add("ownfreeport " + MLabel[ownFreeFn])
+		result.Add("noopfreeport " + MLabel[noopFreeFn])
+		result.Add("errordesc D_Error")
+		result.Add("global al_sp")
+		result.Add("spport al_sp")
+		result.Add("failport " + MLabel[failing])
+		If (expEntry >= 0) result.Add("exportport " + MLabel[expEntry])
+		If (wndProc >= 0) result.Add("wndprocport " + MLabel[wndProc])
+		If (wlDispatch >= 0) result.Add("wldispatchport " + MLabel[wlDispatch])
+		result.Add("unhandledport " + MLabel[unhandled])
+		result.Add("mulport " + MLabel[mulChk])
+		result.Add("divport " + MLabel[divChk])
+		result.Add("modport " + MLabel[modChk])
+		result.Add("shlport " + MLabel[shlFn])
+		result.Add("shrport " + MLabel[shrFn])
+		result.Add("sarport " + MLabel[sarFn])
+		result.Add("l2dport " + MLabel[l2dFn])
+		result.Add("d2lport " + MLabel[d2lFn])
+		result.Add("cinit 0")
+		PortWindows(result, "out", ["String"])
+		PortWindows(result, "out_line", ["String"])
+		PortWindows(result, "err", ["String"])
+		PortWindows(result, "err_line", ["String"])
+		PortWindows(result, "File_Exists", ["String"])
+		PortWindows(result, "File_ReadText", ["String"])
+		PortWindows(result, "File_WriteText", ["String", "String"])
+		PortWindows(result, "File_ReadBytes", ["String"])
+		PortWindows(result, "File_WriteBytes", ["String", "Long"])
+		PortWindows(result, "File_SetExecutable", ["String"])
+		PortWindows(result, "File_Delete", ["String"])
+		PortWindows(result, "File_Move", ["String", "String"])
+		PortWindows(result, "File_Size", ["String"])
+		PortWindows(result, "Directory_Create", ["String"])
+		PortWindows(result, "Directory_Remove", ["String"])
+		PortWindows(result, "Directory_Exists", ["String"])
+		PortWindows(result, "Directory_Current", [])
+		PortWindows(result, "Directory_Files", ["String"])
+		PortWindows(result, "Directory_Folders", ["String"])
+		PortWindows(result, "read_line", [])
+		PortWindows(result, "read_all", [])
+		PortWindows(result, "read_bytes", ["Long"])
+		PortWindows(result, "System_CurrentDirectory", [])
+		PortWindows(result, "exit", ["Long"])
+		PortWindows(result, "Native_Load", ["String"])
+		PortWindows(result, "Native_Symbol", ["Long", "String"])
+		PortWindows(result, "System_NowMs", [])
+		PortWindows(result, "System_UptimeMs", [])
+		PortWindows(result, "System_CpuCount", [])
+		PortWindows(result, "System_OsName", [])
+		PortWindows(result, "System_NewLine", [])
+		PortWindows(result, "System_Architecture", [])
+		PortWindows(result, "System_Target", [])
+		PortWindows(result, "System_ExecutablePath", [])
+		PortWindows(result, "System_TempDir", [])
+		PortWindows(result, "Process_RunShell", ["String"])
+		PortWindows(result, "Process_LastExit", [])
+		PortWindows(result, "Process_LastOutput", [])
+		PortWindows(result, "AlThreadSys_SpawnNative_L", ["Long"])
+		PortWindows(result, "AlThreadSys_JoinNative_L", ["Long"])
+		PortWindows(result, "AlThreadSys_RunBg", ["String", "Long"])
+		PortWindows(result, "AlThreadSys_CancelBg_L", ["Long"])
+		PortWindows(result, "AlThreadSys_WaitWord_L", ["Long", "Integer", "Integer"])
+		PortWindows(result, "AlThreadSys_WakeOne_L", ["Long"])
+		PortWindows(result, "AlThreadSys_WakeAll_L", ["Long"])
+		PortWindows(result, "AlOsPage_Alloc_L", ["Long"])
+		PortWindows(result, "AlOsPage_Free_L", ["Long", "Long"])
+		PortWindows(result, "File_ReadPtr", ["String", "Long"])
+		PortWindows(result, "File_WritePtr", ["String", "Long", "Long"])
+		PortWindows(result, "System_Sleep", ["Long"])
+		PortWindows(result, "System_GetEnv", ["String"])
+		PortWindows(result, "args", [])
+		PortWindows(result, "alloc", ["Long"])
+		PortLinux(result, "Native_Load", ["String"])
+		PortLinux(result, "Native_Symbol", ["Long", "String"])
+		PortLinux(result, "exit", ["Long"])
+		PortLinux(result, "args", [])
+		PortLinux(result, "System_GetEnv", ["String"])
+		PortLinux(result, "System_NowMs", [])
+		PortLinux(result, "System_UptimeMs", [])
+		PortLinux(result, "System_CpuCount", [])
+		PortLinux(result, "System_OsName", [])
+		PortLinux(result, "System_NewLine", [])
+		PortLinux(result, "System_Architecture", [])
+		PortLinux(result, "System_Target", [])
+		PortLinux(result, "System_ExecutablePath", [])
+		PortLinux(result, "System_TempDir", [])
+		PortLinux(result, "Process_RunShell", ["String"])
+		PortLinux(result, "Process_LastExit", [])
+		PortLinux(result, "Process_LastOutput", [])
+		PortLinux(result, "AlThreadSys_SpawnNative_L", ["Long"])
+		PortLinux(result, "AlThreadSys_JoinNative_L", ["Long"])
+		PortLinux(result, "AlThreadSys_RunBg", ["String", "Long"])
+		PortLinux(result, "AlThreadSys_CancelBg_L", ["Long"])
+		PortLinux(result, "AlThreadSys_WaitWord_L", ["Long", "Integer", "Integer"])
+		PortLinux(result, "AlThreadSys_WakeOne_L", ["Long"])
+		PortLinux(result, "AlThreadSys_WakeAll_L", ["Long"])
+		PortLinux(result, "AlOsPage_Alloc_L", ["Long"])
+		PortLinux(result, "AlOsPage_Free_L", ["Long", "Long"])
+		PortLinux(result, "File_ReadPtr", ["String", "Long"])
+		PortLinux(result, "File_WritePtr", ["String", "Long", "Long"])
+		PortLinux(result, "System_Sleep", ["Long"])
+		PortLinux(result, "alloc", ["Long"])
+		PortLinux(result, "out", ["String"])
+		PortLinux(result, "out_line", ["String"])
+		PortLinux(result, "err", ["String"])
+		PortLinux(result, "err_line", ["String"])
+		PortLinux(result, "File_Exists", ["String"])
+		PortLinux(result, "File_ReadText", ["String"])
+		PortLinux(result, "File_WriteText", ["String", "String"])
+		PortLinux(result, "File_ReadBytes", ["String"])
+		PortLinux(result, "File_WriteBytes", ["String", "Long"])
+		PortLinux(result, "File_SetExecutable", ["String"])
+		PortLinux(result, "File_Delete", ["String"])
+		PortLinux(result, "File_Move", ["String", "String"])
+		PortLinux(result, "File_Size", ["String"])
+		PortLinux(result, "Directory_Create", ["String"])
+		PortLinux(result, "Directory_Remove", ["String"])
+		PortLinux(result, "Directory_Exists", ["String"])
+		PortLinux(result, "Directory_Current", [])
+		PortLinux(result, "System_CurrentDirectory", [])
+		PortLinux(result, "Directory_Files", ["String"])
+		PortLinux(result, "Directory_Folders", ["String"])
+		PortLinux(result, "read_line", [])
+		PortLinux(result, "read_all", [])
+		PortLinux(result, "read_bytes", ["Long"])
+		PortWindows(result, "AlSocketSys_Open", ["Integer", "Integer"])
+		PortWindows(result, "AlSocketSys_SetReuseAddr_L", ["Long", "Integer"])
+		PortWindows(result, "AlSocketSys_SetNonBlocking_L", ["Long", "Boolean"])
+		PortWindows(result, "AlSocketSys_Bind_L", ["Long", "String", "Integer"])
+		PortWindows(result, "AlSocketSys_Listen_L", ["Long", "Integer"])
+		PortWindows(result, "AlSocketSys_Accept_L", ["Long"])
+		PortWindows(result, "AlSocketSys_Connect_L", ["Long", "String", "Integer"])
+		PortWindows(result, "AlSocketSys_Send_L", ["Long", "Long", "Integer"])
+		PortWindows(result, "AlSocketSys_Recv_L", ["Long", "Long", "Integer"])
+		PortWindows(result, "AlSocketSys_SendTo_L", ["Long", "Long", "Integer", "String", "Integer"])
+		PortWindows(result, "AlSocketSys_RecvFrom_L", ["Long", "Long", "Integer", "Long"])
+		PortWindows(result, "AlSocketSys_Close_L", ["Long"])
+		PortLinux(result, "AlSocketSys_Open", ["Integer", "Integer"])
+		PortLinux(result, "AlSocketSys_SetReuseAddr_L", ["Long", "Integer"])
+		PortLinux(result, "AlSocketSys_SetNonBlocking_L", ["Long", "Boolean"])
+		PortLinux(result, "AlSocketSys_Bind_L", ["Long", "String", "Integer"])
+		PortLinux(result, "AlSocketSys_Listen_L", ["Long", "Integer"])
+		PortLinux(result, "AlSocketSys_Accept_L", ["Long"])
+		PortLinux(result, "AlSocketSys_Connect_L", ["Long", "String", "Integer"])
+		PortLinux(result, "AlSocketSys_Send_L", ["Long", "Long", "Integer"])
+		PortLinux(result, "AlSocketSys_Recv_L", ["Long", "Long", "Integer"])
+		PortLinux(result, "AlSocketSys_SendTo_L", ["Long", "Long", "Integer", "String", "Integer"])
+		PortLinux(result, "AlSocketSys_RecvFrom_L", ["Long", "Long", "Integer", "Long"])
+		PortLinux(result, "AlSocketSys_Close_L", ["Long"])
+		PortDarwin(result, "alloc", ["Long"])
+		PortDarwin(result, "exit", ["Long"])
+		PortDarwin(result, "args", [])
+		PortDarwin(result, "out", ["String"])
+		PortDarwin(result, "out_line", ["String"])
+		PortDarwin(result, "err", ["String"])
+		PortDarwin(result, "err_line", ["String"])
+		PortDarwin(result, "read_line", [])
+		PortDarwin(result, "read_all", [])
+		PortDarwin(result, "read_bytes", ["Long"])
+		PortDarwin(result, "System_NowMs", [])
+		PortDarwin(result, "System_UptimeMs", [])
+		PortDarwin(result, "System_Sleep", ["Long"])
+		PortDarwin(result, "System_CpuCount", [])
+		PortDarwin(result, "System_OsName", [])
+		PortDarwin(result, "System_NewLine", [])
+		PortDarwin(result, "System_Architecture", [])
+		PortDarwin(result, "System_Target", [])
+		PortDarwin(result, "System_CurrentDirectory", [])
+		PortDarwin(result, "System_ExecutablePath", [])
+		PortDarwin(result, "System_TempDir", [])
+		PortDarwin(result, "System_GetEnv", ["String"])
+		PortDarwin(result, "File_Exists", ["String"])
+		PortDarwin(result, "File_Size", ["String"])
+		PortDarwin(result, "File_ReadText", ["String"])
+		PortDarwin(result, "File_WriteText", ["String", "String"])
+		PortDarwin(result, "File_ReadBytes", ["String"])
+		PortDarwin(result, "File_WriteBytes", ["String", "Long"])
+		PortDarwin(result, "File_ReadPtr", ["String", "Long"])
+		PortDarwin(result, "File_WritePtr", ["String", "Long", "Long"])
+		PortDarwin(result, "File_SetExecutable", ["String"])
+		PortDarwin(result, "File_Delete", ["String"])
+		PortDarwin(result, "File_Move", ["String", "String"])
+		PortDarwin(result, "Directory_Create", ["String"])
+		PortDarwin(result, "Directory_Remove", ["String"])
+		PortDarwin(result, "Directory_Exists", ["String"])
+		PortDarwin(result, "Directory_Current", [])
+		PortDarwin(result, "Directory_Files", ["String"])
+		PortDarwin(result, "Directory_Folders", ["String"])
+		PortDarwin(result, "Process_RunShell", ["String"])
+		PortDarwin(result, "Process_LastExit", [])
+		PortDarwin(result, "Process_LastOutput", [])
+		PortDarwin(result, "AlOsPage_Alloc_L", ["Long"])
+		PortDarwin(result, "AlOsPage_Free_L", ["Long", "Long"])
+		PortDarwin(result, "AlThreadSys_SpawnNative_L", ["Long"])
+		PortDarwin(result, "AlThreadSys_JoinNative_L", ["Long"])
+		PortDarwin(result, "AlThreadSys_RunBg", ["String", "Long"])
+		PortDarwin(result, "AlThreadSys_CancelBg_L", ["Long"])
+		PortDarwin(result, "AlThreadSys_WaitWord_L", ["Long", "Integer", "Integer"])
+		PortDarwin(result, "AlThreadSys_WakeOne_L", ["Long"])
+		PortDarwin(result, "AlThreadSys_WakeAll_L", ["Long"])
+		PortDarwin(result, "AlSocketSys_Open", ["Integer", "Integer"])
+		PortDarwin(result, "AlSocketSys_SetReuseAddr_L", ["Long", "Integer"])
+		PortDarwin(result, "AlSocketSys_SetNonBlocking_L", ["Long", "Boolean"])
+		PortDarwin(result, "AlSocketSys_Bind_L", ["Long", "String", "Integer"])
+		PortDarwin(result, "AlSocketSys_Listen_L", ["Long", "Integer"])
+		PortDarwin(result, "AlSocketSys_Accept_L", ["Long"])
+		PortDarwin(result, "AlSocketSys_Connect_L", ["Long", "String", "Integer"])
+		PortDarwin(result, "AlSocketSys_Send_L", ["Long", "Long", "Integer"])
+		PortDarwin(result, "AlSocketSys_Recv_L", ["Long", "Long", "Integer"])
+		PortDarwin(result, "AlSocketSys_SendTo_L", ["Long", "Long", "Integer", "String", "Integer"])
+		PortDarwin(result, "AlSocketSys_RecvFrom_L", ["Long", "Long", "Integer", "Long"])
+		PortDarwin(result, "AlSocketSys_Close_L", ["Long"])
+		result.Add("desc D_Box - 16 -")
+		If (Shared) {
+			result.Add("shared 1")
+			For (l As String In ExportLines()) result.Add(l)
+		}
+		For (l As String In Out) result.Add(l)
+		Return Text.Join(result, "\n") + "\n"
+	} As String
+
+	SigLetter (t As String) {
+		If (t == "Integer") Return "i"
+		If (t == "Long") Return "l"
+		If (t == "Boolean") Return "b"
+		If (t == "Float") Return "f"
+		If (t == "Double") Return "d"
+		If (t == "String") Return "s"
+		Return ""
+	} As String
+
+	ExportLines () {
+		Set lines As List As String
+		Set used As Map As String And Integer
+		For (m As Integer In Range(MName.Count())) {
+			Set cn As String = CName[MClass[m]]
+			If (ExportClasses.Contains(cn) And MStatic[m] And MVis[m] == 0 And (MBody[m] >= 0 Or MPrecompiled[m]) And MTemplate[m] < 0 And MName[m] != "Main") {
+				Set sig As String = SigLetter(MRet[m])
+				If (MRet[m] == "") sig = "v"
+				Set ok As Boolean = sig != ""
+				sig = sig + ":"
+				If (MPTypes[m] != "") {
+					For (t As String In MPTypes[m].Split("|")) {
+						Set l As String = SigLetter(t)
+						If (l == "") ok = False
+						sig = sig + l
+					}
+				}
+				Set sym As String = cn + "_" + MName[m]
+				If (used.Has(sym)) {
+					used[sym] = used[sym] + 1
+					sym = sym + "_" + used[sym] As String
+				} Else {
+					used[sym] = 1
+				}
+				If (ok) {
+					lines.Add("export " + sym + " " + MLabel[m] + " " + sig + " " + cn + " " + MName[m])
+				} Else {
+					lines.Add("skip " + cn + "." + MName[m])
+				}
+			}
+		}
+		Return lines
+	} As List As String
+
+	UseSeg () {
+		If (IsOp(".")) {
+			Next()
+			If (IsOp(".")) {
+				Next()
+				Return ".."
+			}
+			Return "."
+		}
+		Return Ident()
+	} As String
+}

@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains needs type arguments #
+# @tags negative #
+Use Box
+
+Class MissingArgs {
+	Main () {
+		Set b As Box
+	}
+}

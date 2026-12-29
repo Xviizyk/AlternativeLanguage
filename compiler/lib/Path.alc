@@ -1,0 +1,60 @@
+Use Directory
+Use MathI
+Use Text
+
+Class Path {
+	FileName (path As String) {
+		Set s As Integer = MathI.Max(path.LastIndexOf("/"), path.LastIndexOf("\\"))
+		Return path.Substring(s + 1)
+	} As String
+
+	Extension (path As String) {
+		Set name As String = Path.FileName(path)
+		Set dot As Integer = name.LastIndexOf(".")
+		If (dot <= 0) Return ""
+		Return name.Substring(dot)
+	} As String
+
+	WithoutExtension (path As String) {
+		Set ext As String = Path.Extension(path)
+		Return path.Substring(0, path.Length() - ext.Length())
+	} As String
+
+	Separator () {
+		Return "/"
+	} As String
+
+	Full (path As String) {
+		Set p As String = path.Replace("\\", "/")
+		Set prefix As String = ""
+		If (p.Length() >= 2 And p.Substring(1, 1) == ":") {
+			prefix = p.Substring(0, 2)
+			p = p.Substring(2)
+		}
+		If (Not p.StartsWith("/")) {
+			Set cur As String = Directory.Current().Replace("\\", "/")
+			Set cwdPrefix As String = ""
+			If (cur.Length() >= 2 And cur.Substring(1, 1) == ":") {
+				cwdPrefix = cur.Substring(0, 2)
+				cur = cur.Substring(2)
+			}
+			If (prefix == "") {
+				prefix = cwdPrefix
+				p = cur + "/" + p
+			} Else If (prefix.ToUpper() == cwdPrefix.ToUpper()) {
+				p = cur + "/" + p
+			} Else {
+				p = "/" + p
+			}
+		}
+		Set parts As List As String
+		For (q As String In p.Split("/")) {
+			If (q == "..") {
+				If (parts.Count() > 0) parts.RemoveAt(parts.Count() - 1)
+			} Else If (q != "" And q != ".") {
+				parts.Add(q)
+			}
+		}
+		Return prefix + "/" + Text.Join(parts, "/")
+	} As String
+} As Static

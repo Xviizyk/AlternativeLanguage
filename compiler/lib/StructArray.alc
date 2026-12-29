@@ -1,0 +1,115 @@
+Use Unsafe
+Use Memory
+Use Vec3F
+Use Mat4F
+
+Class StructArray {
+	Set Data As Private Long = 0L
+	Set Stride As Private Integer = 4
+	Set Len As Private Integer = 0
+	Set Cap As Private Integer = 0
+
+	Init (strideBytes As Integer, initialCap As Integer = 16) {
+		If (strideBytes <= 0) Throw Error.Create("StructArray: stride must be positive")
+		Free()
+		Stride = strideBytes
+		If (initialCap > 0) {
+			Cap = initialCap
+			Data = Memory.HeapAllocZero((Cap As Long) * (Stride As Long))
+		}
+	}
+
+	Reserve (newCap As Integer) {
+		If (newCap <= Cap) Return
+		Set grown As Integer = Cap * 2
+		If (grown < 16) grown = 16
+		If (grown < newCap) grown = newCap
+		Data = Memory.HeapRealloc(Data, (grown As Long) * (Stride As Long))
+		Cap = grown
+	}
+
+	AllocSlot () {
+		If (Len >= Cap) Reserve(Len + 1)
+		Set ptr As Long = Data + (Len As Long) * (Stride As Long)
+		Len += 1
+		Return ptr
+	} As Long
+
+	CheckIndex (index As Integer, fieldOff As Integer, fieldBytes As Integer) {
+		If (index < 0 Or index >= Len Or fieldOff < 0 Or fieldOff + fieldBytes > Stride) {
+			Throw Error.Create("StructArray: index or field offset out of range")
+		}
+	} As Private
+
+	SetF32 (index As Integer, fieldOff As Integer, value As Float) {
+		CheckIndex(index, fieldOff, 4)
+		Set addr As Long = Data + (index As Long) * (Stride As Long) + (fieldOff As Long)
+		Unsafe.Store32(addr, AlRuntime.Float64To32(Unsafe.DoubleBits(value As Double)))
+	}
+
+	GetF32 (index As Integer, fieldOff As Integer) {
+		CheckIndex(index, fieldOff, 4)
+		Set addr As Long = Data + (index As Long) * (Stride As Long) + (fieldOff As Long)
+		Return Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(addr))) As Float
+	} As Float
+
+	SetI32 (index As Integer, fieldOff As Integer, value As Integer) {
+		CheckIndex(index, fieldOff, 4)
+		Unsafe.Store32(Data + (index As Long) * (Stride As Long) + (fieldOff As Long), value As Long)
+	}
+
+	GetI32 (index As Integer, fieldOff As Integer) {
+		CheckIndex(index, fieldOff, 4)
+		Return Unsafe.Load32S(Data + (index As Long) * (Stride As Long) + (fieldOff As Long)) As Integer
+	} As Integer
+
+	SetVec3 (index As Integer, fieldOff As Integer, v As Vec3F) {
+		CheckIndex(index, fieldOff, 12)
+		Set addr As Long = Data + (index As Long) * (Stride As Long) + (fieldOff As Long)
+		Unsafe.Store32(addr + 0L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.X As Double)))
+		Unsafe.Store32(addr + 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.Y As Double)))
+		Unsafe.Store32(addr + 8L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.Z As Double)))
+	}
+
+	GetVec3 (index As Integer, fieldOff As Integer) {
+		CheckIndex(index, fieldOff, 12)
+		Set addr As Long = Data + (index As Long) * (Stride As Long) + (fieldOff As Long)
+		Return Vec3F.Make(
+			Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(addr + 0L))) As Float,
+			Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(addr + 4L))) As Float,
+			Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(addr + 8L))) As Float
+		)
+	} As Vec3F
+
+	PushVec3 (v As Vec3F) {
+		Set addr As Long = AllocSlot()
+		Unsafe.Store32(addr + 0L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.X As Double)))
+		Unsafe.Store32(addr + 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.Y As Double)))
+		Unsafe.Store32(addr + 8L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.Z As Double)))
+	}
+
+	SetMat4 (index As Integer, fieldOff As Integer, m As Mat4F) {
+		CheckIndex(index, fieldOff, 64)
+		m.WriteToPtr(Data + (index As Long) * (Stride As Long) + (fieldOff As Long))
+	}
+
+	PushMat4 (m As Mat4F) {
+		m.WriteToPtr(AllocSlot())
+	}
+
+	Clear () { Len = 0 }
+
+	Free () {
+		If (Data != 0L) {
+			Memory.HeapFree(Data)
+			Data = 0L
+		}
+		Len = 0
+		Cap = 0
+	}
+
+	Ptr () { Return Data } As Long
+	Count () { Return Len } As Integer
+	ElemStride () { Return Stride } As Integer
+	ByteSize () { Return (Len As Long) * (Stride As Long) } As Long
+} As Reference

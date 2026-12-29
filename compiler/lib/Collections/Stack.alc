@@ -1,0 +1,26 @@
+Class Stack Of T {
+	Set Items As Private List As T
+
+	Push (item As T) {
+		Items.Add(item)
+	}
+
+	Pop () {
+		Set last As Integer = Items.Count() - 1
+		Set item As T = Items.Get(last)
+		Items.RemoveAt(last)
+		Return item
+	} As T
+
+	Peek () {
+		Return Items.Get(Items.Count() - 1)
+	} As T
+
+	Count () {
+		Return Items.Count()
+	} As Integer
+
+	IsEmpty () {
+		Return Items.Count() == 0
+	} As Boolean
+}

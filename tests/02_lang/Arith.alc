@@ -1,0 +1,36 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast,-g #
+Use Assert
+
+Class Arith {
+	Main () {
+		Assert.Eq(7 / 2, 3, "int div")
+		Assert.Eq(-7 / 2, -3, "neg int div")
+		Assert.Eq(-7 % 3, -1, "neg mod")
+		Assert.Eq(2 + 3 * 4, 14, "precedence")
+		Assert.Eq((2 + 3) * 4, 20, "parens")
+		Set big As Long = 3000000000L
+		Assert.EqL(big * 3L, 9000000000L, "long mul")
+		Assert.EqL(5 + big, 3000000005L, "int+long widen")
+		Set n As Integer = 10
+		n += 5
+		n -= 3
+		n *= 2
+		n /= 4
+		Assert.Eq(n, 6, "compound assign")
+		Assert.Eq(1 << 4, 16, "shl")
+		Assert.Eq(16 >> 2, 4, "shr")
+		Assert.Eq(6 & 3, 2, "bitand")
+		Assert.Eq(6 | 3, 7, "bitor")
+		Assert.Eq(6 ^ 3, 5, "bitxor")
+		Assert.Eq(~0, -1, "bitnot")
+		Assert.Eq(("123" As Integer) + 1, 124, "str to int")
+		Assert.EqL("-45" As Long, -45L, "str to long")
+		Assert.Approx("3.25" As Double, 3.25, 0.0001, "str to double")
+		Assert.Approx(0.1 + 0.2, 0.3, 0.0000001, "float add")
+		Assert.Eq((3.99 As Integer), 3, "trunc pos")
+		Assert.Eq((-3.99 As Integer), -3, "trunc neg")
+		Assert.Done()
+	}
+}

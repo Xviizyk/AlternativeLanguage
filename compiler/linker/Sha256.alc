@@ -1,0 +1,120 @@
+Use Bits
+
+Class Sha256 {
+	Mask (v As Long) {
+		Return Bits.And(v, 4294967295L)
+	} As Static Long
+
+	RotR (x As Long, n As Integer) {
+		Set u As Long = Bits.And(x, 4294967295L)
+		Return Bits.And(Bits.Or(Bits.ShiftRight(u, n), Bits.ShiftLeft(u, 32 - n)), 4294967295L)
+	} As Static Long
+
+	PutU32BE (out As Link As List As Integer, v As Long) {
+		out.Add(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
+		out.Add(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
+		out.Add(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
+		out.Add(Bits.And(v, 255L) As Integer)
+	} As Static
+
+	DigestRange (data As Link As List As Integer, start As Integer, length As Integer) {
+		Set k As List As Long = [
+			1116352408L, 1899447441L, 3049323471L, 3921009573L, 961987163L, 1508970993L, 2453635748L, 2870763221L,
+			3624381080L, 310598401L, 607225278L, 1426881987L, 1925078388L, 2162078206L, 2614888103L, 3248222580L,
+			3835390401L, 4022224774L, 264347078L, 604807628L, 770255983L, 1249150122L, 1555081692L, 1996064986L,
+			2554220882L, 2821834349L, 2952996808L, 3210313671L, 3336571891L, 3584528711L, 113926993L, 338241895L,
+			666307205L, 773529912L, 1294757372L, 1396182291L, 1695183700L, 1986661051L, 2177026350L, 2456956037L,
+			2730485921L, 2820302411L, 3259730800L, 3345764771L, 3516065817L, 3600352804L, 4094571909L, 275423344L,
+			430227734L, 506948616L, 659060556L, 883997877L, 958139571L, 1322822218L, 1537002063L, 1747873779L,
+			1955562222L, 2024104815L, 2227730452L, 2361852424L, 2428436474L, 2756734187L, 3204031479L, 3329325298L
+		]
+		Set h0 As Long = 1779033703L
+		Set h1 As Long = 3144134277L
+		Set h2 As Long = 1013904242L
+		Set h3 As Long = 2773480762L
+		Set h4 As Long = 1359893119L
+		Set h5 As Long = 2600822924L
+		Set h6 As Long = 528734635L
+		Set h7 As Long = 1541459225L
+
+		Set bitLen As Long = (length As Long) * 8L
+		Set totalPad As Integer = length + 1 + 8
+		Set nBlocks As Integer = (totalPad + 63) / 64
+		Set w As List As Long
+		For (wi As Integer In Range(64)) w.Add(0L)
+
+		For (bi As Integer In Range(nBlocks)) {
+			Set blockOff As Integer = bi * 64
+			For (ti As Integer In Range(16)) {
+				Set word As Long = 0L
+				For (byteI As Integer In Range(4)) {
+					Set idx As Integer = blockOff + ti * 4 + byteI
+					Set bv As Long = 0L
+					If (idx < length) {
+						bv = Bits.And(data[start + idx] As Long, 255L)
+					} Else If (idx == length) {
+						bv = 128L
+					} Else If (idx >= nBlocks * 64 - 8) {
+						Set sh As Integer = (nBlocks * 64 - 1 - idx) * 8
+						bv = Bits.And(Bits.ShiftRight(bitLen, sh), 255L)
+					}
+					word = Bits.Or(Bits.ShiftLeft(word, 8), bv)
+				}
+				w.Put(ti, Mask(word))
+			}
+			For (ti2 As Integer In Range(16, 64)) {
+				Set x0 As Long = w[ti2 - 15]
+				Set s0 As Long = Bits.Xor(Bits.Xor(RotR(x0, 7), RotR(x0, 18)), Bits.ShiftRight(x0, 3))
+				Set x1 As Long = w[ti2 - 2]
+				Set s1 As Long = Bits.Xor(Bits.Xor(RotR(x1, 17), RotR(x1, 19)), Bits.ShiftRight(x1, 10))
+				w.Put(ti2, Mask(w[ti2 - 16] + s0 + w[ti2 - 7] + s1))
+			}
+
+			Set a As Long = h0
+			Set b As Long = h1
+			Set c As Long = h2
+			Set d As Long = h3
+			Set e As Long = h4
+			Set f As Long = h5
+			Set g As Long = h6
+			Set h As Long = h7
+
+			For (r As Integer In Range(64)) {
+				Set S1 As Long = Bits.Xor(Bits.Xor(RotR(e, 6), RotR(e, 11)), RotR(e, 25))
+				Set ch As Long = Bits.Xor(Bits.And(e, f), Bits.And(Mask(Bits.Not(e)), g))
+				Set temp1 As Long = Mask(h + S1 + ch + k[r] + w[r])
+				Set S0 As Long = Bits.Xor(Bits.Xor(RotR(a, 2), RotR(a, 13)), RotR(a, 22))
+				Set maj As Long = Bits.Xor(Bits.Xor(Bits.And(a, b), Bits.And(a, c)), Bits.And(b, c))
+				Set temp2 As Long = Mask(S0 + maj)
+				h = g
+				g = f
+				f = e
+				e = Mask(d + temp1)
+				d = c
+				c = b
+				b = a
+				a = Mask(temp1 + temp2)
+			}
+
+			h0 = Mask(h0 + a)
+			h1 = Mask(h1 + b)
+			h2 = Mask(h2 + c)
+			h3 = Mask(h3 + d)
+			h4 = Mask(h4 + e)
+			h5 = Mask(h5 + f)
+			h6 = Mask(h6 + g)
+			h7 = Mask(h7 + h)
+		}
+
+		Set digest As List As Integer
+		PutU32BE(digest, h0)
+		PutU32BE(digest, h1)
+		PutU32BE(digest, h2)
+		PutU32BE(digest, h3)
+		PutU32BE(digest, h4)
+		PutU32BE(digest, h5)
+		PutU32BE(digest, h6)
+		PutU32BE(digest, h7)
+		Return digest
+	} As Static List As Integer
+} As Static

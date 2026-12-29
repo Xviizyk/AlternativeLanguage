@@ -1,0 +1,55 @@
+Use MathF
+
+Class Vector2F {
+	Set X As Public Float
+	Set Y As Public Float
+
+	Init (x As Float, y As Float) {
+		X = x
+		Y = y
+	}
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y)
+	} As Float
+
+	OpAdd (o As Link As Vector2F) {
+		Set r As Vector2F
+		r.Init(X + o.X, Y + o.Y)
+		Return r
+	} As Vector2F
+
+	OpSub (o As Link As Vector2F) {
+		Set r As Vector2F
+		r.Init(X - o.X, Y - o.Y)
+		Return r
+	} As Vector2F
+
+	OpMul (s As Float) {
+		Set r As Vector2F
+		r.Init(X * s, Y * s)
+		Return r
+	} As Vector2F
+
+	OpDiv (s As Float) {
+		Set r As Vector2F
+		r.Init(X / s, Y / s)
+		Return r
+	} As Vector2F
+
+	OpNeg () {
+		Set r As Vector2F
+		r.Init(-X, -Y)
+		Return r
+	} As Vector2F
+
+	Dot (o As Link As Vector2F) { Return X * o.X + Y * o.Y } As Float
+
+	Normalized () {
+		Set len As Float = Length()
+		Set r As Vector2F
+		If (len <= 0.000001F) Return r
+		r.Init(X / len, Y / len)
+		Return r
+	} As Vector2F
+}

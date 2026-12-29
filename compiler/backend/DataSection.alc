@@ -1,0 +1,49 @@
+Use Bytes
+Use Text
+
+Class DataSection By Bytes {
+	Set Syms As Public Map As String And Integer
+	Set FixPos As Public List As Integer
+	Set FixName As Public List As String
+
+	Define (name As String) {
+		Pad(8)
+		Syms[name] = Data.Count()
+	}
+
+	AddString (name As String, text As String) {
+		Define(name)
+		U64(text.Length())
+		For (i As Integer In Range(text.Length())) {
+			U16(text.Code(i))
+		}
+		Pad(8)
+	}
+
+	AddBytes (name As String, text As String) {
+		Define(name)
+		For (i As Integer In Range(text.Length())) Byte(text.Code(i))
+		Byte(0)
+		Pad(8)
+	}
+
+	AddGlobal (name As String) {
+		Define(name)
+		U64(0)
+	}
+
+	AddDesc (name As String, words As List As String) {
+		Define(name)
+		For (w As String In words) {
+			If (w == "-") {
+				U64(0)
+			} Else If (Text.IsDigits(w)) {
+				U64(w As Long)
+			} Else {
+				FixPos.Add(Data.Count())
+				FixName.Add(w)
+				U64(0)
+			}
+		}
+	}
+}

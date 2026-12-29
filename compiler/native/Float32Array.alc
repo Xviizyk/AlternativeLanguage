@@ -1,0 +1,64 @@
+Use Unsafe
+
+Class Float32Array {
+	Set Data As Private Long = 0L
+	Set Len As Private Integer = 0
+	Set Cap As Private Integer = 0
+
+	Init (count As Integer) {
+		If (count < 0) Throw Error.Create("Float32Array: negative size")
+		Len = count
+		Cap = count
+		If (Cap < 16) Cap = 16
+		Data = Unsafe.Alloc((Cap As Long) * 4L)
+	}
+
+	Reserve (newCap As Integer) {
+		If (newCap <= Cap) Return
+		Set grown As Integer = Cap * 2
+		If (grown < 16) grown = 16
+		If (grown < newCap) grown = newCap
+		Set buf As Long = Unsafe.Alloc((grown As Long) * 4L)
+		If (Data != 0L And Len > 0) {
+			Set bytes As Long = (Len As Long) * 4L
+			Set i As Long = 0L
+			While (i + 8L <= bytes) {
+				Unsafe.Store64(buf + i, Unsafe.Load64(Data + i))
+				i += 8L
+			}
+			While (i < bytes) {
+				Unsafe.Store32(buf + i, Unsafe.Load32(Data + i))
+				i += 4L
+			}
+		}
+		Data = buf
+		Cap = grown
+	}
+
+	Push (value As Float) {
+		If (Len >= Cap) Reserve(Len + 1)
+		Unsafe.Store32(Data + (Len As Long) * 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(value As Double)))
+		Len += 1
+	}
+
+	PushVec3 (x As Float, y As Float, z As Float) {
+		Push(x)
+		Push(y)
+		Push(z)
+	}
+
+	Get (index As Integer) {
+		If (index < 0 Or index >= Len) Throw Error.Create("Float32Array: index out of range")
+		Return Unsafe.AsDouble(AlRuntime.Float32To64(Unsafe.Load32(Data + (index As Long) * 4L))) As Float
+	} As Float
+
+	SetAt (index As Integer, value As Float) {
+		If (index < 0 Or index >= Len) Throw Error.Create("Float32Array: index out of range")
+		Unsafe.Store32(Data + (index As Long) * 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(value As Double)))
+	}
+
+	Clear () { Len = 0 }
+	Count () { Return Len } As Integer
+	ByteSize () { Return (Len As Long) * 4L } As Long
+	Ptr () { Return Data } As Long
+} As Reference

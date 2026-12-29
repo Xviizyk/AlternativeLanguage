@@ -1,0 +1,73 @@
+Use MathF
+
+Struct Vec3F {
+	Set X As Public Float = 0.0F
+	Set Y As Public Float = 0.0F
+	Set Z As Public Float = 0.0F
+
+	Make (x As Float, y As Float, z As Float) {
+		Set r As Vec3F
+		r.X = x
+		r.Y = y
+		r.Z = z
+		Return r
+	} As Static Vec3F
+
+	Zero () {
+		Return Vec3F.Make(0.0F, 0.0F, 0.0F)
+	} As Static Vec3F
+
+	Up () {
+		Return Vec3F.Make(0.0F, 1.0F, 0.0F)
+	} As Static Vec3F
+
+	OpAdd (o As Vec3F) {
+		Return Vec3F.Make(X + o.X, Y + o.Y, Z + o.Z)
+	} As Vec3F
+
+	OpSub (o As Vec3F) {
+		Return Vec3F.Make(X - o.X, Y - o.Y, Z - o.Z)
+	} As Vec3F
+
+	OpMul (s As Float) {
+		Return Vec3F.Make(X * s, Y * s, Z * s)
+	} As Vec3F
+
+	OpMul (s As Float, v As Vec3F) {
+		Return Vec3F.Make(v.X * s, v.Y * s, v.Z * s)
+	} As Static Vec3F
+
+	OpDiv (s As Float) {
+		Return Vec3F.Make(X / s, Y / s, Z / s)
+	} As Vec3F
+
+	OpNeg () {
+		Return Vec3F.Make(-X, -Y, -Z)
+	} As Vec3F
+
+	Dot (o As Vec3F) {
+		Return X * o.X + Y * o.Y + Z * o.Z
+	} As Float
+
+	Cross (o As Vec3F) {
+		Return Vec3F.Make(Y * o.Z - Z * o.Y, Z * o.X - X * o.Z, X * o.Y - Y * o.X)
+	} As Vec3F
+
+	LengthSq () {
+		Return X * X + Y * Y + Z * Z
+	} As Float
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y + Z * Z)
+	} As Float
+
+	Normalized () {
+		Set len As Float = Length()
+		If (len <= 0.000001F) Return Vec3F.Make(0.0F, 0.0F, 0.0F)
+		Return Vec3F.Make(X / len, Y / len, Z / len)
+	} As Vec3F
+
+	Lerp (b As Vec3F, t As Float) {
+		Return Vec3F.Make(X + (b.X - X) * t, Y + (b.Y - Y) * t, Z + (b.Z - Z) * t)
+	} As Vec3F
+}

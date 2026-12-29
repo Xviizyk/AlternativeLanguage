@@ -1,0 +1,1247 @@
+Use File
+Use Bits
+Use Text
+Use Directory
+Use System
+Use ../packaging/Library
+Use IrReader
+Use ../arch/Arch
+Use ../arch/ArchX64
+Use ../arch/ArchA64
+Use ../arch/ArchX86
+Use ../arch/ArchA32
+Use ../arch/ArchRv64
+Use DataSection
+Use ../linker/Linker
+Use ../linker/DebugData
+Use Target
+Use IrOpt
+Use Ssa
+
+Class Backend {
+	Set OptEnabled As Public Boolean = True
+	Set StdRoot As Public String = "."
+	Set EmbedFallback As Public String = ""
+	Set UseCache As Public Boolean = True
+	Set LastCacheHits As Public Integer = 0
+	Set LastCacheMisses As Public Integer = 0
+	Set FastMode As Public Boolean = False
+	Set IconPath As Public String = ""
+	Set GuiMode As Public Boolean = False
+	Set DebugInfo As Public Boolean = False
+	Set LastPdbPath As Public String = ""
+
+	PdbPathFor (outPath As String) {
+		Set norm As String = outPath.Replace("\\", "/")
+		Set low As String = norm.ToLower()
+		If (low.EndsWith(".exe") Or low.EndsWith(".als")) Return norm.Substring(0, norm.Length() - 4) + ".pdb"
+		Return norm + ".pdb"
+	} As Static String
+
+	CachePutU32 (dst As Link As List As Integer, v As Integer) {
+		dst.Add(Bits.And(v, 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 8), 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 16), 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 24), 255))
+	} As Static
+
+	CacheGetU32 (src As Link As List As Integer, pos As Integer) {
+		Set v As Long = (src[pos] As Long) + (src[pos + 1] As Long) * 256L + (src[pos + 2] As Long) * 65536L + (src[pos + 3] As Long) * 16777216L
+		If (v >= 2147483648L) v -= 4294967296L
+		Return v As Integer
+	} As Static Integer
+
+	CacheWriteStr (dst As Link As List As Integer, s As String) {
+		Set bytes As List As Integer = Utf8Of(s)
+		CachePutU32(dst, bytes.Count())
+		For (b As Integer In bytes) dst.Add(b)
+	} As Static
+
+	CacheReadStr (src As Link As List As Integer, pos As Integer, len As Integer) {
+		Set r As String = ""
+		Set i As Integer = 0
+		While (i < len) {
+			Set c As Integer = Bits.And(src[pos + i], 255)
+			Set extra As Integer = 0
+			If (c >= 194 And c < 224) {
+				c = c % 32
+				extra = 1
+			} Else If (c >= 224 And c < 240) {
+				c = c % 16
+				extra = 2
+			} Else If (c >= 240 And c < 245) {
+				c = c % 8
+				extra = 3
+			} Else If (c >= 128) {
+				c = 65533
+			}
+			i += 1
+			While (extra > 0 And i < len) {
+				Set nxt As Integer = Bits.And(src[pos + i], 255)
+				If (nxt < 128 Or nxt >= 192) {
+					c = 65533
+					Break
+				}
+				c = c * 64 + (nxt % 64)
+				i += 1
+				extra -= 1
+			}
+			If (extra > 0) c = 65533
+			If (c >= 65536) {
+				c -= 65536
+				r = r + Text.FromCode(55296 + c / 1024) + Text.FromCode(56320 + (c % 1024))
+			} Else {
+				r = r + Text.FromCode(c)
+			}
+		}
+		Return r
+	} As Static String
+
+	HashMix (h As Long, s As String, mult As Long, modv As Long) {
+		Set r As Long = h
+		For (i As Integer In Range(s.Length())) {
+			r = (r * mult + (s.Code(i) As Long)) % modv
+		}
+		Return (r * mult + 10L) % modv
+	} As Static Long
+
+	LoadFnPack (cachePath As String, cacheMap As Link As Map As String And Integer) {
+		Set packBuf As List As Integer
+		cacheMap.Clear()
+		If (File.Exists(cachePath)) {
+			Try {
+				packBuf = File.ReadBytes(cachePath)
+			} Catch (e As Error) {
+				packBuf.Clear()
+			}
+		}
+		If (packBuf.Count() > 16777216) {
+			packBuf.Clear()
+		}
+		If (packBuf.Count() >= 4 And packBuf[0] == 65 And packBuf[1] == 76 And packBuf[2] == 70 And packBuf[3] == 67) {
+			Set pos As Integer = 4
+			Set ok As Boolean = True
+			While (pos + 4 <= packBuf.Count()) {
+				Set kLen As Integer = CacheGetU32(packBuf, pos)
+				pos += 4
+				If (kLen <= 0 Or pos + kLen + 4 > packBuf.Count()) {
+					ok = False
+					Break
+				}
+				Set key As String = CacheReadStr(packBuf, pos, kLen)
+				pos += kLen
+				Set valOff As Integer = pos
+				Set cLen As Integer = CacheGetU32(packBuf, pos)
+				pos += 4
+				If (cLen < 0 Or pos + cLen + 8 > packBuf.Count()) {
+					ok = False
+					Break
+				}
+				pos += cLen
+				Set nl As Integer = CacheGetU32(packBuf, pos)
+				Set nf As Integer = CacheGetU32(packBuf, pos + 4)
+				pos += 8
+				If (nl < 0 Or nf < 0) {
+					ok = False
+					Break
+				}
+				For (li As Integer In Range(nl)) {
+					If (pos + 8 > packBuf.Count()) {
+						ok = False
+						Break
+					}
+					Set sl As Integer = CacheGetU32(packBuf, pos + 4)
+					pos += 8
+					If (sl < 0 Or pos + sl > packBuf.Count()) {
+						ok = False
+						Break
+					}
+					pos += sl
+				}
+				If (Not ok) Break
+				For (fi As Integer In Range(nf)) {
+					If (pos + 12 > packBuf.Count()) {
+						ok = False
+						Break
+					}
+					Set sf As Integer = CacheGetU32(packBuf, pos + 8)
+					pos += 12
+					If (sf < 0 Or pos + sf > packBuf.Count()) {
+						ok = False
+						Break
+					}
+					pos += sf
+				}
+				If (Not ok) Break
+				cacheMap[key] = valOff
+			}
+			If (Not ok) {
+				cacheMap.Clear()
+				packBuf.Clear()
+			}
+		} Else {
+			packBuf.Clear()
+		}
+		If (packBuf.Count() == 0) {
+			packBuf.Add(65)
+			packBuf.Add(76)
+			packBuf.Add(70)
+			packBuf.Add(67)
+		}
+		Return packBuf
+	} As Static List As Integer
+	Set EmbedAssetKeys As Public List As String
+	Set EmbedAssetPaths As Public List As String
+
+	Utf8Of (s As String) {
+		Set out As List As Integer
+		Set n As Integer = s.Length()
+		Set i As Integer = 0
+		While (i < n) {
+			Set c As Integer = s.Code(i)
+			If (c >= 55296 And c < 56320 And i + 1 < n) {
+				Set lo As Integer = s.Code(i + 1)
+				If (lo >= 56320 And lo < 57344) {
+					c = 65536 + (c - 55296) * 1024 + (lo - 56320)
+					i += 1
+				}
+			}
+			If (c < 128) {
+				out.Add(c)
+			} Else If (c < 2048) {
+				out.Add(192 + c / 64)
+				out.Add(128 + c % 64)
+			} Else If (c < 65536) {
+				out.Add(224 + c / 4096)
+				out.Add(128 + (c / 64) % 64)
+				out.Add(128 + c % 64)
+			} Else {
+				out.Add(240 + c / 262144)
+				out.Add(128 + (c / 4096) % 64)
+				out.Add(128 + (c / 64) % 64)
+				out.Add(128 + c % 64)
+			}
+			i += 1
+		}
+		Return out
+	} As Static List As Integer
+
+	CollectAssetDir (base As String, sub As String, keyBase As String, outKeys As Link As List As String, outPaths As Link As List As String, seen As Link As Map As String And Boolean) {
+		Set cur As String = base
+		If (sub != "") cur = base + "/" + sub
+		For (f As String In Directory.Files(cur)) {
+			Set rel As String = f
+			If (sub != "") rel = sub + "/" + f
+			Set k As String = rel
+			If (keyBase != "") k = keyBase + "/" + rel
+			If (Not seen.Has(k)) {
+				seen[k] = True
+				outKeys.Add(k)
+				outPaths.Add(cur + "/" + f)
+			}
+		}
+		For (d As String In Directory.Folders(cur)) {
+			If (d == ".git") Continue
+			Set relD As String = d
+			If (sub != "") relD = sub + "/" + d
+			CollectAssetDir(base, relD, keyBase, outKeys, outPaths, seen)
+		}
+	} As Static
+
+	PackAssets (ds As Link As DataSection, inKeys As Link As List As String, inPaths As Link As List As String) {
+		Set flatKeys As List As String
+		Set flatPaths As List As String
+		Set seen As Map As String And Boolean
+		For (i As Integer In Range(inKeys.Count())) {
+			Set k As String = inKeys[i].Replace("\\", "/")
+			If (k.StartsWith("./")) k = k.Substring(2)
+			While (k.EndsWith("/")) k = k.Substring(0, k.Length() - 1)
+			Set fp As String = inPaths[i].Replace("\\", "/")
+			While (fp.EndsWith("/")) fp = fp.Substring(0, fp.Length() - 1)
+			If (Directory.Exists(fp)) {
+				CollectAssetDir(fp, "", k, flatKeys, flatPaths, seen)
+			} Else If (File.Exists(fp)) {
+				If (Not seen.Has(k)) {
+					seen[k] = True
+					flatKeys.Add(k)
+					flatPaths.Add(fp)
+				}
+			} Else {
+				Throw Error.Create("cannot find embedded asset: " + fp)
+			}
+		}
+		Set cachePath As String = ""
+		If (Backend.UseCache) {
+			Set ah1 As Long = 5381L
+			Set ah2 As Long = 2166136261L
+			For (i As Integer In Range(flatKeys.Count())) {
+				Set fBytes As List As Integer = File.ReadBytes(flatPaths[i])
+				Set sig As String = flatKeys[i] + "|" + flatPaths[i] + "|" + fBytes.Count() As String
+				ah1 = HashMix(ah1, sig, 33L, 2147483629L)
+				ah2 = HashMix(ah2, sig, 131L, 2147483587L)
+				For (hb As Integer In fBytes) {
+					ah1 = (ah1 * 33L + (hb As Long)) % 2147483629L
+					ah2 = (ah2 * 131L + (hb As Long)) % 2147483587L
+				}
+			}
+			cachePath = ".alcache/assets_" + ah1 As String + "_" + ah2 As String + ".bin"
+			If (File.Exists(cachePath)) {
+				Set cached As List As Integer
+				Try {
+					cached = File.ReadBytes(cachePath)
+				} Catch (e As Error) {
+					cached.Clear()
+				}
+				If (cached.Count() >= 8 And cached[0] == 65 And cached[1] == 76 And cached[2] == 65 And cached[3] == 49) {
+					ds.Define("g_assets")
+					For (b As Integer In cached) ds.Data.Add(b)
+					ds.Pad(8)
+					Return
+				}
+			}
+		}
+		Set blob As List As Integer
+		blob.Add(65)
+		blob.Add(76)
+		blob.Add(65)
+		blob.Add(49)
+		CachePutU32(blob, flatKeys.Count())
+		For (i As Integer In Range(flatKeys.Count())) {
+			Set kb As List As Integer = Utf8Of(flatKeys[i])
+			Set db As List As Integer = File.ReadBytes(flatPaths[i])
+			CachePutU32(blob, kb.Count())
+			CachePutU32(blob, db.Count())
+			For (b As Integer In kb) blob.Add(b)
+			For (b As Integer In db) blob.Add(b)
+		}
+		If (cachePath != "") {
+			Try {
+				If (Not Directory.Exists(".alcache")) Directory.Create(".alcache")
+				Set aTmp As String = cachePath + ".tmp"
+				File.WriteBytes(aTmp, blob)
+				File.Move(aTmp, cachePath)
+			} Catch (e As Error) {
+				Set ignored As Integer = 0
+			}
+		}
+		ds.Define("g_assets")
+		For (b As Integer In blob) ds.Data.Add(b)
+		ds.Pad(8)
+	} As Static
+
+	CollectAlcAs (base As String, sub As String, prefix As String, paths As Link As List As String, texts As Link As List As String) {
+		Set cur As String = base
+		If (sub != "") cur = base + "/" + sub
+		For (f As String In Directory.Files(cur)) {
+			If (f.EndsWith(".alc")) {
+				Set rel As String = f
+				If (sub != "") rel = sub + "/" + f
+				If (prefix != "") rel = prefix + "/" + rel
+				paths.Add(rel)
+				texts.Add(File.ReadText(cur + "/" + f))
+			}
+		}
+		For (d As String In Directory.Folders(cur)) {
+			Set rel As String = d
+			If (sub != "") rel = sub + "/" + d
+			CollectAlcAs(base, rel, prefix, paths, texts)
+		}
+	} As Static
+
+	CollectAlcFlat (base As String, sub As String, paths As Link As List As String, texts As Link As List As String) {
+		Set cur As String = base
+		If (sub != "") cur = base + "/" + sub
+		For (f As String In Directory.Files(cur)) {
+			If (f.EndsWith(".alc")) {
+				paths.Add(f)
+				texts.Add(File.ReadText(cur + "/" + f))
+			}
+		}
+		For (d As String In Directory.Folders(cur)) {
+			Set rel As String = d
+			If (sub != "") rel = sub + "/" + d
+			CollectAlcFlat(base, rel, paths, texts)
+		}
+	} As Static
+
+	CollectAlc (base As String, sub As String, paths As Link As List As String, texts As Link As List As String) {
+		Set cur As String = base
+		If (sub != "") cur = base + "/" + sub
+		For (f As String In Directory.Files(cur)) {
+			If (f.EndsWith(".alc")) {
+				Set rel As String = f
+				If (sub != "") rel = sub + "/" + f
+				paths.Add(rel)
+				texts.Add(File.ReadText(cur + "/" + f))
+			}
+		}
+		For (d As String In Directory.Folders(cur)) {
+			Set rel As String = d
+			If (sub != "") rel = sub + "/" + d
+			CollectAlc(base, rel, paths, texts)
+		}
+	} As Static
+
+	CreateArch (t As Link As Target) {
+		If (t.Arch == "arm64") {
+			Set a64 As ArchA64
+			a64.Windows = t.IsWindows()
+			a64.Darwin = t.IsMacOs()
+			a64.SupportsThreads = True
+			Return a64
+		}
+		If (t.Arch == "riscv64") {
+			Set rv As ArchRv64
+			Return rv
+		}
+		If (t.Arch == "arm") {
+			Set a32 As ArchA32
+			Return a32
+		}
+		If (t.Arch == "x86") {
+			Set x86 As ArchX86
+			x86.Windows = t.IsWindows()
+			Return x86
+		}
+		Set x64 As ArchX64
+		x64.Windows = t.IsWindows()
+		x64.SupportsThreads = True
+		Return x64
+	} As Arch
+
+	PickRegisterLocals (tr As Link As Arch, lines As Link As List As String, start As Integer) {
+		Set uses As Map As Integer And Integer
+		Set seen As List As Integer
+		Set inMemory As Boolean = False
+		Set labels As List As String
+		Set loops As Boolean = False
+		Set at As Integer = start + 1
+		While (at < lines.Count()) {
+			Set line As String = lines[at]
+			at += 1
+			If (line.IndexOf("loc ") < 0 And line.IndexOf("label ") < 0 And line.IndexOf("j") < 0 And line.IndexOf("try") < 0 And line.IndexOf("frame") < 0 And line.IndexOf("endfunc") < 0) Continue
+			Set tk As List As String = IrReader.Tokens(line)
+			If (tk.Count() == 0) Continue
+			If (tk[0] == "endfunc") Break
+			If (tk[0] == "try") {
+				tr.HasTry = True
+				inMemory = True
+			}
+			If (tk[0] == "frame") {
+				Set isStructFrame As Boolean = False
+				If (at + 1 < lines.Count()) {
+					Set nt1 As List As String = IrReader.Tokens(lines[at])
+					Set nt2 As List As String = IrReader.Tokens(lines[at + 1])
+					If (nt1.Count() >= 2 And nt1[0] == "const" And nt1[1].StartsWith("-") And nt2.Count() >= 1 And nt2[0] == "add") {
+						isStructFrame = True
+					}
+				}
+				If (Not isStructFrame) inMemory = True
+			}
+			If (tk[0] == "label") labels.Add(tk[1])
+			If (tk[0] == "jmp" Or tk[0] == "jnz") {
+				If (labels.Contains(tk[1])) loops = True
+			}
+			If (tk[0] == "ldloc" Or tk[0] == "stloc") {
+				Set index As Integer = tk[1] As Integer
+				If (Not uses.Has(index)) {
+					uses[index] = 0
+					seen.Add(index)
+				}
+				uses[index] = uses[index] + 1
+			}
+		}
+		tr.HotLocals.Clear()
+		While (loops And Not inMemory And tr.HotLocals.Count() < 5) {
+			Set best As Integer = -1
+			For (index As Integer In seen) {
+				If (((loops And uses[index] >= 2) Or uses[index] >= 4) And (best < 0 Or uses[index] > uses[best])) best = index
+			}
+			If (best < 0) Break
+			tr.HotLocals.Add(best)
+			uses[best] = 0
+		}
+	}
+
+	Compile (ir As String, output As String, targetName As String) {
+		Set unused32 As Map As String And Boolean
+		Set t As Target
+		Set problem As String = t.Parse(targetName)
+		If (problem != "") Throw Error.Create(problem)
+		Set tr As Arch = CreateArch(t)
+		tr.FastMode = Backend.FastMode
+		Set ds As DataSection
+		Set dbg As DebugData
+		Set hasDebug As Boolean = Backend.DebugInfo
+		Backend.LastPdbPath = ""
+		dbg.PointerSize = t.PointerSize()
+		dbg.Arch = t.Arch
+		If (hasDebug) {
+			dbg.Enabled = True
+			Try { dbg.CompDir = System.CurrentDirectory().Replace("\\", "/") } Catch (e As Error) { dbg.CompDir = "." }
+		}
+		Set entry As String = ""
+		Set errorDesc As String = ""
+		Set shared As Boolean = False
+		Set expNames As List As String
+		Set expLabels As List As String
+		Set expSigs As List As String
+		Set expClasses As List As String
+		Set expMethods As List As String
+		Set lines As List As String = ir.Split("\n")
+		Set linuxPorts As Map As String And String
+		Set darwinPorts As Map As String And String
+		Set memMode As String = "arena"
+		Set rawAllocLabel As String = ""
+		Set gcAllocLabel As String = ""
+		Set gcNoScanLabel As String = ""
+		Set ownAllocLabel As String = ""
+		Set ownFreeLabel As String = ""
+		Set noopFreeLabel As String = ""
+		Set skipping As Boolean = False
+		Set usesEmbed As Boolean = False
+		Set usesAssets As Boolean = False
+		Set assetKeys As List As String
+		Set assetPaths As List As String
+		For (ei As Integer In Range(Backend.EmbedAssetKeys.Count())) {
+			assetKeys.Add(Backend.EmbedAssetKeys[ei])
+			assetPaths.Add(Backend.EmbedAssetPaths[ei])
+		}
+		Set usesDyn As Boolean = False
+		Set windowsPorts As Map As String And String
+		Set isWindows As Boolean = t.IsWindows()
+		Set isMacOs As Boolean = t.IsMacOs()
+		Set arches As List As String = ["x64", "x86", "arm64", "arm", "riscv64"]
+		For (i As Integer In Range(arches.Count())) {
+			If (targetName.EndsWith("-" + arches[i])) tr.ArchId = i
+		}
+		Set fnSymNames As List As String
+		Set fnPackPath As String = ""
+		Set fnPackLoaded As Boolean = False
+		Set fnPackBuf As List As Integer
+		Set fnCacheMap As Map As String And Integer
+		Set fnCacheDirty As Boolean = False
+		Set cacheHits As Integer = 0
+		Set cacheMisses As Integer = 0
+		Set at As Integer = 0
+		While (at < lines.Count()) {
+			Set tk As List As String = IrReader.Tokens(lines[at])
+			Set fnStart As Integer = at
+			at += 1
+			If (tk.Count() > 0) {
+				Set head As String = tk[0]
+				Set a As String = ""
+				Set b As String = ""
+				If (tk.Count() > 1) a = tk[1]
+				If (tk.Count() > 2) b = tk[2]
+				If (head == "func" And (((Not isMacOs) And (a.IndexOf("_AlGpuMetal_") >= 0 Or a.IndexOf("_AlDarwin") >= 0)) Or ((Not isWindows Or t.Arch == "x86") And a.IndexOf("_AlGpuDx12_") >= 0) Or ((t.IsWindows() Or isMacOs) And (a.IndexOf("_AlLinux") >= 0 Or a.IndexOf("_AlWayland_") >= 0)) Or ((Not isWindows) And a.IndexOf("_AlWindows") >= 0) Or (Not isWindows And t.Arch != "x64" And t.Arch != "arm64" And a.IndexOf("GpuCallDepthBias") >= 0) Or (isWindows And t.Arch == "x86" And a.IndexOf("GpuCallDepthBias") >= 0))) {
+					PickRegisterLocals(tr, lines, fnStart)
+					tr.HasTry = False
+					tr.HotLocals.Clear()
+					tr.BeginFunc(a, b As Integer, 0)
+					tr.Op("const", "0", "")
+					tr.Op("ret", "", "")
+					skipping = True
+					Continue
+				}
+				If (head == "func") {
+					skipping = False
+					If (t.PointerSize() == 8) {
+						If (a.IndexOf("_AlRuntime_DivMod") >= 0) skipping = True
+					}
+					If (unused32.Has(a)) skipping = True
+				}
+				If (skipping) {
+					If (head == "endfunc") skipping = False
+					Continue
+				}
+				If (head == "callrt" And a == "rt_raw_alloc") {
+					head = "call"
+					If (tr.SupportsThreads) { a = "al_raw_alloc_locked" } Else { a = rawAllocLabel }
+				} Else If (head == "callrt" And a == "rt_alloc") {
+					head = "call"
+					If (memMode == "gc") {
+						If (tr.SupportsThreads) { a = "al_gc_alloc_locked" } Else { a = gcAllocLabel }
+					} Else If (memMode == "own") {
+						If (tr.SupportsThreads) { a = "al_own_alloc_locked" } Else { a = ownAllocLabel }
+					} Else {
+						If (tr.SupportsThreads) { a = "al_raw_alloc_locked" } Else { a = rawAllocLabel }
+					}
+				} Else If (head == "callrt" And a == "rt_alloc_noscan") {
+					head = "call"
+					If (memMode == "gc") {
+						If (tr.SupportsThreads) { a = "al_gc_noscan_locked" } Else { a = gcNoScanLabel }
+					} Else If (memMode == "own") {
+						If (tr.SupportsThreads) { a = "al_own_alloc_locked" } Else { a = ownAllocLabel }
+					} Else {
+						If (tr.SupportsThreads) { a = "al_raw_alloc_locked" } Else { a = rawAllocLabel }
+					}
+				} Else If (head == "callrt" And a == "rt_own_free") {
+					head = "call"
+					If (memMode == "own") {
+						If (tr.SupportsThreads) { a = "al_own_free_locked" } Else { a = ownFreeLabel }
+					} Else {
+						a = noopFreeLabel
+					}
+				} Else If (head == "callrt" And isMacOs And darwinPorts.Has(a)) {
+					head = "call"
+					a = darwinPorts[a]
+				} Else If (head == "callrt" And Not isMacOs And linuxPorts.Has(a)) {
+					head = "call"
+					a = linuxPorts[a]
+				} Else If (head == "callrt" And windowsPorts.Has(a)) {
+					head = "call"
+					a = windowsPorts[a]
+				}
+				If (head == "debuginfo") {
+					hasDebug = a == "1"
+					dbg.Enabled = hasDebug
+					If (hasDebug And dbg.CompDir == "") {
+						Try { dbg.CompDir = System.CurrentDirectory().Replace("\\", "/") } Catch (e As Error) { dbg.CompDir = "." }
+					}
+				} Else If (head == "dbgmain") {
+					dbg.MainFile = a
+				} Else If (head == "dbgfile") {
+					Set dfIdx As Integer = a As Integer
+					While (dbg.Files.Count() < dfIdx) dbg.Files.Add("")
+					If (dfIdx >= 1) dbg.Files.Put(dfIdx - 1, b)
+				} Else If (head == "memmode") {
+					memMode = a
+				} Else If (head == "threadentryport") {
+					tr.ThreadEntryLabel = a
+				} Else If (head == "gcallocport") {
+					gcAllocLabel = a
+					tr.GcAllocInnerLabel = a
+					If (memMode == "gc") {
+						If (tr.SupportsThreads) { tr.AllocLabel = "al_gc_alloc_locked" } Else { tr.AllocLabel = a }
+					}
+				} Else If (head == "gcnoscanport") {
+					gcNoScanLabel = a
+					tr.GcNoScanInnerLabel = a
+				} Else If (head == "ownallocport") {
+					ownAllocLabel = a
+					tr.OwnAllocInnerLabel = a
+					If (memMode == "own") {
+						If (tr.SupportsThreads) { tr.AllocLabel = "al_own_alloc_locked" } Else { tr.AllocLabel = a }
+					}
+				} Else If (head == "ownfreeport") {
+					ownFreeLabel = a
+					tr.OwnFreeInnerLabel = a
+				} Else If (head == "noopfreeport") {
+					noopFreeLabel = a
+				} Else If (head == "failport") {
+					tr.FailLabel = a
+				} Else If (head == "wndprocport") {
+					If (isWindows) tr.WndProcLabel = a
+				} Else If (head == "wldispatchport") {
+					If (Not isWindows) tr.WlDispatchLabel = a
+				} Else If (head == "exportport") {
+					tr.ExportEntryLabel = a
+				} Else If (head == "mulport") {
+					If (t.PointerSize() == 4) { tr.MulCheckedLabel = a } Else { unused32[a] = True }
+				} Else If (head == "divport") {
+					If (t.PointerSize() == 4) { tr.DivCheckedLabel = a } Else { unused32[a] = True }
+				} Else If (head == "modport") {
+					If (t.PointerSize() == 4) { tr.ModCheckedLabel = a } Else { unused32[a] = True }
+				} Else If (head == "shlport") {
+					If (t.Arch == "arm") { tr.Shl64Label = a } Else { unused32[a] = True }
+				} Else If (head == "shrport") {
+					If (t.Arch == "arm") tr.Shr64Label = a
+					If (t.PointerSize() == 8) unused32[a] = True
+				} Else If (head == "sarport") {
+					If (t.Arch == "arm") { tr.Sar64Label = a } Else { unused32[a] = True }
+				} Else If (head == "l2dport") {
+					If (t.Arch == "arm") { tr.L2dLabel = a } Else { unused32[a] = True }
+				} Else If (head == "d2lport") {
+					If (t.Arch == "arm") {
+						tr.D2lLabel = a
+					}
+					Else {
+						unused32[a] = True
+					}
+				} Else If (head == "unhandledport") {
+					tr.UnhandledLabel = a
+				} Else If (head == "cinit") {
+					Set unused As Integer = 0
+				} Else If (head == "spport") {
+					tr.SpGlobal = a
+				} Else If (head == "winport") {
+					If (isWindows) windowsPorts[a] = b
+					If (isWindows And a == "rt_alloc") {
+						rawAllocLabel = b
+						tr.RawAllocInnerLabel = b
+						If (memMode == "arena") {
+							If (tr.SupportsThreads) { tr.AllocLabel = "al_raw_alloc_locked" } Else { tr.AllocLabel = b }
+						}
+					}
+					If (isWindows And a == "rt_exit") tr.ExitLabel = b
+				} Else If (head == "darwinport") {
+					If (isMacOs) darwinPorts[a] = b
+					If (isMacOs And a == "rt_alloc") {
+						rawAllocLabel = b
+						tr.RawAllocInnerLabel = b
+						If (memMode == "arena") {
+							If (tr.SupportsThreads) { tr.AllocLabel = "al_raw_alloc_locked" } Else { tr.AllocLabel = b }
+						}
+					}
+					If (isMacOs And a == "rt_exit") tr.ExitLabel = b
+				} Else If (head == "linuxport") {
+					If (Not t.IsWindows() And Not isMacOs) linuxPorts[a] = b
+					If (Not t.IsWindows() And Not isMacOs And a == "rt_alloc") {
+						rawAllocLabel = b
+						tr.RawAllocInnerLabel = b
+						If (memMode == "arena") {
+							If (tr.SupportsThreads) { tr.AllocLabel = "al_raw_alloc_locked" } Else { tr.AllocLabel = b }
+						}
+					}
+					If (Not t.IsWindows() And Not isMacOs And a == "rt_exit") tr.ExitLabel = b
+				} Else If (head == "entry") {
+					entry = a
+				} Else If (head == "errordesc") {
+					errorDesc = a
+				} Else If (head == "shared") {
+					shared = True
+				} Else If (head == "export") {
+					expNames.Add(a)
+					expLabels.Add(b)
+					expSigs.Add(tk[3])
+					expClasses.Add(tk[4])
+					expMethods.Add(tk[5])
+				} Else If (head == "embed") {
+					assetKeys.Add(a)
+					assetPaths.Add(b)
+				} Else If (head == "skip") {
+					Set unused As Integer = 0
+				} Else If (head == "string") {
+					ds.AddString(a, b)
+				} Else If (head == "global") {
+					ds.AddGlobal(a)
+				} Else If (head == "desc") {
+					Set words As List As String
+					For (i As Integer In Range(2, tk.Count())) words.Add(tk[i])
+					ds.AddDesc(a, words)
+				} Else If (head == "func") {
+					Set fnNLocals As Integer = tk[3] As Integer
+					Set fnHeads As List As String
+					Set fnAs As List As String
+					Set fnBs As List As String
+					Set fnLabelNames As List As String
+					Set hasDbgFn As Boolean = False
+					Set dfName As String = a
+					Set dfFile As Integer = 0
+					Set dfLine As Integer = 0
+					Set dfRet As String = "Void"
+					Set dfHasEnv As Boolean = False
+					Set dfVarIsParam As List As Boolean
+					Set dfVarSlot As List As Integer
+					Set dfVarName As List As String
+					Set dfVarType As List As String
+					Set dfVarFile As List As Integer
+					Set dfVarLine As List As Integer
+					fnSymNames.Add(a)
+					Set portsKey As String = "v8|" + Backend.FastMode As String + "|" + targetName + "|" + memMode + "|" + tr.AllocLabel + "|" + tr.FailLabel + "|" + tr.ExitLabel + "|" + tr.UnhandledLabel + "|" + tr.SpGlobal + "|" + tr.MulCheckedLabel + "|" + tr.DivCheckedLabel + "|" + tr.ModCheckedLabel + "|" + tr.Shl64Label + "|" + tr.Shr64Label + "|" + tr.Sar64Label + "|" + tr.L2dLabel + "|" + tr.D2lLabel + "|" + tr.ArchId As String
+					Set fh1 As Long = HashMix(5381L, portsKey + "|" + lines[fnStart], 33L, 2147483629L)
+					Set fh2 As Long = HashMix(2166136261L, portsKey + "|" + lines[fnStart], 131L, 2147483587L)
+					While (at < lines.Count()) {
+						Set btk As List As String = IrReader.Tokens(lines[at])
+						at += 1
+						If (btk.Count() == 0) Continue
+						Set bh As String = btk[0]
+						If (bh == "endfunc") Break
+						If (bh == "dbgfunc" And btk.Count() >= 6) {
+							hasDbgFn = True
+							dfName = btk[1]
+							dfFile = btk[2] As Integer
+							dfLine = btk[3] As Integer
+							dfRet = btk[4]
+							dfHasEnv = btk[5] == "1"
+							Continue
+						}
+						If (bh == "dbgparam" And btk.Count() >= 4) {
+							dfVarIsParam.Add(True)
+							dfVarSlot.Add(btk[1] As Integer)
+							dfVarName.Add(btk[2])
+							dfVarType.Add(btk[3])
+							dfVarFile.Add(dfFile)
+							dfVarLine.Add(dfLine)
+							Continue
+						}
+						If (bh == "dbglocal" And btk.Count() >= 6) {
+							dfVarIsParam.Add(False)
+							dfVarSlot.Add(btk[1] As Integer)
+							dfVarName.Add(btk[2])
+							dfVarType.Add(btk[3])
+							dfVarFile.Add(btk[4] As Integer)
+							dfVarLine.Add(btk[5] As Integer)
+							Continue
+						}
+						Set ba As String = ""
+						Set bb As String = ""
+						If (btk.Count() > 1) ba = btk[1]
+						If (btk.Count() > 2) bb = btk[2]
+						If (bh == "callrt" And ba == "rt_raw_alloc") {
+							bh = "call"
+							If (tr.SupportsThreads) { ba = "al_raw_alloc_locked" } Else { ba = rawAllocLabel }
+						} Else If (bh == "callrt" And ba == "rt_alloc") {
+							bh = "call"
+							If (memMode == "gc") {
+								If (tr.SupportsThreads) { ba = "al_gc_alloc_locked" } Else { ba = gcAllocLabel }
+							} Else If (memMode == "own") {
+								If (tr.SupportsThreads) { ba = "al_own_alloc_locked" } Else { ba = ownAllocLabel }
+							} Else {
+								If (tr.SupportsThreads) { ba = "al_raw_alloc_locked" } Else { ba = rawAllocLabel }
+							}
+						} Else If (bh == "callrt" And ba == "rt_alloc_noscan") {
+							bh = "call"
+							If (memMode == "gc") {
+								If (tr.SupportsThreads) { ba = "al_gc_noscan_locked" } Else { ba = gcNoScanLabel }
+							} Else If (memMode == "own") {
+								If (tr.SupportsThreads) { ba = "al_own_alloc_locked" } Else { ba = ownAllocLabel }
+							} Else {
+								If (tr.SupportsThreads) { ba = "al_raw_alloc_locked" } Else { ba = rawAllocLabel }
+							}
+						} Else If (bh == "callrt" And ba == "rt_own_free") {
+							bh = "call"
+							If (memMode == "own") {
+								If (tr.SupportsThreads) { ba = "al_own_free_locked" } Else { ba = ownFreeLabel }
+							} Else {
+								ba = noopFreeLabel
+							}
+						} Else If (bh == "callrt" And isMacOs And darwinPorts.Has(ba)) {
+							bh = "call"
+							ba = darwinPorts[ba]
+						} Else If (bh == "callrt" And Not isMacOs And linuxPorts.Has(ba)) {
+							bh = "call"
+							ba = linuxPorts[ba]
+						} Else If (bh == "callrt" And windowsPorts.Has(ba)) {
+							bh = "call"
+							ba = windowsPorts[ba]
+						}
+						If (bh == "gaddr" And ba == "g_embed") usesEmbed = True
+						If (bh == "gaddr" And ba == "g_assets") usesAssets = True
+						If (bh == "dynsym" Or bh == "ccall" Or bh == "ccallfp") usesDyn = True
+						If (bh == "label") fnLabelNames.Add(a + ":" + ba)
+						fnHeads.Add(bh)
+						fnAs.Add(ba)
+						fnBs.Add(bb)
+						If (Backend.UseCache) {
+							Set lnSig As String = bh + " " + ba + " " + bb
+							fh1 = HashMix(fh1, lnSig, 33L, 2147483629L)
+							fh2 = HashMix(fh2, lnSig, 131L, 2147483587L)
+						}
+					}
+					For (chkI As Integer In Range(fnAs.Count())) {
+						If (unused32.Has(fnAs[chkI])) {
+							Throw Error.Create("live func '" + a + "' calls skipped unused32 symbol '" + fnAs[chkI] + "' (op=" + fnHeads[chkI] + ")")
+						}
+					}
+					If (Backend.UseCache And Not fnPackLoaded) {
+						fnPackLoaded = True
+						fnPackPath = ".alcache/fn_" + targetName + "_" + memMode + ".pack"
+						fnPackBuf = LoadFnPack(fnPackPath, fnCacheMap)
+					}
+					Set fnKey As String = fh1 As String + "_" + fh2 As String + "_" + fnHeads.Count() As String
+					If (Not hasDebug And Backend.UseCache And fnCacheMap.Has(fnKey)) {
+						Set cOff As Integer = fnCacheMap[fnKey]
+						Set cLen As Integer = CacheGetU32(fnPackBuf, cOff)
+						cOff += 4
+						Set baseOff As Integer = tr.Data.Count()
+						For (ci As Integer In Range(cLen)) tr.Data.Add(fnPackBuf[cOff + ci])
+						cOff += cLen
+						Set nLbl As Integer = CacheGetU32(fnPackBuf, cOff)
+						Set nFix As Integer = CacheGetU32(fnPackBuf, cOff + 4)
+						cOff += 8
+						For (li As Integer In Range(nLbl)) {
+							Set relOff As Integer = CacheGetU32(fnPackBuf, cOff)
+							Set lLen As Integer = CacheGetU32(fnPackBuf, cOff + 4)
+							cOff += 8
+							Set lName As String = CacheReadStr(fnPackBuf, cOff, lLen)
+							cOff += lLen
+							tr.Labels[lName] = baseOff + relOff
+						}
+						For (fi As Integer In Range(nFix)) {
+							Set relPos As Integer = CacheGetU32(fnPackBuf, cOff)
+							Set fKind As Integer = CacheGetU32(fnPackBuf, cOff + 4)
+							Set fLen As Integer = CacheGetU32(fnPackBuf, cOff + 8)
+							cOff += 12
+							Set fName As String = CacheReadStr(fnPackBuf, cOff, fLen)
+							cOff += fLen
+							tr.FixPos.Add(baseOff + relPos)
+							tr.FixName.Add(fName)
+							tr.FixKind.Add(fKind)
+						}
+						tr.ResetCounter()
+						cacheHits += 1
+					} Else {
+						If (hasDebug And Not Backend.FastMode) {
+							tr.HotLocals.Clear()
+							tr.HasTry = False
+							For (hti As Integer In Range(fnHeads.Count())) {
+								If (fnHeads[hti] == "try") {
+									tr.HasTry = True
+									Break
+								}
+							}
+						} Else If (Backend.OptEnabled) {
+							Set optHot As List As Integer
+							Set optHasTry As List As Boolean = [False]
+							IrOpt.Run(fnHeads, fnAs, fnBs, Backend.FastMode, False)
+							Ssa.Run(a, b As Integer, fnNLocals, fnHeads, fnAs, fnBs, Backend.FastMode, optHasTry, optHot)
+							IrOpt.Run(fnHeads, fnAs, fnBs, Backend.FastMode, True)
+							tr.HasTry = optHasTry[0]
+							tr.HotLocals.Clear()
+							For (ohi As Integer In optHot) tr.HotLocals.Add(ohi)
+						} Else {
+							PickRegisterLocals(tr, lines, fnStart)
+						}
+						tr.ResetCounter()
+						Set fnCodeStart As Integer = tr.Data.Count()
+						Set fnFixStart As Integer = tr.FixPos.Count()
+						Set fnLineStartTr As Integer = tr.LinePos.Count()
+						Set emitSp As Boolean = memMode == "gc" And tr.SupportsThreads And a != "__statics" And a != "__fconsts" And a.IndexOf("_AlMemory_") < 0 And a.IndexOf("_AlThread_") < 0 And a.IndexOf("_AlLinux_") < 0 And a.IndexOf("_AlWindows_") < 0 And a.IndexOf("_AlDarwin_") < 0 And a.IndexOf("_AlHeap_") < 0 And Not a.StartsWith("dr")
+						Set loopHdrs As Map As String And Boolean
+						If (emitSp) {
+							Set seenLbls As Map As String And Boolean
+							For (si As Integer In Range(fnHeads.Count())) {
+								If (fnHeads[si] == "label") {
+									seenLbls[fnAs[si]] = True
+								} Else If ((fnHeads[si] == "jmp" Or fnHeads[si] == "jz" Or fnHeads[si] == "jnz") And seenLbls.Has(fnAs[si])) {
+									loopHdrs[fnAs[si]] = True
+								}
+							}
+						}
+						tr.BeginFunc(a, b As Integer, fnNLocals)
+						If (emitSp) tr.Op("safepoint", "", "")
+						For (oi As Integer In Range(fnHeads.Count())) {
+							tr.Op(fnHeads[oi], fnAs[oi], fnBs[oi])
+							If (emitSp And fnHeads[oi] == "label" And loopHdrs.Has(fnAs[oi])) tr.Op("safepoint", "", "")
+						}
+						If (hasDebug And hasDbgFn) {
+							Set fnEndTr As Integer = tr.Data.Count()
+							Set dLineStart As Integer = dbg.LinePos.Count()
+							Set dLineCnt As Integer = 0
+							For (tli As Integer In Range(fnLineStartTr, tr.LinePos.Count())) {
+								Set lp As Integer = tr.LinePos[tli]
+								Set lf As Integer = tr.LineFile[tli]
+								Set ln As Integer = tr.LineNum[tli]
+								If (dLineCnt > 0) {
+									Set prevIdx As Integer = dbg.LinePos.Count() - 1
+									If (dbg.LinePos[prevIdx] == lp) {
+										dbg.LineFile.Put(prevIdx, lf)
+										dbg.LineNum.Put(prevIdx, ln)
+										Continue
+									}
+									If (dbg.LineFile[prevIdx] == lf And dbg.LineNum[prevIdx] == ln) Continue
+								}
+								dbg.LinePos.Add(lp)
+								dbg.LineFile.Add(lf)
+								dbg.LineNum.Add(ln)
+								dLineCnt += 1
+							}
+							Set dVarStart As Integer = dbg.VarName.Count()
+							For (dvi As Integer In Range(dfVarName.Count())) {
+								dbg.VarIsParam.Add(dfVarIsParam[dvi])
+								dbg.VarSlot.Add(dfVarSlot[dvi])
+								dbg.VarName.Add(dfVarName[dvi])
+								dbg.VarType.Add(dfVarType[dvi])
+								dbg.VarFile.Add(dfVarFile[dvi])
+								dbg.VarLine.Add(dfVarLine[dvi])
+							}
+							dbg.FnLabel.Add(a)
+							dbg.FnName.Add(dfName)
+							dbg.FnFile.Add(dfFile)
+							dbg.FnLine.Add(dfLine)
+							dbg.FnRet.Add(dfRet)
+							dbg.FnStart.Add(fnCodeStart)
+							dbg.FnEnd.Add(fnEndTr)
+							dbg.FnNParams.Add(b As Integer)
+							dbg.FnHasEnv.Add(dfHasEnv)
+							dbg.FnHasHot.Add(tr.HotLocals.Count() > 0)
+							dbg.FnLineStart.Add(dLineStart)
+							dbg.FnLineCount.Add(dLineCnt)
+							dbg.FnVarStart.Add(dVarStart)
+							dbg.FnVarCount.Add(dfVarName.Count())
+						}
+						cacheMisses += 1
+						If (Not hasDebug And Backend.UseCache) {
+							Set fnLbls As List As String
+							Set fnLblSeen As Map As String And Boolean
+							If (tr.Labels.Has(a)) {
+								fnLblSeen[a] = True
+								fnLbls.Add(a)
+							}
+							For (ln As String In fnLabelNames) {
+								If (tr.Labels.Has(ln) And Not fnLblSeen.Has(ln)) {
+									fnLblSeen[ln] = True
+									fnLbls.Add(ln)
+								}
+							}
+							Set fc As Integer = tr.GetCounter()
+							For (fk As Integer In Range(1, fc + 1)) {
+								Set fLbl As String = a + ":." + fk As String
+								If (tr.Labels.Has(fLbl) And Not fnLblSeen.Has(fLbl)) {
+									fnLblSeen[fLbl] = True
+									fnLbls.Add(fLbl)
+								}
+							}
+							CacheWriteStr(fnPackBuf, fnKey)
+							Set newValOff As Integer = fnPackBuf.Count()
+							Set fnCodeLen As Integer = tr.Data.Count() - fnCodeStart
+							CachePutU32(fnPackBuf, fnCodeLen)
+							For (ci As Integer In Range(fnCodeLen)) fnPackBuf.Add(tr.Data[fnCodeStart + ci])
+							CachePutU32(fnPackBuf, fnLbls.Count())
+							CachePutU32(fnPackBuf, tr.FixPos.Count() - fnFixStart)
+							For (ln As String In fnLbls) {
+								CachePutU32(fnPackBuf, tr.Labels[ln] - fnCodeStart)
+								CacheWriteStr(fnPackBuf, ln)
+							}
+							For (fi As Integer In Range(fnFixStart, tr.FixPos.Count())) {
+								CachePutU32(fnPackBuf, tr.FixPos[fi] - fnCodeStart)
+								CachePutU32(fnPackBuf, tr.FixKind[fi])
+								CacheWriteStr(fnPackBuf, tr.FixName[fi])
+							}
+							fnCacheMap[fnKey] = newValOff
+							fnCacheDirty = True
+						}
+					}
+				} Else If (head == "endfunc") {
+					Set unused As Integer = 0
+				} Else {
+					If (head == "gaddr" And a == "g_embed") usesEmbed = True
+					If (head == "gaddr" And a == "g_assets") usesAssets = True
+					If (head == "dynsym" Or head == "ccall" Or head == "ccallfp") usesDyn = True
+					tr.Op(head, a, b)
+				}
+			}
+		}
+		Backend.LastCacheHits = cacheHits
+		Backend.LastCacheMisses = cacheMisses
+		If (Backend.UseCache And fnCacheDirty And fnPackPath != "") {
+			Try {
+				If (Not Directory.Exists(".alcache")) Directory.Create(".alcache")
+				Set fTmp As String = fnPackPath + ".tmp"
+				File.WriteBytes(fTmp, fnPackBuf)
+				File.Move(fTmp, fnPackPath)
+			} Catch (e As Error) {
+				Set ignored As Integer = 0
+			}
+		}
+		tr.Finish(entry, errorDesc)
+		If (usesEmbed And Not ds.Syms.Has("g_embed")) {
+			Set packed As String = ""
+			If (Directory.Exists(Backend.StdRoot + "/compiler/native")) {
+				Set paths As List As String
+				Set texts As List As String
+				CollectAlcFlat(Backend.StdRoot + "/compiler/native", "", paths, texts)
+				Set nativeList As String = Text.Join(paths, "|")
+				If (Directory.Exists(Backend.StdRoot + "/compiler/lib")) CollectAlcFlat(Backend.StdRoot + "/compiler/lib", "", paths, texts)
+				For (extraMod As String In ["packaging/Project", "packaging/Library", "packaging/NativeLib", "packaging/CHeader", "tooling/AlSymbols", "backend/IrReader", "frontend/Lexer"]) {
+					Set ep As String = Backend.StdRoot + "/compiler/" + extraMod + ".alc"
+					If (File.Exists(ep)) {
+						Set eBase As String = extraMod.Substring(extraMod.LastIndexOf("/") + 1)
+						Set eText As String = File.ReadText(ep)
+						If (eBase == "AlSymbols") {
+							eText = eText.Replace("Use ../frontend/Lexer", "Use Lexer").Replace("Use ../packaging/Library", "Use Library")
+						}
+						paths.Add(eBase + ".alc")
+						texts.Add(eText)
+					}
+				}
+				packed = Library.Pack("std", "1.0", paths, texts, nativeList)
+			} Else {
+				packed = Backend.EmbedFallback
+			}
+			ds.AddString("g_embed", packed)
+		}
+		If (usesAssets Or assetKeys.Count() > 0) {
+			If (Not ds.Syms.Has("g_assets")) PackAssets(ds, assetKeys, assetPaths)
+		}
+		If (Not ds.Syms.Has("g_last_fp")) ds.AddGlobal("g_last_fp")
+		If (Not ds.Syms.Has("g_avx2_caps")) {
+			ds.Define("g_avx2_caps")
+			ds.U64(-1L)
+		}
+		If (Not ds.Syms.Has("g_fn_table")) {
+			Set fntWords As List As String
+			For (fni As Integer In Range(fnSymNames.Count())) {
+				Set fLblN As String = fnSymNames[fni]
+				If (tr.Labels.Has(fLblN)) {
+					Set sName As String = "FN_" + fni As String
+					ds.AddString(sName, fLblN)
+					fntWords.Add(fLblN)
+					fntWords.Add(sName)
+				}
+			}
+			fntWords.Add("-")
+			fntWords.Add("-")
+			ds.AddDesc("g_fn_table", fntWords)
+		}
+		If (shared) {
+			CompileShared(t, tr, ds, output, entry, errorDesc, expNames, expLabels, expSigs, expClasses, expMethods)
+			Return
+		}
+		Set imports As String = ""
+		If (isWindows) imports = WinImports()
+		Set rt As List As Integer
+		Set symText As String = ""
+		If (Not ds.Syms.Has("g_handlers")) ds.AddGlobal("g_handlers")
+		If (Not ds.Syms.Has("g_gc_regs")) {
+			ds.Define("g_gc_regs")
+			For (ri As Integer In Range(6)) ds.U64(0)
+		}
+		If (Not ds.Syms.Has("g_alloc_lock")) ds.AddGlobal("g_alloc_lock")
+		If (Not ds.Syms.Has("g_mem_lock")) ds.AddGlobal("g_mem_lock")
+		If (Not ds.Syms.Has("g_rt_lock")) ds.AddGlobal("g_rt_lock")
+		If (Not ds.Syms.Has("g_io_lock")) ds.AddGlobal("g_io_lock")
+		If (Not ds.Syms.Has("g_thread_count")) ds.AddGlobal("g_thread_count")
+		If (Not ds.Syms.Has("g_gc_park_req")) ds.AddGlobal("g_gc_park_req")
+		If (Not ds.Syms.Has("g_main_slot")) {
+			ds.Define("g_main_slot")
+			For (mi As Integer In Range(8)) ds.U64(0)
+		}
+		If (Not ds.Syms.Has("g_thread_slots")) {
+			ds.Define("g_thread_slots")
+			For (ti As Integer In Range(768)) ds.U64(0)
+		}
+		If (isWindows) {
+			Set nimp As Integer = 0
+			For (line As String In imports.Split("\n")) {
+				If (line.Trim() != "") nimp += 1
+			}
+			ds.Define("g_imp")
+			For (i As Integer In Range(nimp + 1)) {
+				If (t.PointerSize() == 4) {
+					ds.U32(0)
+				} Else {
+					ds.U64(0)
+				}
+			}
+		}
+		If (isMacOs) {
+			If (Not ds.Syms.Has("g_darwin_argc")) ds.AddGlobal("g_darwin_argc")
+			If (Not ds.Syms.Has("g_darwin_argv")) ds.AddGlobal("g_darwin_argv")
+			If (Not ds.Syms.Has("g_darwin_envp")) ds.AddGlobal("g_darwin_envp")
+		}
+		If ((usesDyn Or isMacOs) And Not isWindows And (t.Arch == "x64" Or t.Arch == "arm64")) {
+			ds.Define("g_dynsym")
+			ds.U64(0)
+			ds.U64(0)
+			ds.U64(0)
+		}
+		Set iconBytes As List As Integer
+		If (isWindows And Backend.IconPath != "") {
+			If (Not File.Exists(Backend.IconPath)) Throw Error.Create("cannot find icon file: " + Backend.IconPath)
+			iconBytes = File.ReadBytes(Backend.IconPath)
+		}
+		Set linker As Linker
+		Set image As List As Integer
+		Set pdbPath As String = ""
+		If (isWindows And dbg.Enabled) pdbPath = PdbPathFor(output)
+		If (isMacOs) {
+			image = linker.BuildMachO(t, tr, ds, output)
+		} Else If (usesDyn And Not isWindows And (t.Arch == "x64" Or t.Arch == "arm64")) {
+			image = linker.BuildDynamicWithDebug(t, tr, ds, rt, symText, dbg)
+		} Else {
+			image = linker.BuildWithDebug(t, tr, ds, rt, symText, imports, iconBytes, Backend.GuiMode, dbg, pdbPath)
+		}
+		File.WriteBytes(output, image)
+		File.SetExecutable(output)
+		If (isWindows And dbg.Enabled And linker.LastPdb.Count() > 0) {
+			File.WriteBytes(pdbPath, linker.LastPdb)
+			Backend.LastPdbPath = pdbPath
+		}
+	} As Static
+
+	CompileShared (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, output As String, entry As String, errorDesc As String, names As List As String, labels As List As String, sigs As List As String, classes As List As String, methods As List As String) {
+		Set thunks As List As String
+		Set interface As String = "AL-INTERFACE 1\n"
+		For (i As Integer In Range(names.Count())) {
+			ds.AddBytes("X_sig" + i As String, sigs[i])
+			Set words As List As String = [labels[i], "X_sig" + i As String, "-"]
+			ds.AddDesc("X_desc" + i As String, words)
+			tr.ExportThunk("X_thunk" + i As String, "X_desc" + i As String)
+			thunks.Add("X_thunk" + i As String)
+			interface = interface + "fn " + classes[i] + " " + methods[i] + " " + names[i] + " " + sigs[i] + "\n"
+		}
+		Set cnt As Integer = names.Count()
+		For (i As Integer In Range(cnt)) {
+			names.Add(names[i] + "$al")
+			thunks.Add(labels[i])
+		}
+		ds.AddDesc("X_init", [entry, "-", errorDesc])
+		ds.AddBytes("X_interface", interface)
+		Set rt As List As Integer
+		Set symText As String = ""
+		Set relText As String = ""
+		If (Not ds.Syms.Has("g_handlers")) ds.AddGlobal("g_handlers")
+		If (Not ds.Syms.Has("g_last_fp")) ds.AddGlobal("g_last_fp")
+		If (Not ds.Syms.Has("g_avx2_caps")) {
+			ds.Define("g_avx2_caps")
+			ds.U64(-1L)
+		}
+		If (Not ds.Syms.Has("g_fn_table")) ds.AddDesc("g_fn_table", ["-", "-"])
+		If (Not ds.Syms.Has("g_gc_regs")) {
+			ds.Define("g_gc_regs")
+			For (ri As Integer In Range(6)) ds.U64(0)
+		}
+		If (Not ds.Syms.Has("g_alloc_lock")) ds.AddGlobal("g_alloc_lock")
+		If (Not ds.Syms.Has("g_mem_lock")) ds.AddGlobal("g_mem_lock")
+		If (Not ds.Syms.Has("g_rt_lock")) ds.AddGlobal("g_rt_lock")
+		If (Not ds.Syms.Has("g_io_lock")) ds.AddGlobal("g_io_lock")
+		If (Not ds.Syms.Has("g_thread_count")) ds.AddGlobal("g_thread_count")
+		If (Not ds.Syms.Has("g_gc_park_req")) ds.AddGlobal("g_gc_park_req")
+		If (Not ds.Syms.Has("g_main_slot")) {
+			ds.Define("g_main_slot")
+			For (mi As Integer In Range(8)) ds.U64(0)
+		}
+		If (Not ds.Syms.Has("g_thread_slots")) {
+			ds.Define("g_thread_slots")
+			For (ti As Integer In Range(768)) ds.U64(0)
+		}
+		If (t.IsWindows()) {
+			Set impText As String = WinImports()
+			Set nimp As Integer = 0
+			For (line As String In impText.Split("\n")) {
+				If (line.Trim() != "") nimp += 1
+			}
+			ds.Define("g_imp")
+			For (i As Integer In Range(nimp + 1)) {
+				If (t.PointerSize() == 4) {
+					ds.U32(0)
+				} Else {
+					ds.U64(0)
+				}
+			}
+		}
+		tr.EmitSharedStubs()
+		Set linker As Linker
+		If (t.IsWindows()) {
+			tr.DllMainThunk("X_dllmain", "X_init")
+			Set dllName As String = output.Substring(output.LastIndexOf("/") + 1, output.Length() - output.LastIndexOf("/") - 1)
+			Set winImage As List As Integer = linker.BuildSharedPe(t, tr, ds, rt, symText, relText, WinImports(), dllName, names, thunks, "X_dllmain")
+			File.WriteBytes(output, winImage)
+			Return
+		}
+		tr.ExportThunk("X_initthunk", "X_init")
+		Set image As List As Integer = linker.BuildShared(t, tr, ds, rt, symText, relText, names, thunks, "X_initthunk")
+		File.WriteBytes(output, image)
+		File.SetExecutable(output)
+	} As Static
+
+	WinImports () {
+		Set names As List As String = [
+			"ExitProcess", "GetStdHandle", "WriteFile", "ReadFile",
+			"WriteConsoleW", "ReadConsoleW", "GetConsoleMode", "VirtualAlloc",
+			"CreateFileW", "GetFileSizeEx", "CloseHandle", "GetFileAttributesW",
+			"DeleteFileW", "MoveFileExW", "CreateDirectoryW", "RemoveDirectoryW",
+			"FindFirstFileW", "FindNextFileW", "FindClose", "GetCurrentDirectoryW",
+			"GetEnvironmentVariableW", "GetCommandLineW", "GetSystemTimeAsFileTime",
+			"QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+			"GetSystemInfo", "GetLastError", "GetModuleHandleW", "LoadLibraryA", "GetProcAddress"
+		]
+		Set s As String = ""
+		For (n As String In names) s = s + "kernel32 " + n + "\n"
+		Return s
+	} As Static String
+
+} As Static

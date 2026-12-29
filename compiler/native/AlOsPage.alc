@@ -1,0 +1,4 @@
+Class AlOsPage {
+	Alloc (bytes As Long) As Long
+	Free (ptr As Long, bytes As Long)
+} As Static

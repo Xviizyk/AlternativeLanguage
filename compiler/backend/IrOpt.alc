@@ -1,0 +1,405 @@
+Use Bits
+Use Unsafe
+
+Class IrOpt {
+	ParseLongSafe (s As String, out As Link As List As Long) {
+		If (s == "") Return False
+		Try {
+			out[0] = s As Long
+			Return True
+		} Catch (e As Error) {
+			Return False
+		}
+		Return False
+	} As Static Boolean
+
+	IsPow2 (v As Long) {
+		Return v > 1L And Bits.And(v, v - 1L) == 0L
+	} As Static Boolean
+
+	Log2Pos (v As Long) {
+		Set k As Integer = 0
+		Set x As Long = v
+		While (x > 1L) {
+			x = Bits.ShiftRight(x, 1)
+			k += 1
+		}
+		Return k
+	} As Static Integer
+
+	TryFoldBin (op As String, a As Long, b As Long, out As Link As List As Long) {
+		Set maxL As Long = 9223372036854775807L
+		Set minL As Long = -9223372036854775807L - 1L
+		If (op == "add") {
+			If ((b > 0L And a > maxL - b) Or (b < 0L And a < minL - b)) Return False
+			out[0] = a + b
+			Return True
+		}
+		If (op == "sub") {
+			If ((b < 0L And a > maxL + b) Or (b > 0L And a < minL + b)) Return False
+			out[0] = a - b
+			Return True
+		}
+		If (op == "mul") {
+			If (a < -2147483647L Or a > 2147483647L Or b < -2147483647L Or b > 2147483647L) Return False
+			out[0] = a * b
+			Return True
+		}
+		If (op == "add32") {
+			If (a < -2147483648L Or a > 2147483647L Or b < -2147483648L Or b > 2147483647L) Return False
+			Set r As Long = a + b
+			If (r < -2147483648L Or r > 2147483647L) Return False
+			out[0] = r
+			Return True
+		}
+		If (op == "sub32") {
+			If (a < -2147483648L Or a > 2147483647L Or b < -2147483648L Or b > 2147483647L) Return False
+			Set r2 As Long = a - b
+			If (r2 < -2147483648L Or r2 > 2147483647L) Return False
+			out[0] = r2
+			Return True
+		}
+		If (op == "mul32") {
+			If (a < -2147483648L Or a > 2147483647L Or b < -2147483648L Or b > 2147483647L) Return False
+			Set r3 As Long = a * b
+			If (r3 < -2147483648L Or r3 > 2147483647L) Return False
+			out[0] = r3
+			Return True
+		}
+		If (op == "div" Or op == "div32") {
+			If (b == 0L Or (a == minL And b == -1L)) Return False
+			If (op == "div32" And a == -2147483648L And b == -1L) Return False
+			out[0] = a / b
+			Return True
+		}
+		If (op == "mod" Or op == "mod32") {
+			If (b == 0L Or (a == minL And b == -1L)) Return False
+			out[0] = a % b
+			Return True
+		}
+		If (op == "and") {
+			out[0] = Bits.And(a, b)
+			Return True
+		}
+		If (op == "or") {
+			out[0] = Bits.Or(a, b)
+			Return True
+		}
+		If (op == "xor") {
+			out[0] = Bits.Xor(a, b)
+			Return True
+		}
+		If (op == "sar" And b >= 0L And b < 64L) {
+			out[0] = Bits.ShiftRight(a, b As Integer)
+			Return True
+		}
+		If (op == "shl" And b >= 0L And b < 32L And a >= 0L And a <= 1048576L) {
+			out[0] = Bits.ShiftLeft(a, b As Integer)
+			Return True
+		}
+		If (op == "eq") {
+			out[0] = 0L
+			If (a == b) out[0] = 1L
+			Return True
+		}
+		If (op == "ne") {
+			out[0] = 0L
+			If (a != b) out[0] = 1L
+			Return True
+		}
+		If (op == "lt") {
+			out[0] = 0L
+			If (a < b) out[0] = 1L
+			Return True
+		}
+		If (op == "le") {
+			out[0] = 0L
+			If (a <= b) out[0] = 1L
+			Return True
+		}
+		If (op == "gt") {
+			out[0] = 0L
+			If (a > b) out[0] = 1L
+			Return True
+		}
+		If (op == "ge") {
+			out[0] = 0L
+			If (a >= b) out[0] = 1L
+			Return True
+		}
+		If (op == "fadd" Or op == "fsub" Or op == "fmul" Or op == "fdiv") {
+			Set da As Double = Unsafe.AsDouble(a)
+			Set db As Double = Unsafe.AsDouble(b)
+			If (da != da Or db != db) Return False
+			If (op == "fdiv" And db == 0.0) Return False
+			Set dr As Double = 0.0
+			If (op == "fadd") dr = da + db
+			If (op == "fsub") dr = da - db
+			If (op == "fmul") dr = da * db
+			If (op == "fdiv") dr = da / db
+			If (dr != dr) Return False
+			out[0] = Unsafe.DoubleBits(dr)
+			Return True
+		}
+		Return False
+	} As Static Boolean
+
+	HasAnyTry (heads As Link As List As String) {
+		For (h As String In heads) {
+			If (h == "try" Or h == "endtry" Or h == "catch") Return True
+		}
+		Return False
+	} As Static Boolean
+
+	IsPurePush (h As String) {
+		Return h == "const" Or h == "ldloc" Or h == "gload"
+	} As Static Boolean
+
+	Run (heads As Link As List As String, as_ As Link As List As String, bs As Link As List As String, fastMode As Boolean, postSsa As Boolean) {
+		Set hasTry As Boolean = HasAnyTry(heads)
+		Set minL As Long = -9223372036854775807L - 1L
+		Set box As List As Long = [0L]
+		Set box2 As List As Long = [0L]
+
+		Set iter As Integer = 0
+		While (iter < 3) {
+			iter += 1
+			Set changed As Boolean = False
+			Set oH As List As String
+			Set oA As List As String
+			Set oB As List As String
+			Set n As Integer = heads.Count()
+			Set i As Integer = 0
+			While (i < n) {
+				Set h As String = heads[i]
+				Set a As String = as_[i]
+				Set b As String = bs[i]
+				Set m As Integer = oH.Count()
+
+				If (m >= 2 And oH[m - 2] == "const" And oH[m - 1] == "const") {
+					If (ParseLongSafe(oA[m - 2], box) And ParseLongSafe(oA[m - 1], box2)) {
+						Set res As List As Long = [0L]
+						If (TryFoldBin(h, box[0], box2[0], res)) {
+							oH.RemoveAt(m - 1)
+							oA.RemoveAt(m - 1)
+							oB.RemoveAt(m - 1)
+							oA[m - 2] = res[0] As String
+							changed = True
+							i += 1
+							Continue
+						}
+					}
+				}
+
+				If (m >= 1 And oH[m - 1] == "const" And ParseLongSafe(oA[m - 1], box)) {
+					Set cv As Long = box[0]
+					If (h == "not") {
+						If (cv == 0L) {
+							oA[m - 1] = "1"
+						} Else {
+							oA[m - 1] = "0"
+						}
+						changed = True
+						i += 1
+						Continue
+					}
+					If (h == "neg" And cv != minL) {
+						oA[m - 1] = (0L - cv) As String
+						changed = True
+						i += 1
+						Continue
+					}
+					If (h == "neg32" And cv > -2147483648L And cv <= 2147483647L) {
+						oA[m - 1] = (0L - cv) As String
+						changed = True
+						i += 1
+						Continue
+					}
+					If (h == "jz") {
+						oH.RemoveAt(m - 1)
+						oA.RemoveAt(m - 1)
+						oB.RemoveAt(m - 1)
+						If (cv == 0L) {
+							oH.Add("jmp")
+							oA.Add(a)
+							oB.Add("")
+						}
+						changed = True
+						i += 1
+						Continue
+					}
+					If (h == "jnz") {
+						oH.RemoveAt(m - 1)
+						oA.RemoveAt(m - 1)
+						oB.RemoveAt(m - 1)
+						If (cv != 0L) {
+							oH.Add("jmp")
+							oA.Add(a)
+							oB.Add("")
+						}
+						changed = True
+						i += 1
+						Continue
+					}
+					If ((h == "add" Or h == "add32" Or h == "sub" Or h == "sub32" Or h == "or" Or h == "xor" Or h == "shl" Or h == "shr" Or h == "sar") And cv == 0L) {
+						oH.RemoveAt(m - 1)
+						oA.RemoveAt(m - 1)
+						oB.RemoveAt(m - 1)
+						changed = True
+						i += 1
+						Continue
+					}
+					If ((h == "mul" Or h == "mul32" Or h == "div" Or h == "div32") And cv == 1L) {
+						oH.RemoveAt(m - 1)
+						oA.RemoveAt(m - 1)
+						oB.RemoveAt(m - 1)
+						changed = True
+						i += 1
+						Continue
+					}
+					If (h == "and" And cv == -1L) {
+						oH.RemoveAt(m - 1)
+						oA.RemoveAt(m - 1)
+						oB.RemoveAt(m - 1)
+						changed = True
+						i += 1
+						Continue
+					}
+					If ((h == "mul" Or h == "mul32" Or h == "and") And cv == 0L) {
+						oH[m - 1] = "drop"
+						oA[m - 1] = ""
+						oB[m - 1] = ""
+						oH.Add("const")
+						oA.Add("0")
+						oB.Add("")
+						changed = True
+						i += 1
+						Continue
+					}
+					If (fastMode And h == "mul" And IsPow2(cv)) {
+						oA[m - 1] = Log2Pos(cv) As String
+						oH.Add("shl")
+						oA.Add("")
+						oB.Add("")
+						changed = True
+						i += 1
+						Continue
+					}
+				}
+
+				If (m >= 1 And h == "drop" And (oH[m - 1] == "dup" Or IsPurePush(oH[m - 1]))) {
+					oH.RemoveAt(m - 1)
+					oA.RemoveAt(m - 1)
+					oB.RemoveAt(m - 1)
+					changed = True
+					i += 1
+					Continue
+				}
+				If (m >= 1 And oH[m - 1] == "not" And h == "not") {
+					oH.RemoveAt(m - 1)
+					oA.RemoveAt(m - 1)
+					oB.RemoveAt(m - 1)
+					changed = True
+					i += 1
+					Continue
+				}
+				If (m >= 1 And oH[m - 1] == "not" And h == "jz") {
+					oH[m - 1] = "jnz"
+					oA[m - 1] = a
+					oB[m - 1] = ""
+					changed = True
+					i += 1
+					Continue
+				}
+				If (m >= 1 And oH[m - 1] == "not" And h == "jnz") {
+					oH[m - 1] = "jz"
+					oA[m - 1] = a
+					oB[m - 1] = ""
+					changed = True
+					i += 1
+					Continue
+				}
+				If (fastMode And m >= 1 And oH[m - 1] == "neg" And h == "neg") {
+					oH.RemoveAt(m - 1)
+					oA.RemoveAt(m - 1)
+					oB.RemoveAt(m - 1)
+					changed = True
+					i += 1
+					Continue
+				}
+				If (postSsa And m >= 1 And oH[m - 1] == "stloc" And h == "ldloc" And oA[m - 1] == a) {
+					oH[m - 1] = "dup"
+					oA[m - 1] = ""
+					oB[m - 1] = ""
+					oH.Add("stloc")
+					oA.Add(a)
+					oB.Add("")
+					changed = True
+					i += 1
+					Continue
+				}
+				If (m >= 1 And h == "label" And oH[m - 1] == "jmp" And oA[m - 1] == a) {
+					oH.RemoveAt(m - 1)
+					oA.RemoveAt(m - 1)
+					oB.RemoveAt(m - 1)
+					changed = True
+				}
+
+				oH.Add(h)
+				oA.Add(a)
+				oB.Add(b)
+				i += 1
+			}
+
+			If (Not hasTry) {
+				Set dH As List As String
+				Set dA As List As String
+				Set dB As List As String
+				Set dead As Boolean = False
+				For (di As Integer In Range(oH.Count())) {
+					Set dh As String = oH[di]
+					If (dh == "label") dead = False
+					If (dead) {
+						changed = True
+						Continue
+					}
+					dH.Add(dh)
+					dA.Add(oA[di])
+					dB.Add(oB[di])
+					If (dh == "ret" Or dh == "jmp" Or dh == "throw") dead = True
+				}
+				oH = dH
+				oA = dA
+				oB = dB
+			}
+
+			Set usedLbls As Map As String And Boolean
+			For (ui As Integer In Range(oH.Count())) {
+				Set uh As String = oH[ui]
+				If (uh == "jmp" Or uh == "jz" Or uh == "jnz" Or uh == "try") usedLbls[oA[ui]] = True
+			}
+			Set lH As List As String
+			Set lA As List As String
+			Set lB As List As String
+			For (li As Integer In Range(oH.Count())) {
+				If (oH[li] == "label" And Not usedLbls.Has(oA[li])) {
+					changed = True
+					Continue
+				}
+				lH.Add(oH[li])
+				lA.Add(oA[li])
+				lB.Add(oB[li])
+			}
+
+			If (Not changed) Break
+			heads.Clear()
+			as_.Clear()
+			bs.Clear()
+			For (ci As Integer In Range(lH.Count())) {
+				heads.Add(lH[ci])
+				as_.Add(lA[ci])
+				bs.Add(lB[ci])
+			}
+		}
+	} As Static
+} As Static

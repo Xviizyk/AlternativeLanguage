@@ -1,0 +1,455 @@
+Use ../backend/Bytes
+
+Class Arch By Bytes {
+	Set Labels As Public Map As String And Integer
+	Set FixPos As Public List As Integer
+	Set FixName As Public List As String
+	Set FixKind As Public List As Integer
+	Set FuncName As Protected String
+	Set NParams As Protected Integer
+	Set Counter As Protected Integer
+	Set CompareEnd As Protected Integer
+	Set CompareCc As Protected Integer
+	Set FloatEnd As Protected Integer
+	Set HotLocals As Public List As Integer
+	Set LinePos As Public List As Integer
+	Set LineFile As Public List As Integer
+	Set LineNum As Public List As Integer
+	Set AllocLabel As Public String = ""
+	Set FailLabel As Public String = ""
+	Set ExitLabel As Public String = ""
+	Set UnhandledLabel As Public String = ""
+	Set SpGlobal As Public String = ""
+	Set ArchId As Public Integer
+	Set HasTry As Public Boolean
+	Set RegOf As Protected Map As Integer And Integer
+	Set SavedRegs As Protected List As Integer
+	Set SaveBase As Protected Integer
+	Set PushSrc As Protected Integer
+	Set PushLength As Protected Integer
+	Set PushEnd As Protected Integer
+	Set Windows As Public Boolean
+	Set Darwin As Public Boolean = False
+	Set FastMode As Public Boolean = False
+	Set MulCheckedLabel As Public String = ""
+	Set DivCheckedLabel As Public String = ""
+	Set ModCheckedLabel As Public String = ""
+	Set Shl64Label As Public String = ""
+	Set Shr64Label As Public String = ""
+	Set Sar64Label As Public String = ""
+	Set L2dLabel As Public String = ""
+	Set D2lLabel As Public String = ""
+	Set ExportEntryLabel As Public String = ""
+	Set WndProcLabel As Public String = ""
+	Set WlDispatchLabel As Public String = ""
+	Set SupportsThreads As Public Boolean = False
+	Set ThreadEntryLabel As Public String = ""
+	Set RawAllocInnerLabel As Public String = ""
+	Set GcAllocInnerLabel As Public String = ""
+	Set GcNoScanInnerLabel As Public String = ""
+	Set OwnAllocInnerLabel As Public String = ""
+	Set OwnFreeInnerLabel As Public String = ""
+
+	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) As Abstract
+	BeginFunc (name As String, nparams As Integer, nlocals As Integer) As Abstract
+	Finish (entry As String, errorDesc As String) As Abstract
+	PushConst (value As Long) As Abstract
+	PushAddr (symbol As String) As Abstract
+	LoadLocal (index As Integer) As Abstract
+	StoreLocal (index As Integer) As Abstract
+	LoadGlobal (symbol As String) As Abstract
+	StoreGlobal (symbol As String) As Abstract
+	DupTop () As Abstract
+	DropTop () As Abstract
+	SwapTop () As Abstract
+	Arith (kind As String, w As Integer) As Abstract
+	Negate (w As Integer) As Abstract
+	Divide (isMod As Boolean, w As Integer) As Abstract
+	Compare (op As String) As Abstract
+	Bitwise (op As String) As Abstract
+	Shift (op As String) As Abstract
+	LogicalNot () As Abstract
+	PushFrame () As Abstract
+	FloatArith (op As String) As Abstract
+	FloatCompare (op As String) As Abstract
+	Convert (op As String) As Abstract
+	PlaceLabel (name As String) As Abstract
+	Jump (name As String) As Abstract
+	JumpIfZero (name As String) As Abstract
+	JumpIfNotZero (name As String) As Abstract
+	CallFunc (name As String, n As Integer) As Abstract
+	CallRuntime (name As String, n As Integer) As Abstract
+	CallIndirect (n As Integer) As Abstract
+	CallVirtual (slot As Integer, n As Integer) As Abstract
+	EmitReturn () As Abstract
+	LoadField (disp As Integer) As Abstract
+	StoreField (disp As Integer) As Abstract
+	NewObject (size As Integer, desc As String) As Abstract
+	TryBlock (handler As String) As Abstract
+	EndTry () As Abstract
+	CatchValue () As Abstract
+	ThrowValue () As Abstract
+	ExportThunk (label As String, desc As String) As Abstract
+	DllMainThunk (label As String, desc As String) As Abstract
+	LoadMem (size As Integer, signed As Boolean) As Abstract
+	StoreMem (size As Integer) As Abstract
+	SysCall (nargs As Integer) As Abstract
+
+	FloatSqrt () {
+		Throw Error.Create("no square root instruction for this target")
+	}
+
+	ImportAddress () {
+		Throw Error.Create("Unsafe.Import is only available on windows-x64")
+	}
+
+	WinCall (nargs As Integer) {
+		Throw Error.Create("Unsafe.WinCall is only available on windows-x64")
+	}
+
+	LoadDynSym () {
+		Throw Error.Create("Unsafe.DynSym is only available on linux-x64")
+	}
+
+	CCall (nargs As Integer) {
+		Throw Error.Create("Unsafe.CCall is only available on linux-x64")
+	}
+
+	CCallFp (nargs As Integer) {
+		Throw Error.Create("Unsafe.CCallFp is only available on linux-x64 and linux-arm64")
+	}
+
+	WinCallFp (nargs As Integer) {
+		Throw Error.Create("Unsafe.WinCallFp is only available on windows-x64 and windows-arm64")
+	}
+
+	Fix (name As String, kind As Integer) {
+		FixPos.Add(Data.Count())
+		FixName.Add(name)
+		FixKind.Add(kind)
+	}
+
+	PendClear () {
+	}
+
+	Label (name As String) {
+		Labels[name] = Data.Count()
+		PushEnd = -1
+		CompareEnd = -1
+		FloatEnd = -1
+		PendClear()
+	}
+
+	Slot (index As Integer) {
+		If (index < NParams) Return 16 + 8 * (NParams - 1 - index)
+		Return -8 * (index - NParams + 1)
+	} As Integer
+
+	Local (name As String) {
+		Return FuncName + ":" + name
+	} As String
+
+	ResetCounter () {
+		Counter = 0
+		PushEnd = -1
+		CompareEnd = -1
+		FloatEnd = -1
+	}
+
+	GetCounter () {
+		Return Counter
+	} As Integer
+
+	Fresh () {
+		Counter += 1
+		Return FuncName + ":." + Counter As String
+	} As String
+
+	Op (op As String, a As String, b As String) {
+		If (op == "const") {
+			PushConst(a As Long)
+		} Else If (op == "saveregs") {
+			SaveRegs(a)
+		} Else If (op == "dynsym") {
+			LoadDynSym()
+		} Else If (op == "ccall") {
+			CCall(a As Integer)
+		} Else If (op == "ccallfp") {
+			CCallFp(a As Integer)
+		} Else If (op == "wincallfp") {
+			WinCallFp(a As Integer)
+		} Else If (op == "wndprocaddr") {
+			PushAddr("al_wndproc")
+		} Else If (op == "wldispatchaddr") {
+			WlDispatchAddr()
+		} Else If (op == "callal") {
+			CallAl()
+		} Else If (op == "str" Or op == "descaddr" Or op == "faddr" Or op == "gaddr") {
+			PushAddr(a)
+		} Else If (op == "ldloc") {
+			LoadLocal(a As Integer)
+		} Else If (op == "stloc") {
+			StoreLocal(a As Integer)
+		} Else If (op == "gload") {
+			LoadGlobal(a)
+		} Else If (op == "gstore") {
+			StoreGlobal(a)
+		} Else If (op == "dup") {
+			DupTop()
+		} Else If (op == "drop") {
+			DropTop()
+		} Else If (op == "swap") {
+			SwapTop()
+		} Else If (op == "add") {
+			Arith("add", 1)
+		} Else If (op == "sub") {
+			Arith("sub", 1)
+		} Else If (op == "mul") {
+			Arith("mul", 1)
+		} Else If (op == "add32") {
+			Arith("add", 0)
+		} Else If (op == "sub32") {
+			Arith("sub", 0)
+		} Else If (op == "mul32") {
+			Arith("mul", 0)
+		} Else If (op == "div") {
+			Divide(False, 1)
+		} Else If (op == "mod") {
+			Divide(True, 1)
+		} Else If (op == "div32") {
+			Divide(False, 0)
+		} Else If (op == "mod32") {
+			Divide(True, 0)
+		} Else If (op == "neg") {
+			Negate(1)
+		} Else If (op == "neg32") {
+			Negate(0)
+		} Else If (op == "eq" Or op == "ne" Or op == "lt" Or op == "le" Or op == "gt" Or op == "ge") {
+			Compare(op)
+		} Else If (op == "frame") {
+			PushFrame()
+		} Else If (op == "fadd" Or op == "fsub" Or op == "fmul" Or op == "fdiv") {
+			FloatArith(op)
+		} Else If (op == "flt" Or op == "fle" Or op == "fgt" Or op == "fge" Or op == "feq" Or op == "fne") {
+			FloatCompare(op)
+		} Else If (op == "fsqrt") {
+			FloatSqrt()
+		} Else If (op == "i2d" Or op == "d2i" Or op == "f2f") {
+			Convert(op)
+		} Else If (op == "not") {
+			LogicalNot()
+		} Else If (op == "and" Or op == "or" Or op == "xor") {
+			Bitwise(op)
+		} Else If (op == "shl" Or op == "shr" Or op == "sar") {
+			Shift(op)
+		} Else If (op == "loc") {
+			PushEnd = -1
+			CompareEnd = -1
+			FloatEnd = -1
+			PendClear()
+			LinePos.Add(Data.Count())
+			LineFile.Add(a As Integer)
+			LineNum.Add(b As Integer)
+		} Else If (op == "label") {
+			PlaceLabel(Local(a))
+		} Else If (op == "jmp") {
+			Jump(Local(a))
+		} Else If (op == "jz") {
+			JumpIfZero(Local(a))
+		} Else If (op == "jnz") {
+			JumpIfNotZero(Local(a))
+		} Else If (op == "call") {
+			CallFunc(a, b As Integer)
+		} Else If (op == "callrt") {
+			CallRuntime(a, b As Integer)
+		} Else If (op == "calli") {
+			CallIndirect(a As Integer)
+		} Else If (op == "callv") {
+			CallVirtual(a As Integer, b As Integer)
+		} Else If (op == "ret") {
+			EmitReturn()
+		} Else If (op == "ldf") {
+			LoadField(a As Integer)
+		} Else If (op == "stf") {
+			StoreField(a As Integer)
+		} Else If (op == "new") {
+			NewObject(a As Integer, b)
+		} Else If (op == "ld8") {
+			LoadMem(1, False)
+		} Else If (op == "ld16") {
+			LoadMem(2, False)
+		} Else If (op == "ld32") {
+			LoadMem(4, False)
+		} Else If (op == "ld32s") {
+			LoadMem(4, True)
+		} Else If (op == "ld64") {
+			LoadField(0)
+		} Else If (op == "st8") {
+			StoreMem(1)
+		} Else If (op == "st16") {
+			StoreMem(2)
+		} Else If (op == "st32") {
+			StoreMem(4)
+		} Else If (op == "st64") {
+			StoreField(0)
+		} Else If (op == "arch") {
+			PushConst(ArchId As Long)
+		} Else If (op == "import") {
+			ImportAddress()
+		} Else If (op == "wincall") {
+			WinCall(a As Integer)
+		} Else If (op == "sys") {
+			SysCall(a As Integer)
+		} Else If (op == "try") {
+			TryBlock(Local(a))
+		} Else If (op == "endtry") {
+			EndTry()
+		} Else If (op == "catch") {
+			CatchValue()
+		} Else If (op == "throw") {
+			ThrowValue()
+		} Else If (op == "flushcode") {
+			FlushCode()
+		} Else If (op == "callc0") {
+			CallC0()
+		} Else If (op == "threadspawn") {
+			ThreadSpawn()
+		} Else If (op == "threadentryaddr") {
+			ThreadEntryAddr()
+		} Else If (op == "winthreadthunkaddr") {
+			WinThreadThunkAddr()
+		} Else If (op == "cas64") {
+			AtomicCas64()
+		} Else If (op == "cpupause") {
+			CpuPause()
+		} Else If (op == "memfence") {
+			MemFence()
+		} Else If (op == "safepoint") {
+			Safepoint()
+		} Else If (op == "gcsafeenter") {
+			GcSafeEnter()
+		} Else If (op == "gcsafeexit") {
+			GcSafeExit()
+		} Else If (op == "simdcaps") {
+			SimdCaps()
+		} Else If (op == "simdbinf32") {
+			SimdBinF32()
+		} Else If (op == "simdscalef32") {
+			SimdScaleF32()
+		} Else If (op == "simdfmaf32") {
+			SimdFmaF32()
+		} Else If (op == "simddotf32") {
+			SimdDotF32()
+		} Else If (op == "simdmat4mulbatch") {
+			SimdMat4MulBatch()
+		} Else If (op == "simdmat4vec4batch") {
+			SimdMat4Vec4Batch()
+		} Else {
+			Throw Error.Create("unknown IR operation: " + op)
+		}
+	}
+
+	FlushCode () {
+		DropTop()
+		DropTop()
+	}
+
+	CallC0 () {
+		Throw Error.Create("Unsafe.Call0 is not supported for this target")
+	}
+
+	CallAl () {
+		Throw Error.Create("Unsafe.CallAl is not supported for this target")
+	}
+
+	EmitSharedStubs () {
+		Throw Error.Create("shared libraries without rtpic.bin are not supported for this target")
+	}
+
+	SaveRegs (symbol As String) {
+		PushConst(0L)
+	}
+
+	ThreadSpawn () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+		PushConst(-1L)
+	}
+
+	ThreadEntryAddr () {
+		PushConst(0L)
+	}
+
+	WinThreadThunkAddr () {
+		PushConst(0L)
+	}
+
+	WlDispatchAddr () {
+		PushConst(0L)
+	}
+
+	AtomicCas64 () {
+		Throw Error.Create("Unsafe.AtomicCas64 is not implemented for this target")
+	}
+
+	CpuPause () {}
+
+	MemFence () {}
+
+	Safepoint () {}
+
+	GcSafeEnter () {}
+
+	GcSafeExit () {}
+
+	SimdCaps () {
+		PushConst(0L)
+	}
+
+	SimdBinF32 () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+	}
+
+	SimdScaleF32 () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+	}
+
+	SimdFmaF32 () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+	}
+
+	SimdDotF32 () {
+		DropTop()
+		DropTop()
+		DropTop()
+		PushConst(0L)
+	}
+
+	SimdMat4MulBatch () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+	}
+
+	SimdMat4Vec4Batch () {
+		DropTop()
+		DropTop()
+		DropTop()
+		DropTop()
+	}
+
+} As Abstract

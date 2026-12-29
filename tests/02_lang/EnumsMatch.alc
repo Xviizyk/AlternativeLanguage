@@ -1,0 +1,55 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+Use Assert
+Use Color
+
+Class EnumsMatch {
+	Describe (c As Color) {
+		Match (c) {
+			When Color.Red { Return "warm" }
+			When Color.Green, Color.Blue { Return "cool" }
+		}
+		Return "?"
+	} As String
+
+	ColonMatch (n As Integer) {
+		Match (n) {
+			When 1, 2:
+				Return "low"
+			When 3:
+				Return "mid"
+			Default:
+				Return "high"
+		}
+		Return "?"
+	} As String
+
+	Main () {
+		Set d As Color
+		Assert.EqS(d.Name(), "Red", "default enum")
+		Set c As Color = Color.Green
+		Assert.Eq(c As Integer, 5, "enum int value")
+		Assert.Eq(Color.Blue.Ordinal(), 6, "enum incremented ordinal")
+		Assert.Eq(Color.Values().Count(), 3, "enum values count")
+		Assert.EqS(Color.Parse("Blue").Name(), "Blue", "enum parse")
+		Assert.EqS(Color.FromOrdinal(0).Name(), "Red", "enum from ordinal")
+		Assert.EqS(Describe(Color.Red), "warm", "match block red")
+		Assert.EqS(Describe(Color.Blue), "cool", "match block blue")
+		Assert.EqS(ColonMatch(2), "low", "colon match low")
+		Assert.EqS(ColonMatch(9), "high", "colon match default")
+		Set counts As Map As Color And Integer
+		counts[Color.Red] = 1
+		counts[Color.Red] += 4
+		Assert.Eq(counts[Color.Red], 5, "enum map key")
+		Assert.False(counts.Has(Color.Green), "enum map missing")
+		Set caught As Boolean = False
+		Try {
+			Set bad As Color = Color.Parse("Pink")
+		} Catch (e As Error) {
+			caught = True
+		}
+		Assert.True(caught, "bad enum parse throws")
+		Assert.Done()
+	}
+}

@@ -1,0 +1,205 @@
+Use Unsafe
+Use Bits
+Use Terminal
+Use AlOsPage
+
+Class AlHeap {
+	Set InitFlag As Private Boolean = False
+	Set ClassLocks As Private Long = 0L
+	Set FreeLists As Private Long = 0L
+
+	ClassSize (cls As Integer) {
+		If (cls == 0) Return 16L
+		If (cls == 1) Return 32L
+		If (cls == 2) Return 64L
+		If (cls == 3) Return 128L
+		If (cls == 4) Return 256L
+		If (cls == 5) Return 512L
+		If (cls == 6) Return 1024L
+		If (cls == 7) Return 2048L
+		If (cls == 8) Return 4096L
+		If (cls == 9) Return 8192L
+		If (cls == 10) Return 16384L
+		If (cls == 11) Return 32768L
+		Return 65536L
+	} As Long
+
+	SizeClass (bytes As Long) {
+		If (bytes <= 16L) Return 0
+		If (bytes <= 32L) Return 1
+		If (bytes <= 64L) Return 2
+		If (bytes <= 128L) Return 3
+		If (bytes <= 256L) Return 4
+		If (bytes <= 512L) Return 5
+		If (bytes <= 1024L) Return 6
+		If (bytes <= 2048L) Return 7
+		If (bytes <= 4096L) Return 8
+		If (bytes <= 8192L) Return 9
+		If (bytes <= 16384L) Return 10
+		If (bytes <= 32768L) Return 11
+		If (bytes <= 65536L) Return 12
+		Return -1
+	} As Integer
+
+	EnsureInit () {
+		If (InitFlag) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Not InitFlag) {
+			ClassLocks = Unsafe.Alloc(13L * 8L)
+			FreeLists = Unsafe.Alloc(13L * 8L)
+			Unsafe.MemFence()
+			InitFlag = True
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	} As Private
+
+	LockClass (cls As Integer) {
+		Set lp As Long = ClassLocks + (cls As Long) * 8L
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+	} As Private
+
+	UnlockClass (cls As Integer) {
+		Unsafe.MemFence()
+		Unsafe.Store64(ClassLocks + (cls As Long) * 8L, 0L)
+	} As Private
+
+	CopyBytes (src As Long, dst As Long, n As Long) {
+		Set i As Long = 0L
+		If (src % 8L == 0L And dst % 8L == 0L) {
+			While (i + 8L <= n) {
+				Unsafe.Store64(dst + i, Unsafe.Load64(src + i))
+				i += 8L
+			}
+		}
+		While (i < n) {
+			Unsafe.Store8(dst + i, Unsafe.Load8(src + i))
+			i += 1L
+		}
+	} As Private
+
+	Alloc (bytes As Long) {
+		If (bytes < 0L) {
+			Terminal.ErrLine("AlHeap: negative allocation size")
+			System.Exit(1)
+		}
+		EnsureInit()
+		Set req As Long = bytes
+		If (req < 16L) req = 16L
+		Set cls As Integer = SizeClass(req)
+		If (cls < 0) {
+			Set total As Long = (req + 32L + 4095L) / 4096L * 4096L
+			Set raw As Long = AlOsPage.Alloc(total)
+			If (raw == 0L) {
+				Terminal.ErrLine("AlHeap: out of memory")
+				System.Exit(1)
+			}
+			Unsafe.Store64(raw + 0L, 1095518288L)
+			Unsafe.Store64(raw + 8L, req)
+			Unsafe.Store64(raw + 16L, -1L)
+			Unsafe.Store64(raw + 24L, total)
+			Return raw + 32L
+		}
+		Set bsz As Long = ClassSize(cls)
+		Set slot As Long = FreeLists + (cls As Long) * 8L
+		LockClass(cls)
+		Set hdr As Long = Unsafe.Load64(slot)
+		If (hdr == 0L) {
+			Set stride As Long = 32L + bsz
+			Set slabBytes As Long = 262144L
+			If (bsz >= 16384L) slabBytes = 524288L
+			If (slabBytes < stride) slabBytes = (stride + 4095L) / 4096L * 4096L
+			Set slab As Long = AlOsPage.Alloc(slabBytes)
+			If (slab == 0L) {
+				UnlockClass(cls)
+				Terminal.ErrLine("AlHeap: out of memory")
+				System.Exit(1)
+			}
+			Set nBlocks As Long = slabBytes / stride
+			Set bi As Long = 0L
+			Set head As Long = 0L
+			While (bi < nBlocks) {
+				Set b As Long = slab + bi * stride
+				Unsafe.Store64(b + 0L, 0L)
+				Unsafe.Store64(b + 8L, bsz)
+				Unsafe.Store64(b + 16L, cls As Long)
+				Unsafe.Store64(b + 24L, head)
+				head = b
+				bi += 1L
+			}
+			hdr = head
+			Unsafe.Store64(slot, Unsafe.Load64(hdr + 24L))
+		} Else {
+			Unsafe.Store64(slot, Unsafe.Load64(hdr + 24L))
+		}
+		UnlockClass(cls)
+		Unsafe.Store64(hdr + 0L, 1095518288L)
+		Unsafe.Store64(hdr + 8L, bsz)
+		Unsafe.Store64(hdr + 16L, cls As Long)
+		Unsafe.Store64(hdr + 24L, 0L)
+		Return hdr + 32L
+	} As Long
+
+	AllocZero (bytes As Long) {
+		Set p As Long = Alloc(bytes)
+		Set i As Long = 0L
+		While (i + 8L <= bytes) {
+			Unsafe.Store64(p + i, 0L)
+			i += 8L
+		}
+		While (i < bytes) {
+			Unsafe.Store8(p + i, 0L)
+			i += 1L
+		}
+		Return p
+	} As Long
+
+	Free (ptr As Long) {
+		If (ptr == 0L) Return
+		EnsureInit()
+		Set hdr As Long = ptr - 32L
+		If (Unsafe.Load64(hdr + 0L) != 1095518288L) {
+			Terminal.ErrLine("AlHeap: invalid free or double free detected")
+			System.Exit(1)
+		}
+		Set cls As Long = Unsafe.Load64(hdr + 16L)
+		Unsafe.Store64(hdr + 0L, 0L)
+		If (cls < 0L) {
+			Set total As Long = Unsafe.Load64(hdr + 24L)
+			AlOsPage.Free(hdr, total)
+			Return
+		}
+		Set ci As Integer = cls As Integer
+		Set slot As Long = FreeLists + cls * 8L
+		LockClass(ci)
+		Unsafe.Store64(hdr + 24L, Unsafe.Load64(slot))
+		Unsafe.Store64(slot, hdr)
+		UnlockClass(ci)
+	}
+
+	Realloc (ptr As Long, newBytes As Long) {
+		If (ptr == 0L) Return Alloc(newBytes)
+		If (newBytes <= 0L) {
+			Free(ptr)
+			Return 0L
+		}
+		Set hdr As Long = ptr - 32L
+		If (Unsafe.Load64(hdr + 0L) != 1095518288L) {
+			Terminal.ErrLine("AlHeap: realloc on invalid pointer")
+			System.Exit(1)
+		}
+		Set oldSize As Long = Unsafe.Load64(hdr + 8L)
+		Set cls As Long = Unsafe.Load64(hdr + 16L)
+		If (cls >= 0L And newBytes <= oldSize) Return ptr
+		Set nPtr As Long = Alloc(newBytes)
+		Set copyN As Long = oldSize
+		If (newBytes < copyN) copyN = newBytes
+		CopyBytes(ptr, nPtr, copyN)
+		Free(ptr)
+		Return nPtr
+	} As Long
+} As Static

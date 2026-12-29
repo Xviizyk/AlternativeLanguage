@@ -1,0 +1,140 @@
+Use Math
+
+Class MathD {
+	Pi () { Return 3.141592653589793 } As Double
+	Tau () { Return 6.283185307179586 } As Double
+	HalfPi () { Return 1.5707963267948966 } As Double
+	E () { Return 2.718281828459045 } As Double
+	DegToRad () { Return 0.017453292519943295 } As Double
+	RadToDeg () { Return 57.29577951308232 } As Double
+	Epsilon () { Return 1.0 / 4503599627370496.0 } As Double
+	Infinity () { Return 1.0 / 0.0 } As Double
+	NegInfinity () { Return -1.0 / 0.0 } As Double
+	NaN () { Return 0.0 / 0.0 } As Double
+
+	IsNaN (v As Double) { Return v != v } As Boolean
+	IsInfinite (v As Double) { Return v == Infinity() Or v == NegInfinity() } As Boolean
+	IsFinite (v As Double) { Return v == v And v != Infinity() And v != NegInfinity() } As Boolean
+
+	Abs (v As Double) {
+		If (v == 0.0) Return 0.0
+		If (v < 0.0) Return -v
+		Return v
+	} As Double
+
+	CopySign (mag As Double, sign As Double) {
+		Set a As Double = Abs(mag)
+		If (sign < 0.0 Or (sign == 0.0 And 1.0 / sign < 0.0)) Return -a
+		Return a
+	} As Double
+
+	Min (a As Double, b As Double) {
+		If (a < b) Return a
+		Return b
+	} As Double
+
+	Max (a As Double, b As Double) {
+		If (a > b) Return a
+		Return b
+	} As Double
+
+	Clamp (min As Double, max As Double, value As Double) {
+		If (value < min) Return min
+		If (value > max) Return max
+		Return value
+	} As Double
+
+	Clamp01 (value As Double) { Return Clamp(0.0, 1.0, value) } As Double
+
+	Sign (v As Double) {
+		If (v < 0.0) Return -1
+		If (v > 0.0) Return 1
+		Return 0
+	} As Integer
+
+	Approx (a As Double, b As Double, eps As Double = 0.000000001) {
+		Return Abs(a - b) <= eps
+	} As Boolean
+
+	Radians (degrees As Double) { Return degrees * DegToRad() } As Double
+	Degrees (radians As Double) { Return radians * RadToDeg() } As Double
+
+	Sqrt (v As Double) { Return Math.Sqrt(v) } As Double
+	InvSqrt (v As Double) { Return 1.0 / Sqrt(v) } As Double
+	Cbrt (v As Double) {
+		If (v < 0.0) Return -Pow(-v, 1.0 / 3.0)
+		Return Pow(v, 1.0 / 3.0)
+	} As Double
+	Hypot (x As Double, y As Double) { Return Sqrt(x * x + y * y) } As Double
+
+	Sin (v As Double) { Return Math.Sin(v) } As Double
+	Cos (v As Double) { Return Math.Cos(v) } As Double
+	Tan (v As Double) { Return Math.Tan(v) } As Double
+	Asin (v As Double) { Return Math.Asin(v) } As Double
+	Acos (v As Double) { Return Math.Acos(v) } As Double
+	Atan (v As Double) { Return Math.Atan(v) } As Double
+	Atan2 (y As Double, x As Double) { Return Math.Atan2(y, x) } As Double
+
+	Exp (v As Double) { Return Math.Exp(v) } As Double
+	Exp2 (v As Double) { Return Pow(2.0, v) } As Double
+	Log (v As Double) { Return Math.Log(v) } As Double
+	Log2 (v As Double) { Return Log(v) / 0.6931471805599453 } As Double
+	Log10 (v As Double) { Return Math.Log10(v) } As Double
+	Pow (v As Double, p As Double) { Return Math.Pow(v, p) } As Double
+
+	Floor (v As Double) { Return Math.Floor(v) } As Double
+	Ceil (v As Double) { Return Math.Ceil(v) } As Double
+	Round (v As Double) { Return Math.Round(v) } As Double
+	Truncate (v As Double) { Return Math.Truncate(v) } As Double
+	Fract (v As Double) { Return v - Floor(v) } As Double
+	Mod (a As Double, b As Double) { Return a - Floor(a / b) * b } As Double
+
+	Lerp (from As Double, to As Double, t As Double) {
+		Return from + (to - from) * t
+	} As Double
+
+	LerpClamped (from As Double, to As Double, t As Double) {
+		Return from + (to - from) * Clamp01(t)
+	} As Double
+
+	InverseLerp (from As Double, to As Double, value As Double) {
+		If (to == from) Return 0.0
+		Return Clamp01((value - from) / (to - from))
+	} As Double
+
+	Remap (inMin As Double, inMax As Double, outMin As Double, outMax As Double, value As Double) {
+		Return Lerp(outMin, outMax, InverseLerp(inMin, inMax, value))
+	} As Double
+
+	SmoothStep (edge0 As Double, edge1 As Double, x As Double) {
+		Set t As Double = InverseLerp(edge0, edge1, x)
+		Return t * t * (3.0 - 2.0 * t)
+	} As Double
+
+	SmootherStep (edge0 As Double, edge1 As Double, x As Double) {
+		Set t As Double = InverseLerp(edge0, edge1, x)
+		Return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+	} As Double
+
+	MoveTowards (current As Double, target As Double, maxDelta As Double) {
+		If (Abs(target - current) <= maxDelta) Return target
+		Return current + (Sign(target - current) As Double) * maxDelta
+	} As Double
+
+	Wrap (value As Double, min As Double, max As Double) {
+		Set span As Double = max - min
+		If (span <= 0.0) Return min
+		Return min + Mod(value - min, span)
+	} As Double
+
+	PingPong (t As Double, length As Double) {
+		If (length <= 0.0) Return 0.0
+		Set p As Double = Mod(t, length * 2.0)
+		Return length - Abs(p - length)
+	} As Double
+
+	Step (edge As Double, x As Double) {
+		If (x < edge) Return 0.0
+		Return 1.0
+	} As Double
+} As Static

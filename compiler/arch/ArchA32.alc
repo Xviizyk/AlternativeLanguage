@@ -1,0 +1,846 @@
+Use Arch
+Use Bits
+
+Class ArchA32 By Arch {
+	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) {
+		Set w As Long = GetWord(pos)
+		If (kind == 1) {
+			Set delta As Integer = target - (codeBase + pos + 8)
+			PatchWord(pos, w + (Bits.And(Bits.ShiftRight(delta, 2), 16777215) As Long))
+		} Else If (kind == 3) {
+			Set v As Integer = Bits.And(target, 65535)
+			PatchWord(pos, w + (Bits.ShiftRight(v, 12) As Long) * 65536L + (Bits.And(v, 4095) As Long))
+		} Else If (kind == 4) {
+			Set v As Integer = Bits.And(Bits.ShiftRight(target, 16), 65535)
+			PatchWord(pos, w + (Bits.ShiftRight(v, 12) As Long) * 65536L + (Bits.And(v, 4095) As Long))
+		} Else If (kind == 5) {
+			Set delta As Integer = target - (codeBase + pos + 16)
+			Set v As Integer = Bits.And(delta, 65535)
+			PatchWord(pos, w + (Bits.ShiftRight(v, 12) As Long) * 65536L + (Bits.And(v, 4095) As Long))
+		} Else {
+			Set delta As Integer = target - (codeBase + pos + 12)
+			Set v As Integer = Bits.And(Bits.ShiftRight(delta, 16), 65535)
+			PatchWord(pos, w + (Bits.ShiftRight(v, 12) As Long) * 65536L + (Bits.And(v, 4095) As Long))
+		}
+	}
+
+	Dp (base As Long, rd As Integer, rn As Integer, rm As Integer) {
+		Word(base + (rn As Long) * 65536L + (rd As Long) * 4096L + (rm As Long))
+	}
+
+	DpImm (base As Long, rd As Integer, rn As Integer, imm8 As Integer) {
+		Word(base + (rn As Long) * 65536L + (rd As Long) * 4096L + (imm8 As Long))
+	}
+
+	Mov (rd As Integer, rm As Integer) {
+		Dp(3785359360L, rd, 0, rm)
+	}
+
+	Imm32 (rd As Integer, v As Integer) {
+		If (v >= 0 And v < 256) {
+			DpImm(3818913792L, rd, 0, v)
+		} Else If (v == -1) {
+			DpImm(3823108096L, rd, 0, 0)
+		} Else {
+			Set lo As Integer = Bits.And(v, 65535)
+			Set hi As Integer = Bits.And(Bits.ShiftRight(v, 16), 65535)
+			Word(3808428032L + (Bits.ShiftRight(lo, 12) As Long) * 65536L + (rd As Long) * 4096L + (Bits.And(lo, 4095) As Long))
+			If (hi != 0) Word(3812622336L + (Bits.ShiftRight(hi, 12) As Long) * 65536L + (rd As Long) * 4096L + (Bits.And(hi, 4095) As Long))
+		}
+	}
+
+	AddrOf (rd As Integer, symbol As String) {
+		Fix(symbol, 5)
+		Word(3808428032L + (rd As Long) * 4096L)
+		Fix(symbol, 6)
+		Word(3812622336L + (rd As Long) * 4096L)
+		Dp(3766484992L, rd, 15, rd)
+	}
+
+	MemOp (load As Boolean, rt As Integer, rn As Integer, disp As Integer) {
+		If (disp >= -4095 And disp <= 4095) {
+			Set base As Long = 3850371072L
+			If (load) base = 3851419648L
+			Set d As Integer = disp
+			If (disp < 0) {
+				d = -disp
+				base = base - 8388608L
+			}
+			Word(base + (rn As Long) * 65536L + (rt As Long) * 4096L + (d As Long))
+		} Else {
+			Imm32(12, disp)
+			Dp(3766484992L, 12, rn, 12)
+			If (load) {
+				Word(3851419648L + 12L * 65536L + (rt As Long) * 4096L)
+			} Else {
+				Word(3850371072L + 12L * 65536L + (rt As Long) * 4096L)
+			}
+		}
+	}
+
+	PushPair (lo As Integer) {
+		Word(3912040448L + 3L * Bits.ShiftLeft(1, lo))
+	}
+
+	PopPair (lo As Integer) {
+		Word(3904700416L + 3L * Bits.ShiftLeft(1, lo))
+	}
+
+	PushA () {
+		PushPair(0)
+	}
+
+	PopA () {
+		PopPair(0)
+	}
+
+	PopB () {
+		PopPair(2)
+	}
+
+	AddSp (n As Integer) {
+		If (n < 256) {
+			DpImm(3800039424L, 13, 13, n)
+		} Else {
+			Imm32(12, n)
+			Dp(3766484992L, 13, 13, 12)
+		}
+	}
+
+	SubSp (n As Integer) {
+		If (n < 256) {
+			DpImm(3795845120L, 13, 13, n)
+		} Else {
+			Imm32(12, n)
+			Dp(3762290688L, 13, 13, 12)
+		}
+	}
+
+	Branch (cc As Integer, link As Boolean, label As String) {
+		Fix(label, 1)
+		Set base As Long = 167772160L
+		If (link) base = 184549376L
+		Word(base + (cc As Long) * 268435456L)
+	}
+
+	MovCc (cc As Integer, rd As Integer, imm8 As Integer) {
+		Word(60817408L + (cc As Long) * 268435456L + (rd As Long) * 4096L + (imm8 As Long))
+	}
+
+	BeginFunc (name As String, nparams As Integer, nlocals As Integer) {
+		FuncName = name
+		NParams = nparams
+		Label(name)
+		Word(3912058880L)
+		Mov(11, 13)
+		If (nlocals > 0) {
+			DpImm(3818913792L, 0, 0, 0)
+			If (nlocals <= 8) {
+				DpImm(3818913792L, 1, 0, 0)
+				For (i As Integer In Range(nlocals)) PushPair(0)
+			} Else {
+				SubSp(8 * nlocals)
+				Mov(2, 13)
+				Set top As String = Fresh()
+				Label(top)
+				Word(3833593860L + 2L * 65536L)
+				Word(3833593860L + 2L * 65536L)
+				Dp(3780116480L, 0, 2, 11)
+				Branch(1, False, top)
+			}
+		}
+	}
+
+	FailStub (code As Integer) {
+		If (FailLabel == "") {
+			Imm32(0, code)
+			Imm32(1, 0)
+			Branch(14, True, "rt_fail")
+		} Else {
+			PushConst(code As Long)
+			CallFunc(FailLabel, 1)
+		}
+	}
+
+	CallRuntime (name As String, n As Integer) {
+		If (n >= 1) {
+			MemOp(True, 0, 13, 8 * (n - 1))
+			MemOp(True, 1, 13, 8 * (n - 1) + 4)
+		}
+		If (n >= 2) {
+			MemOp(True, 2, 13, 8 * (n - 2))
+			MemOp(True, 3, 13, 8 * (n - 2) + 4)
+		}
+		Set extras As Integer = 0
+		Set j As Integer = n - 1
+		While (j >= 2) {
+			MemOp(True, 4, 13, 8 * (n - 1 - j) + 8 * extras)
+			MemOp(True, 5, 13, 8 * (n - 1 - j) + 8 * extras + 4)
+			PushPair(4)
+			extras += 1
+			j -= 1
+		}
+		Branch(14, True, name)
+		If (n > 0) AddSp(8 * extras + 8 * n)
+		PushA()
+	}
+
+	HelperAB (name As String) {
+		Branch(14, True, name)
+		PushA()
+	}
+
+	PushConst (value As Long) {
+		Set lo As Integer = Bits.And(value, 4294967295L) As Long As Integer
+		Set hi As Integer = Bits.And(Bits.ShiftRight(value, 32), 4294967295L) As Long As Integer
+		Imm32(0, lo)
+		Imm32(1, hi)
+		PushA()
+	}
+
+	PushAddr (symbol As String) {
+		AddrOf(0, symbol)
+		Imm32(1, 0)
+		PushA()
+	}
+
+	LoadLocal (index As Integer) {
+		MemOp(True, 0, 11, Slot(index))
+		MemOp(True, 1, 11, Slot(index) + 4)
+		PushA()
+	}
+
+	StoreLocal (index As Integer) {
+		PopA()
+		MemOp(False, 0, 11, Slot(index))
+		MemOp(False, 1, 11, Slot(index) + 4)
+	}
+
+	LoadGlobal (symbol As String) {
+		AddrOf(2, symbol)
+		MemOp(True, 0, 2, 0)
+		MemOp(True, 1, 2, 4)
+		PushA()
+	}
+
+	StoreGlobal (symbol As String) {
+		PopA()
+		AddrOf(2, symbol)
+		MemOp(False, 0, 2, 0)
+		MemOp(False, 1, 2, 4)
+	}
+
+	DupTop () {
+		MemOp(True, 0, 13, 0)
+		MemOp(True, 1, 13, 4)
+		PushA()
+	}
+
+	DropTop () {
+		AddSp(8)
+	}
+
+	SwapTop () {
+		PopA()
+		PopB()
+		PushA()
+		PushPair(2)
+	}
+
+	Arith (kind As String, w As Integer) {
+		If (w == 1 And kind == "mul" And MulCheckedLabel != "") {
+			CallFunc(MulCheckedLabel, 2)
+			Return
+		}
+		PopB()
+		PopA()
+		If (w == 1) {
+			If (kind == "add") {
+				Dp(3767533568L, 0, 0, 2)
+				Dp(3769630720L, 1, 1, 3)
+				If (Not FastMode) Branch(6, False, "__ovf")
+			} Else If (kind == "sub") {
+				Dp(3763339264L, 0, 0, 2)
+				Dp(3771727872L, 1, 1, 3)
+				If (Not FastMode) Branch(6, False, "__ovf")
+			} Else {
+				HelperAB("rt_mul_checked")
+				Return
+			}
+		} Else {
+			If (kind == "add") {
+				Dp(3767533568L, 0, 0, 2)
+				If (Not FastMode) Branch(6, False, "__ovf")
+			} Else If (kind == "sub") {
+				Dp(3763339264L, 0, 0, 2)
+				If (Not FastMode) Branch(6, False, "__ovf")
+			} Else {
+				Word(3770679440L + 5L * 65536L + 4L * 4096L + 2L * 256L + 0L)
+				If (Not FastMode) {
+					Word(3780116480L + 5L * 65536L + 4L + 31L * 128L + 64L)
+					Branch(1, False, "__ovf")
+				}
+				Mov(0, 4)
+			}
+			Word(3785359424L + 31L * 128L + 1L * 4096L + 0L)
+		}
+		PushA()
+	}
+
+	Negate (w As Integer) {
+		PopA()
+		If (w == 1) {
+			DpImm(3798990848L, 0, 0, 0)
+			DpImm(3807379456L, 1, 1, 0)
+			If (Not FastMode) Branch(6, False, "__ovf")
+		} Else {
+			DpImm(3798990848L, 0, 0, 0)
+			If (Not FastMode) Branch(6, False, "__ovf")
+			Word(3785359424L + 31L * 128L + 1L * 4096L + 0L)
+		}
+		PushA()
+	}
+
+	Divide (isMod As Boolean, w As Integer) {
+		If (w == 1) {
+			If (isMod And ModCheckedLabel != "") {
+				CallFunc(ModCheckedLabel, 2)
+				Return
+			}
+			If (Not isMod And DivCheckedLabel != "") {
+				CallFunc(DivCheckedLabel, 2)
+				Return
+			}
+		}
+		PopB()
+		PopA()
+		If (w == 1) {
+			If (isMod) {
+				HelperAB("rt_mod_checked")
+			} Else {
+				HelperAB("rt_div_checked")
+			}
+			Return
+		}
+		Set normal As String = Fresh()
+		Set done As String = Fresh()
+		DpImm(3813670912L, 0, 2, 0)
+		Branch(0, False, "__div0")
+		DpImm(3815768064L, 0, 2, 1)
+		Branch(1, False, normal)
+		If (isMod) {
+			DpImm(3818913792L, 0, 0, 0)
+		} Else {
+			DpImm(3798990848L, 0, 0, 0)
+			Branch(6, False, "__ovf")
+		}
+		Branch(14, False, done)
+		Label(normal)
+		If (isMod) {
+			If (ModCheckedLabel == "") {
+				Branch(14, True, "rt_mod32")
+			} Else {
+				PushA()
+				PushPair(2)
+				CallFunc(ModCheckedLabel, 2)
+				PopA()
+			}
+		} Else {
+			If (DivCheckedLabel == "") {
+				Branch(14, True, "rt_div32")
+			} Else {
+				PushA()
+				PushPair(2)
+				CallFunc(DivCheckedLabel, 2)
+				PopA()
+			}
+		}
+		Label(done)
+		Word(3785359424L + 31L * 128L + 1L * 4096L + 0L)
+		PushA()
+	}
+
+	Compare (op As String) {
+		PopB()
+		PopA()
+		Set cc As Integer = 0
+		If (op == "eq" Or op == "ne") {
+			Dp(3760193536L, 0, 0, 2)
+			Dp(3760193536L, 1, 1, 3)
+			Dp(3784310784L, 0, 0, 1)
+			If (op == "ne") cc = 1
+		} Else {
+			If (op == "lt" Or op == "ge") {
+				Dp(3780116480L, 0, 0, 2)
+				Dp(3771727872L, 1, 1, 3)
+			} Else {
+				Dp(3780116480L, 0, 2, 0)
+				Dp(3771727872L, 3, 3, 1)
+			}
+			If (op == "lt" Or op == "gt") {
+				cc = 11
+			} Else {
+				cc = 10
+			}
+		}
+		DpImm(3818913792L, 0, 0, 0)
+		MovCc(cc, 0, 1)
+		DpImm(3818913792L, 1, 0, 0)
+		PushA()
+	}
+
+	Bitwise (op As String) {
+		Set base As Long = 3758096384L
+		If (op == "or") base = 3783262208L
+		If (op == "xor") base = 3760193536L
+		PopB()
+		PopA()
+		Dp(base, 0, 0, 2)
+		Dp(base, 1, 1, 3)
+		PushA()
+	}
+
+	Shift (op As String) {
+		If (op == "shl" And Shl64Label != "") {
+			CallFunc(Shl64Label, 2)
+			Return
+		}
+		If (op == "shr" And Shr64Label != "") {
+			CallFunc(Shr64Label, 2)
+			Return
+		}
+		If (op == "sar" And Sar64Label != "") {
+			CallFunc(Sar64Label, 2)
+			Return
+		}
+		PopB()
+		PopA()
+		If (op == "shl") HelperAB("rt_shl64")
+		If (op == "shr") HelperAB("rt_shr64")
+		If (op == "sar") HelperAB("rt_sar64")
+	}
+
+	LogicalNot () {
+		PopA()
+		DpImm(3793747968L, 0, 0, 1)
+		PushA()
+	}
+
+	PushFrame () {
+		Mov(0, 11)
+		Imm32(1, 0)
+		PushA()
+	}
+
+	FloatLoad () {
+		PopB()
+		PopA()
+		Word(3963620112L + 1L * 65536L + 0L * 4096L + 0L)
+		Word(3963620112L + 3L * 65536L + 2L * 4096L + 1L)
+	}
+
+	FloatBin (base As Long) {
+		FloatLoad()
+		Word(base)
+		Word(3964668688L + 1L * 65536L + 0L * 4096L + 0L)
+		PushA()
+	}
+
+	FloatArith (op As String) {
+		If (op == "fadd") FloatBin(3996125953L)
+		If (op == "fsub") FloatBin(3996126017L)
+		If (op == "fmul") FloatBin(3995077377L)
+		If (op == "fdiv") FloatBin(4001368833L)
+	}
+
+	FloatSqrt () {
+		PopA()
+		Word(3963620112L + 1L * 65536L)
+		Word(4004580288L)
+		Word(3964668688L + 1L * 65536L)
+		PushA()
+	}
+
+	FloatCompare (op As String) {
+		Set cc As Integer = 0
+		If (op == "flt") cc = 4
+		If (op == "fle") cc = 9
+		If (op == "fgt") cc = 12
+		If (op == "fge") cc = 10
+		If (op == "fne") cc = 1
+		FloatLoad()
+		Word(4004776769L)
+		Word(4008835600L)
+		DpImm(3818913792L, 0, 0, 0)
+		MovCc(cc, 0, 1)
+		DpImm(3818913792L, 1, 0, 0)
+		PushA()
+	}
+
+	Convert (op As String) {
+		If (op == "i2d" And L2dLabel != "") {
+			CallFunc(L2dLabel, 1)
+			Return
+		}
+		If (op == "d2i" And D2lLabel != "") {
+			CallFunc(D2lLabel, 1)
+			Return
+		}
+		PopA()
+		If (op == "i2d") {
+			Branch(14, True, "rt_l2d")
+		} Else If (op == "d2i") {
+			Branch(14, True, "rt_d2l")
+		} Else {
+			Word(3963620112L + 1L * 65536L + 0L * 4096L + 0L)
+			Word(4004973504L)
+			Word(4004973248L)
+			Word(3964668688L + 1L * 65536L + 0L * 4096L + 0L)
+		}
+		PushA()
+	}
+
+	PlaceLabel (name As String) {
+		Label(name)
+	}
+
+	Jump (name As String) {
+		Branch(14, False, name)
+	}
+
+	JumpIfZero (name As String) {
+		PopA()
+		Dp(3784310784L, 0, 0, 1)
+		Branch(0, False, name)
+	}
+
+	JumpIfNotZero (name As String) {
+		PopA()
+		Dp(3784310784L, 0, 0, 1)
+		Branch(1, False, name)
+	}
+
+	CallFunc (name As String, n As Integer) {
+		SubSp(8)
+		Branch(14, True, name)
+		CallAfter(n)
+	}
+
+	CallAfter (n As Integer) {
+		AddSp(8 * n + 8)
+		PushA()
+	}
+
+	CallIndirect (n As Integer) {
+		PopA()
+		SubSp(8)
+		Word(3778019120L)
+		CallAfter(n)
+	}
+
+	CallVirtual (slot As Integer, n As Integer) {
+		MemOp(True, 0, 13, 8 * (n - 1))
+		MemOp(True, 0, 0, 0)
+		MemOp(True, 0, 0, 8 * slot)
+		SubSp(8)
+		Word(3778019120L)
+		CallAfter(n)
+	}
+
+	EmitReturn () {
+		PopA()
+		Mov(13, 11)
+		Word(3904735232L)
+	}
+
+	LoadField (disp As Integer) {
+		PopPair(2)
+		MemOp(True, 0, 2, disp)
+		MemOp(True, 1, 2, disp + 4)
+		PushA()
+	}
+
+	StoreField (disp As Integer) {
+		PopA()
+		PopB()
+		MemOp(False, 0, 2, disp)
+		MemOp(False, 1, 2, disp + 4)
+	}
+
+	NewObject (size As Integer, desc As String) {
+		If (AllocLabel == "") {
+			Imm32(0, size)
+			Imm32(1, 0)
+			Branch(14, True, "rt_alloc")
+		} Else {
+			PushConst(size As Long)
+			CallFunc(AllocLabel, 1)
+			PopA()
+		}
+		AddrOf(2, desc)
+		MemOp(False, 2, 0, 0)
+		PushA()
+	}
+
+	TryBlock (handler As String) {
+		Mov(4, 13)
+		AddrOf(0, handler)
+		Imm32(1, 0)
+		PushA()
+		Mov(0, 11)
+		PushA()
+		Mov(0, 4)
+		PushA()
+		AddrOf(2, "g_handlers")
+		MemOp(True, 0, 2, 0)
+		MemOp(True, 1, 2, 4)
+		PushA()
+		Mov(0, 13)
+		Imm32(1, 0)
+		MemOp(False, 0, 2, 0)
+		MemOp(False, 1, 2, 4)
+	}
+
+	EndTry () {
+		AddrOf(2, "g_handlers")
+		MemOp(True, 0, 13, 0)
+		MemOp(True, 1, 13, 4)
+		MemOp(False, 0, 2, 0)
+		MemOp(False, 1, 2, 4)
+		AddSp(32)
+	}
+
+	CatchValue () {
+		PushA()
+	}
+
+	ExportThunk (label As String, desc As String) {
+		Label(label)
+		AddrOf(12, desc)
+		Branch(14, False, "rt_export_stub")
+	}
+
+	CallAl () {
+		Set top As String = Fresh()
+		Set done As String = Fresh()
+		PopPair(2)
+		PopPair(0)
+		Mov(12, 0)
+		PopPair(0)
+		Word(3912042240L)
+		Mov(8, 13)
+		Mov(9, 0)
+		Mov(10, 12)
+		DpImm(3813670912L, 0, 2, 0)
+		Branch(0, False, done)
+		Label(top)
+		MemOp(True, 0, 10, 0)
+		MemOp(True, 1, 10, 4)
+		PushA()
+		DpImm(3800039424L, 10, 10, 8)
+		DpImm(3796893696L, 2, 2, 1)
+		Branch(1, False, top)
+		Label(done)
+		SubSp(8)
+		Word(3778019129L)
+		Mov(13, 8)
+		Word(3904702208L)
+		PushA()
+	}
+
+	EmitSharedStubs () {
+		Label("rt_export_stub")
+		Word(3912060912L)
+		Mov(11, 13)
+		SubSp(168)
+		If (SpGlobal != "") {
+			Set hasSp As String = Fresh()
+			AddrOf(4, SpGlobal)
+			MemOp(True, 5, 4, 0)
+			MemOp(False, 5, 13, 160)
+			DpImm(3813670912L, 0, 5, 0)
+			Branch(1, False, hasSp)
+			MemOp(False, 11, 4, 0)
+			Label(hasSp)
+		}
+		Imm32(4, 0)
+		For (i As Integer In Range(4)) {
+			MemOp(False, i, 13, 8 * i)
+			MemOp(False, 4, 13, 8 * i + 4)
+		}
+		DpImm(3800039424L, 1, 13, 64)
+		Word(3967880976L)
+		For (k As Integer In Range(8)) MemOp(False, 4, 13, 128 + 4 * k)
+		Mov(4, 13)
+		DpImm(3800039424L, 5, 11, 36)
+		Mov(0, 12)
+		Imm32(1, 0)
+		PushA()
+		Mov(0, 4)
+		PushA()
+		Mov(0, 5)
+		PushA()
+		CallFunc(ExportEntryLabel, 3)
+		AddSp(8)
+		MemOp(True, 0, 13, 128)
+		MemOp(True, 1, 13, 132)
+		Word(3986492194L)
+		If (SpGlobal != "") {
+			MemOp(True, 5, 13, 160)
+			AddrOf(4, SpGlobal)
+			MemOp(False, 5, 4, 0)
+		}
+		Mov(13, 11)
+		Word(3904737264L)
+	}
+
+	DllMainThunk (label As String, desc As String) {
+		Throw Error.Create("DLLs are not supported for this architecture")
+	}
+
+	LoadMem (size As Integer, signed As Boolean) {
+		PopPair(0)
+		If (size == 1) {
+			Word(3855613952L)
+		} Else If (size == 2) {
+			Word(3788505264L)
+		} Else {
+			Word(3851419648L)
+		}
+		If (size == 4 And signed) {
+			Word(3785359424L + 31L * 128L + 1L * 4096L + 0L)
+		} Else {
+			DpImm(3818913792L, 1, 0, 0)
+		}
+		PushA()
+	}
+
+	StoreMem (size As Integer) {
+		PopA()
+		PopB()
+		If (size == 1) {
+			Word(3854696448L)
+		} Else If (size == 2) {
+			Word(3787587760L)
+		} Else {
+			Word(3850502144L)
+		}
+	}
+
+	SysCall (nargs As Integer) {
+		Set i As Integer = nargs
+		While (i >= 1) {
+			Word(3904700416L + (Bits.ShiftLeft(1, i - 1) As Long) + 4096L)
+			i -= 1
+		}
+		Word(3904700416L + 128L + 4096L)
+		Word(4009754624L)
+		Word(3785359424L + 31L * 128L + 1L * 4096L + 0L)
+		PushA()
+	}
+
+	CallC0 () {
+		PopA()
+		Mov(4, 13)
+		DpImm(3821010944L, 13, 13, 7)
+		Word(3778019120L)
+		Mov(13, 4)
+	}
+
+	FlushCode () {
+		PopB()
+		PopA()
+		Dp(3766484992L, 1, 0, 2)
+		DpImm(3818913792L, 2, 0, 0)
+		Imm32(7, 983042)
+		Word(4009754624L)
+	}
+
+	ThrowValue () {
+		If (UnhandledLabel == "") {
+			CallRuntime("rt_throw", 1)
+		} Else {
+			PopA()
+			Branch(14, False, "__throw")
+		}
+	}
+
+	Finish (entry As String, errorDesc As String) {
+		Label("__ovf")
+		FailStub(1)
+		Label("__div0")
+		FailStub(2)
+		If (UnhandledLabel != "") {
+			Label("__throw")
+			AddrOf(2, "g_handlers")
+			MemOp(True, 3, 2, 0)
+			DpImm(3813670912L, 0, 3, 0)
+			Branch(0, False, "__unhandled")
+			MemOp(True, 12, 3, 0)
+			MemOp(False, 12, 2, 0)
+			MemOp(True, 12, 3, 4)
+			MemOp(False, 12, 2, 4)
+			Imm32(1, 0)
+			MemOp(True, 13, 3, 8)
+			MemOp(True, 11, 3, 16)
+			MemOp(True, 12, 3, 24)
+			Word(3778019100L)
+			Label("__unhandled")
+			Imm32(1, 0)
+			PushA()
+			CallFunc(UnhandledLabel, 1)
+		}
+		Label("_start")
+		Mov(0, 13)
+		If (SpGlobal != "") {
+			Imm32(1, 0)
+			AddrOf(2, SpGlobal)
+			MemOp(False, 0, 2, 0)
+			MemOp(False, 1, 2, 4)
+		}
+		Imm32(0, 0)
+		Imm32(1, 0)
+		AddrOf(2, "g_handlers")
+		MemOp(False, 0, 2, 0)
+		MemOp(False, 1, 2, 4)
+		SubSp(8)
+		Branch(14, True, entry)
+		AddSp(8)
+		If (ExitLabel == "") {
+			Branch(14, True, "rt_exit")
+		} Else {
+			PushA()
+			CallFunc(ExitLabel, 1)
+		}
+	}
+
+	AtomicCas64 () {
+		Set loop As String = Fresh()
+		Set done As String = Fresh()
+		PopPair(4)
+		PopB()
+		PopA()
+		Label(loop)
+		Word(3786436511L)
+		Dp(3780116480L, 0, 6, 2)
+		Branch(1, False, done)
+		Dp(3780116480L, 0, 7, 3)
+		Branch(1, False, done)
+		Word(3785404308L)
+		DpImm(3813670912L, 0, 12, 0)
+		Branch(1, False, loop)
+		Label(done)
+		PushPair(6)
+	}
+
+	MemFence () {
+		Word(4118802527L)
+	}
+
+	SaveRegs (symbol As String) {
+		AddrOf(0, symbol)
+		MemOp(False, 13, 0, 40)
+		Imm32(1, 0)
+		PushA()
+	}
+}

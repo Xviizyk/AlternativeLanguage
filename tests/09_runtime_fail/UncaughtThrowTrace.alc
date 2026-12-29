@@ -1,0 +1,20 @@
+# @expect runtime_err #
+# @modes gc #
+# @flags default #
+# @err_contains boom-trace #
+# @err_contains at  #
+# @tags runtime_fail #
+
+Class UncaughtThrowTrace {
+	Inner () {
+		Throw Error.Create("boom-trace")
+	}
+
+	Middle () {
+		Inner()
+	}
+
+	Main () {
+		Middle()
+	}
+}

@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains needs 1 type arguments #
+# @tags negative #
+Use Box
+
+Class WrongArity {
+	Main () {
+		Set b As Box As Integer And String
+	}
+}

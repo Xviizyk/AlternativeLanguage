@@ -1,0 +1,156 @@
+Class DateTime {
+	Set Year As Public Integer = 1970
+	Set Month As Public Integer = 1
+	Set Day As Public Integer = 1
+	Set Hour As Public Integer = 0
+	Set Minute As Public Integer = 0
+	Set Second As Public Integer = 0
+	Set Millis As Public Integer = 0
+	Set OffsetMinutes As Public Integer = 0
+
+	IsLeapYear (y As Integer) {
+		Return (y % 4 == 0 And y % 100 != 0) Or (y % 400 == 0)
+	} As Static Boolean
+
+	DaysInMonth (y As Integer, m As Integer) {
+		If (m == 2) {
+			If (IsLeapYear(y)) Return 29
+			Return 28
+		}
+		If (m == 4 Or m == 6 Or m == 9 Or m == 11) Return 30
+		Return 31
+	} As Static Integer
+
+	FloorDiv (a As Long, b As Long) {
+		Set q As Long = a / b
+		Set r As Long = a % b
+		If (r != 0L And ((r < 0L) != (b < 0L))) q -= 1L
+		Return q
+	} As Static Long
+
+	DaysFromCivil (y0 As Integer, m0 As Integer, d0 As Integer) {
+		Set y As Long = y0 As Long
+		Set m As Long = m0 As Long
+		Set d As Long = d0 As Long
+		If (m <= 2L) y -= 1L
+		Set era As Long = FloorDiv(y, 400L)
+		Set yoe As Long = y - era * 400L
+		Set mp As Long = m - 3L
+		If (m <= 2L) mp = m + 9L
+		Set doy As Long = (153L * mp + 2L) / 5L + d - 1L
+		Set doe As Long = yoe * 365L + yoe / 4L - yoe / 100L + doy
+		Return era * 146097L + doe - 719468L
+	} As Static Long
+
+	FromUnixMs (unixMs As Long, offsetMinutes As Integer = 0) {
+		Set adj As Long = unixMs + (offsetMinutes As Long) * 60000L
+		Set totalSec As Long = FloorDiv(adj, 1000L)
+		Set ms As Long = adj - totalSec * 1000L
+		Set days As Long = FloorDiv(totalSec, 86400L)
+		Set secOfDay As Long = totalSec - days * 86400L
+		Set z As Long = days + 719468L
+		Set era As Long = FloorDiv(z, 146097L)
+		Set doe As Long = z - era * 146097L
+		Set yoe As Long = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+		Set y As Long = yoe + era * 400L
+		Set doy As Long = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+		Set mp As Long = (5L * doy + 2L) / 153L
+		Set d As Long = doy - (153L * mp + 2L) / 5L + 1L
+		Set m As Long = mp + 3L
+		If (mp >= 10L) m = mp - 9L
+		If (m <= 2L) y += 1L
+		Set dt As DateTime
+		dt.Year = y As Integer
+		dt.Month = m As Integer
+		dt.Day = d As Integer
+		dt.Hour = (secOfDay / 3600L) As Integer
+		dt.Minute = ((secOfDay % 3600L) / 60L) As Integer
+		dt.Second = (secOfDay % 60L) As Integer
+		dt.Millis = ms As Integer
+		dt.OffsetMinutes = offsetMinutes
+		Return dt
+	} As Static DateTime
+
+	Now (offsetMinutes As Integer = 0) {
+		Return FromUnixMs(System.NowMs(), offsetMinutes)
+	} As Static DateTime
+
+	ToUnixMs () {
+		Set days As Long = DaysFromCivil(Year, Month, Day)
+		Set sec As Long = days * 86400L + (Hour As Long) * 3600L + (Minute As Long) * 60L + (Second As Long)
+		Return sec * 1000L + (Millis As Long) - (OffsetMinutes As Long) * 60000L
+	} As Long
+
+	DayOfWeek () {
+		Set d As Long = DaysFromCivil(Year, Month, Day)
+		Set dow As Long = (d + 4L) % 7L
+		If (dow < 0L) dow += 7L
+		Return dow As Integer
+	} As Integer
+
+	AddSeconds (seconds As Long) {
+		Return FromUnixMs(ToUnixMs() + seconds * 1000L, OffsetMinutes)
+	} As DateTime
+
+	AddDays (days As Integer) {
+		Return FromUnixMs(ToUnixMs() + (days As Long) * 86400000L, OffsetMinutes)
+	} As DateTime
+
+	Pad (v As Integer, width As Integer) {
+		Set s As String = v As String
+		While (s.Length() < width) s = "0" + s
+		Return s
+	} As Static String
+
+	FormatIso (includeMillis As Boolean = False) {
+		Set base As String = Pad(Year, 4) + "-" + Pad(Month, 2) + "-" + Pad(Day, 2) + "T" + Pad(Hour, 2) + ":" + Pad(Minute, 2) + ":" + Pad(Second, 2)
+		If (includeMillis) base = base + "." + Pad(Millis, 3)
+		If (OffsetMinutes == 0) Return base + "Z"
+		Set sign As String = "+"
+		Set om As Integer = OffsetMinutes
+		If (om < 0) {
+			sign = "-"
+			om = 0 - om
+		}
+		Return base + sign + Pad(om / 60, 2) + ":" + Pad(om % 60, 2)
+	} As String
+
+	ParseIso (text As String) {
+		If (text.Length() < 10) Throw Error.Create("DateTime: invalid ISO-8601 string: " + text)
+		Set dt As DateTime
+		dt.Year = text.Substring(0, 4) As Integer
+		dt.Month = text.Substring(5, 2) As Integer
+		dt.Day = text.Substring(8, 2) As Integer
+		If (dt.Month < 1 Or dt.Month > 12 Or dt.Day < 1 Or dt.Day > DaysInMonth(dt.Year, dt.Month)) {
+			Throw Error.Create("DateTime: invalid date: " + text)
+		}
+		If (text.Length() >= 19) {
+			dt.Hour = text.Substring(11, 2) As Integer
+			dt.Minute = text.Substring(14, 2) As Integer
+			dt.Second = text.Substring(17, 2) As Integer
+			Set p As Integer = 19
+			If (p < text.Length() And text.Get(p) == ".") {
+				p += 1
+				Set msStr As String = ""
+				While (p < text.Length() And text.Code(p) >= 48 And text.Code(p) <= 57) {
+					If (msStr.Length() < 3) msStr = msStr + text.Get(p)
+					p += 1
+				}
+				While (msStr.Length() < 3) msStr = msStr + "0"
+				dt.Millis = msStr As Integer
+			}
+			If (p < text.Length()) {
+				Set tz As String = text.Get(p)
+				If (tz == "+" Or tz == "-") {
+					If (p + 6 <= text.Length()) {
+						Set oh As Integer = text.Substring(p + 1, 2) As Integer
+						Set omin As Integer = text.Substring(p + 4, 2) As Integer
+						dt.OffsetMinutes = oh * 60 + omin
+						If (tz == "-") dt.OffsetMinutes = 0 - dt.OffsetMinutes
+					}
+				}
+			}
+		}
+		Return dt
+	} As Static DateTime
+}

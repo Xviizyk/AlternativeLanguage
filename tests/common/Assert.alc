@@ -1,0 +1,87 @@
+Use Terminal
+Use System
+
+Class Assert {
+	Set Checks As Public Integer = 0
+	Set Failures As Public Integer = 0
+
+	Fail (msg As String) {
+		Checks += 1
+		Failures += 1
+		Terminal.ErrLine("FAIL: " + msg)
+	}
+
+	True (cond As Boolean, msg As String) {
+		Checks += 1
+		If (Not cond) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (expected True)")
+		}
+	}
+
+	False (cond As Boolean, msg As String) {
+		Checks += 1
+		If (cond) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (expected False)")
+		}
+	}
+
+	Eq (actual As Integer, expected As Integer, msg As String) {
+		Checks += 1
+		If (actual != expected) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got " + actual As String + ", expected " + expected As String + ")")
+		}
+	}
+
+	Ne (actual As Integer, expected As Integer, msg As String) {
+		Checks += 1
+		If (actual == expected) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got unexpected " + actual As String + ")")
+		}
+	}
+
+	EqL (actual As Long, expected As Long, msg As String) {
+		Checks += 1
+		If (actual != expected) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got " + actual As String + ", expected " + expected As String + ")")
+		}
+	}
+
+	EqB (actual As Boolean, expected As Boolean, msg As String) {
+		Checks += 1
+		If (actual != expected) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got " + actual As String + ", expected " + expected As String + ")")
+		}
+	}
+
+	EqS (actual As String, expected As String, msg As String) {
+		Checks += 1
+		If (actual != expected) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got '" + actual + "', expected '" + expected + "')")
+		}
+	}
+
+	Approx (actual As Double, expected As Double, eps As Double, msg As String) {
+		Checks += 1
+		Set d As Double = actual - expected
+		If (d < 0.0) d = 0.0 - d
+		If (d > eps) {
+			Failures += 1
+			Terminal.ErrLine("FAIL: " + msg + " (got " + actual As String + ", expected " + expected As String + " +- " + eps As String + ")")
+		}
+	}
+
+	Done () {
+		If (Failures > 0) {
+			Terminal.ErrLine("ASSERT FAILED: " + Failures As String + "/" + Checks As String)
+			System.Exit(1)
+		}
+		Terminal.OutLine("OK (" + Checks As String + " checks)")
+	}
+} As Static

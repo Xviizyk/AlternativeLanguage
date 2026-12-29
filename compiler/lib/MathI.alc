@@ -1,0 +1,124 @@
+Use Bits
+
+Class MathI {
+	MinValue () { Return -2147483647 - 1 } As Integer
+	MaxValue () { Return 2147483647 } As Integer
+
+	Abs (v As Integer) {
+		If (v < 0) Return 0 - v
+		Return v
+	} As Integer
+
+	Min (a As Integer, b As Integer) {
+		If (a < b) Return a
+		Return b
+	} As Integer
+
+	Max (a As Integer, b As Integer) {
+		If (a > b) Return a
+		Return b
+	} As Integer
+
+	Clamp (min As Integer, max As Integer, value As Integer) {
+		If (value < min) Return min
+		If (value > max) Return max
+		Return value
+	} As Integer
+
+	Sign (v As Integer) {
+		If (v < 0) Return -1
+		If (v > 0) Return 1
+		Return 0
+	} As Integer
+
+	IsEven (v As Integer) { Return v % 2 == 0 } As Boolean
+	IsOdd (v As Integer) { Return v % 2 != 0 } As Boolean
+
+	DivFloor (a As Integer, b As Integer) {
+		Set q As Integer = a / b
+		Set r As Integer = a % b
+		If (r != 0 And (r < 0) != (b < 0)) q -= 1
+		Return q
+	} As Integer
+
+	ModFloor (a As Integer, b As Integer) {
+		Set r As Integer = a % b
+		If (r != 0 And (r < 0) != (b < 0)) r += b
+		Return r
+	} As Integer
+
+	Wrap (value As Integer, min As Integer, max As Integer) {
+		Set span As Integer = max - min
+		If (span <= 0) Return min
+		Return min + ModFloor(value - min, span)
+	} As Integer
+
+	Pow (base As Integer, exp As Integer) {
+		If (exp < 0) Throw Error.Create("MathI.Pow: negative exponent")
+		Set r As Integer = 1
+		Set b As Integer = base
+		Set e As Integer = exp
+		While (e > 0) {
+			If (e % 2 == 1) r = r * b
+			e = e / 2
+			If (e > 0) b = b * b
+		}
+		Return r
+	} As Integer
+
+	Sqrt (v As Integer) {
+		If (v < 0) Throw Error.Create("MathI.Sqrt: negative argument")
+		If (v < 2) Return v
+		Set lo As Integer = 1
+		Set hi As Integer = v / 2
+		Set ans As Integer = 1
+		While (lo <= hi) {
+			Set mid As Integer = lo + (hi - lo) / 2
+			If (mid <= v / mid) {
+				ans = mid
+				lo = mid + 1
+			} Else {
+				hi = mid - 1
+			}
+		}
+		Return ans
+	} As Integer
+
+	Gcd (a As Integer, b As Integer) {
+		Set x As Integer = Abs(a)
+		Set y As Integer = Abs(b)
+		While (y != 0) {
+			Set t As Integer = x % y
+			x = y
+			y = t
+		}
+		Return x
+	} As Integer
+
+	Lcm (a As Integer, b As Integer) {
+		If (a == 0 Or b == 0) Return 0
+		Return Abs((a / Gcd(a, b)) * b)
+	} As Integer
+
+	IsPowerOfTwo (v As Integer) {
+		Return v > 0 And Bits.And(v, v - 1) == 0
+	} As Boolean
+
+	NextPowerOfTwo (v As Integer) {
+		If (v <= 1) Return 1
+		Set p As Integer = 1
+		While (p < v) p = p * 2
+		Return p
+	} As Integer
+
+	Log2 (v As Integer) {
+		If (v <= 0) Throw Error.Create("MathI.Log2: argument must be positive")
+		Set n As Integer = 0
+		Set x As Integer = v
+		While (x >= 2) {
+			x = x / 2
+			n += 1
+		}
+		Return n
+	} As Integer
+} As Static

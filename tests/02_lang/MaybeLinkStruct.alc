@@ -1,0 +1,47 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+Use Assert
+Use Vec3F
+Use Mat4F
+
+Class MaybeLinkStruct {
+	Pick (m As Maybe Integer) {
+		If (m Is Null) Return -1
+		Return m + 1
+	} As Integer
+
+	Main () {
+		Set m As Maybe Integer = Null
+		Assert.Eq(m Otherwise 9, 9, "otherwise null")
+		Assert.Eq(Pick(Null), -1, "narrow null")
+		Assert.Eq(Pick(41), 42, "narrow non-null")
+		Set b As Maybe Boolean = True
+		If (b IsNot Null) {
+			Assert.True(b, "narrow maybe bool")
+		} Else {
+			Assert.Fail("should not be null")
+		}
+
+		Set v1 As Vec3F = Vec3F.Make(1.0F, 2.0F, 3.0F)
+		Set v2 As Vec3F = v1
+		v2.X = 99.0F
+		Assert.Approx(v1.X As Double, 1.0, 0.001, "struct copy isolation")
+		Assert.Approx(v2.X As Double, 99.0, 0.001, "struct mutated")
+
+		Set v3 As Vec3F = v1 + Vec3F.Make(4.0F, 5.0F, 6.0F)
+		Assert.Approx(v3.Y As Double, 7.0, 0.001, "struct operator+")
+
+		Set id As Mat4F = Mat4F.Identity()
+		Set tr As Mat4F = Mat4F.Translation(2.0F, 3.0F, 4.0F)
+		Set pt As Vec3F = (id * tr).TransformPoint(Vec3F.Make(1.0F, 1.0F, 1.0F))
+		Assert.Approx(pt.X As Double, 3.0, 0.001, "mat4 transform x")
+		Assert.Approx(pt.Z As Double, 5.0, 0.001, "mat4 transform z")
+
+		Set xs As List As Integer = [10, 20]
+		Set r As Link As List As Integer = xs
+		r.Add(30)
+		Assert.Eq(xs.Count(), 3, "link mutates target")
+		Assert.Done()
+	}
+}

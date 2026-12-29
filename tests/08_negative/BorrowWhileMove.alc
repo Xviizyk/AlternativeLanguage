@@ -1,0 +1,14 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains while it is borrowed #
+# @tags negative,memory #
+Use Terminal
+
+Class BorrowWhileMove {
+	Main () {
+		Set a As List As Integer = [1, 2]
+		Set r As Link As List As Integer = a
+		Set b As List As Integer = a
+		Terminal.OutLine(r.Count() As String + b.Count() As String)
+	}
+}

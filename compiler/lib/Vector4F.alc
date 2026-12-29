@@ -1,0 +1,39 @@
+Use MathF
+
+Class Vector4F {
+	Set X As Public Float
+	Set Y As Public Float
+	Set Z As Public Float
+	Set W As Public Float
+
+	Init (x As Float, y As Float, z As Float, w As Float) {
+		X = x
+		Y = y
+		Z = z
+		W = w
+	}
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y + Z * Z + W * W)
+	} As Float
+
+	OpAdd (o As Link As Vector4F) {
+		Set r As Vector4F
+		r.Init(X + o.X, Y + o.Y, Z + o.Z, W + o.W)
+		Return r
+	} As Vector4F
+
+	OpSub (o As Link As Vector4F) {
+		Set r As Vector4F
+		r.Init(X - o.X, Y - o.Y, Z - o.Z, W - o.W)
+		Return r
+	} As Vector4F
+
+	OpMul (s As Float) {
+		Set r As Vector4F
+		r.Init(X * s, Y * s, Z * s, W * s)
+		Return r
+	} As Vector4F
+
+	Dot (o As Link As Vector4F) { Return X * o.X + Y * o.Y + Z * o.Z + W * o.W } As Float
+}

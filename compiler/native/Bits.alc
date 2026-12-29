@@ -1,0 +1,15 @@
+Class Bits {
+	And (a As Integer, b As Integer) As Integer
+	And (a As Long, b As Long) As Long
+	Or (a As Integer, b As Integer) As Integer
+	Or (a As Long, b As Long) As Long
+	Xor (a As Integer, b As Integer) As Integer
+	Xor (a As Long, b As Long) As Long
+	Not (a As Integer) As Integer
+	Not (a As Long) As Long
+	ShiftLeft (a As Integer, count As Integer) As Integer
+	ShiftLeft (a As Long, count As Integer) As Long
+	ShiftRight (a As Integer, count As Integer) As Integer
+	ShiftRight (a As Long, count As Integer) As Long
+	Count (a As Integer) As Integer
+} As Static

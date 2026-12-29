@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains unterminated string #
+# @tags negative #
+
+Class UnterminatedString {
+	Main () {
+		Set s As String = "oops
+	}
+}

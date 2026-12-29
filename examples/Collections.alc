@@ -1,0 +1,45 @@
+Use Terminal
+
+Class Collections {
+	Greet (name As String = "world") {
+		Return "Hello, " + name + "!"
+	} As String
+
+	Describe (v As Integer = 1) {
+		Return "int " + v As String
+	} As String
+
+	Describe (v As Float = 1F) {
+		Return "float " + v As String
+	} As String
+
+	Twice (v As Maybe Integer) {
+		If (v Is Null) Return 0
+		Return v * 2
+	} As Integer
+
+	Main () {
+		Terminal.OutLine(Greet())
+		Terminal.OutLine(Greet("AL"))
+		Terminal.OutLine(Describe(5))
+		Terminal.OutLine(Describe(2.5F))
+		Terminal.OutLine(Twice(21) As String)
+
+		Set scores As Map As String And Integer
+		scores.Put("ann", 3)
+		scores.Put("bob", 5)
+
+		Set names As List As String = scores.Keys()
+		For (name As String In names) {
+			Terminal.OutLine(name + " = " + scores.Get(name) As String)
+		}
+		Terminal.OutLine("zed = " + (scores.Find("zed") Otherwise 0) As String)
+
+		Set total As Integer
+		For (i As Integer In Range(1, 6)) {
+			If (i == 3) Continue
+			total += i
+		}
+		Terminal.OutLine("total = " + total As String)
+	}
+}

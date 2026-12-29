@@ -1,0 +1,31 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Memory
+Use GcNode
+
+Class GcBasics {
+	Main () {
+		Assert.EqS(Memory.Mode(), "gc", "mode is gc")
+		# Cycle collection #
+		For (i As Integer In Range(500)) {
+			Set a As GcNode
+			Set b As GcNode
+			a.Next = b
+			b.Next = a
+		}
+		# Large OS-page-backed blocks (>= 64 KB) #
+		For (j As Integer In Range(64)) {
+			Set big As Long = Memory.AllocNoScan(131072L)
+		}
+		For (k As Integer In Range(20000)) {
+			Set xs As List As Integer = [k, k + 1, k + 2]
+		}
+		Memory.Collect()
+		Assert.True(Memory.Collections() >= 1L, "gc collected")
+		Assert.True(Memory.FreedBytes() > 0L, "gc freed bytes > 0")
+		Assert.Done()
+	}
+}

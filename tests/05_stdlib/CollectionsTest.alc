@@ -1,0 +1,50 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+Use Assert
+Use Collections/Stack
+Use Collections/Queue
+Use Collections/PriorityQueue
+Use Collections/HashSet
+Use Algorithm
+
+Class CollectionsTest {
+	Main () {
+		Set st As Stack As Integer
+		st.Push(1)
+		st.Push(2)
+		Assert.Eq(st.Pop(), 2, "stack pop")
+		Assert.Eq(st.Peek(), 1, "stack peek")
+
+		Set q As Queue As String
+		q.Enqueue("x")
+		q.Enqueue("y")
+		Assert.EqS(q.Dequeue(), "x", "queue dequeue")
+		Assert.EqS(q.Peek(), "y", "queue peek")
+
+		Set pq As PriorityQueue As Integer
+		pq.Init(Lambda (a As Integer, b As Integer) { Return a < b } As Boolean)
+		pq.Push(5)
+		pq.Push(1)
+		pq.Push(3)
+		Assert.Eq(pq.Pop(), 1, "pq min 1")
+		Assert.Eq(pq.Pop(), 3, "pq min 2")
+
+		Set hs As HashSet As String
+		hs.Add("a")
+		hs.Add("a")
+		hs.Add("b")
+		Assert.Eq(hs.Count(), 2, "hashset dedup")
+		Assert.True(hs.Contains("b"), "hashset contains")
+		Assert.True(hs.Remove("b"), "hashset remove")
+		Assert.False(hs.Contains("b"), "hashset removed")
+
+		Set xs As List As Integer = [3, 1, 4, 1, 5]
+		Assert.Eq(Algorithm.Min(xs), 1, "algo min")
+		Assert.Eq(Algorithm.Max(xs), 5, "algo max")
+		Assert.Eq(Algorithm.Count(xs, Lambda (v As Integer) { Return v == 1 } As Boolean), 2, "algo count")
+		Assert.True(Algorithm.Any(xs, Lambda (v As Integer) { Return v > 4 } As Boolean), "algo any")
+		Assert.False(Algorithm.All(xs, Lambda (v As Integer) { Return v > 1 } As Boolean), "algo all")
+		Assert.Done()
+	}
+}

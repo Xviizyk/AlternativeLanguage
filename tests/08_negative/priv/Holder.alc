@@ -1,0 +1,5 @@
+Class Holder {
+	Secret () {
+		Return 42
+	} As Private Integer
+}

@@ -1,0 +1,524 @@
+Use ../backend/Bytes
+Use ../backend/DataSection
+Use ../backend/Target
+Use ../arch/Arch
+Use Bits
+Use DebugData
+
+Class Dwarf {
+	Uleb128 (out As Link As Bytes, v As Long) {
+		Set x As Long = v
+		If (x < 0L) x = 0L
+		While (True) {
+			Set b As Integer = Bits.And(x, 127L) As Integer
+			x = Bits.ShiftRight(x, 7)
+			If (x != 0L) {
+				out.Byte(b + 128)
+			} Else {
+				out.Byte(b)
+				Break
+			}
+		}
+	} As Static
+
+	Sleb128 (out As Link As Bytes, v As Long) {
+		Set x As Long = v
+		Set more As Boolean = True
+		While (more) {
+			Set b As Integer = Bits.And(x, 127L) As Integer
+			x = Bits.ShiftRight(x, 7)
+			Set signBit As Boolean = Bits.And(b, 64) != 0
+			If ((x == 0L And Not signBit) Or (x == -1L And signBit)) {
+				more = False
+			} Else {
+				b = b + 128
+			}
+			out.Byte(b)
+		}
+	} As Static
+
+	PutCStr (out As Link As Bytes, s As String) {
+		Set b As List As Integer = DebugData.Utf8Of(s)
+		For (x As Integer In b) out.Data.Add(x)
+		out.Byte(0)
+	} As Static
+
+	AddStr (tab As Link As Bytes, map As Link As Map As String And Integer, s As String) {
+		If (map.Has(s)) Return map[s]
+		Set off As Integer = tab.Count()
+		map[s] = off
+		PutCStr(tab, s)
+		Return off
+	} As Static Integer
+
+	PutAddr (out As Link As Bytes, addr As Long, ptrSize As Integer) {
+		If (ptrSize == 8) {
+			out.U64(addr)
+		} Else {
+			out.U32(Bits.And(addr, 4294967295L) As Integer)
+		}
+	} As Static
+
+	PatchU16 (out As Link As Bytes, pos As Integer, value As Integer) {
+		out.Data.Put(pos, Bits.And(value, 255))
+		out.Data.Put(pos + 1, Bits.And(Bits.ShiftRight(value, 8), 255))
+	} As Static
+
+	FrameRegOp (arch As String) {
+		If (arch == "arm64") Return 80 + 29
+		If (arch == "riscv64") Return 80 + 8
+		If (arch == "x86") Return 80 + 5
+		If (arch == "arm") Return 80 + 11
+		Return 80 + 6
+	} As Static Integer
+
+	BuildAbbrev () {
+		Set ab As Bytes
+		Uleb128(ab, 1L)
+		Uleb128(ab, 17L)
+		ab.Byte(1)
+		Uleb128(ab, 37L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 19L)
+		Uleb128(ab, 5L)
+		Uleb128(ab, 3L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 27L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 17L)
+		Uleb128(ab, 1L)
+		Uleb128(ab, 18L)
+		Uleb128(ab, 6L)
+		Uleb128(ab, 16L)
+		Uleb128(ab, 23L)
+		ab.Byte(0)
+		ab.Byte(0)
+
+		Uleb128(ab, 2L)
+		Uleb128(ab, 36L)
+		ab.Byte(0)
+		Uleb128(ab, 3L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 62L)
+		Uleb128(ab, 11L)
+		Uleb128(ab, 11L)
+		Uleb128(ab, 11L)
+		ab.Byte(0)
+		ab.Byte(0)
+
+		Uleb128(ab, 3L)
+		Uleb128(ab, 46L)
+		ab.Byte(1)
+		Uleb128(ab, 3L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 110L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 58L)
+		Uleb128(ab, 5L)
+		Uleb128(ab, 59L)
+		Uleb128(ab, 6L)
+		Uleb128(ab, 17L)
+		Uleb128(ab, 1L)
+		Uleb128(ab, 18L)
+		Uleb128(ab, 6L)
+		Uleb128(ab, 64L)
+		Uleb128(ab, 24L)
+		Uleb128(ab, 63L)
+		Uleb128(ab, 25L)
+		ab.Byte(0)
+		ab.Byte(0)
+
+		Uleb128(ab, 4L)
+		Uleb128(ab, 5L)
+		ab.Byte(0)
+		Uleb128(ab, 3L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 73L)
+		Uleb128(ab, 19L)
+		Uleb128(ab, 2L)
+		Uleb128(ab, 24L)
+		ab.Byte(0)
+		ab.Byte(0)
+
+		Uleb128(ab, 5L)
+		Uleb128(ab, 52L)
+		ab.Byte(0)
+		Uleb128(ab, 3L)
+		Uleb128(ab, 14L)
+		Uleb128(ab, 58L)
+		Uleb128(ab, 5L)
+		Uleb128(ab, 59L)
+		Uleb128(ab, 6L)
+		Uleb128(ab, 73L)
+		Uleb128(ab, 19L)
+		Uleb128(ab, 2L)
+		Uleb128(ab, 24L)
+		ab.Byte(0)
+		ab.Byte(0)
+
+		ab.Byte(0)
+		Return ab
+	} As Static Bytes
+
+	BuildDebugLine (dbg As Link As DebugData, codeBase As Integer) {
+		Set ln As Bytes
+		Set ptrSize As Integer = dbg.PointerSize
+		ln.U32(0)
+		ln.U16(4)
+		ln.U32(0)
+		ln.Byte(1)
+		ln.Byte(1)
+		ln.Byte(1)
+		ln.Byte(251)
+		ln.Byte(14)
+		ln.Byte(13)
+		Set stdLens As List As Integer = [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]
+		For (sl As Integer In stdLens) ln.Byte(sl)
+
+		Set dirs As List As String
+		Set dirMap As Map As String And Integer
+		Set fileDirs As List As Integer
+		Set fileBases As List As String
+		For (fp As String In dbg.Files) {
+			Set norm As String = fp.Replace("\\", "/")
+			Set slash As Integer = norm.LastIndexOf("/")
+			Set dir As String = ""
+			Set base As String = norm
+			If (slash == 0) {
+				dir = "/"
+				base = norm.Substring(1)
+			} Else If (slash > 0) {
+				dir = norm.Substring(0, slash)
+				base = norm.Substring(slash + 1)
+			}
+			Set di As Integer = 0
+			If (dir != "" And dir != ".") {
+				If (dirMap.Has(dir)) {
+					di = dirMap[dir]
+				} Else {
+					dirs.Add(dir)
+					di = dirs.Count()
+					dirMap[dir] = di
+				}
+			}
+			fileDirs.Add(di)
+			fileBases.Add(base)
+		}
+		For (d As String In dirs) PutCStr(ln, d)
+		ln.Byte(0)
+		For (fi As Integer In Range(fileBases.Count())) {
+			PutCStr(ln, fileBases[fi])
+			Uleb128(ln, fileDirs[fi] As Long)
+			Uleb128(ln, 0L)
+			Uleb128(ln, 0L)
+		}
+		ln.Byte(0)
+
+		Set progStart As Integer = ln.Count()
+		ln.PatchU32(6, progStart - 10)
+
+		For (fni As Integer In Range(dbg.FnLabel.Count())) {
+			Set cnt As Integer = dbg.FnLineCount[fni]
+			If (cnt <= 0) Continue
+			Set fStart As Integer = dbg.FnStart[fni]
+			Set fEnd As Integer = dbg.FnEnd[fni]
+			If (fEnd < fStart) fEnd = fStart
+			Set curAddr As Long = (codeBase + fStart) As Long
+			Set curFile As Integer = 1
+			Set curLine As Integer = 1
+			ln.Byte(0)
+			Uleb128(ln, (1 + ptrSize) As Long)
+			ln.Byte(2)
+			PutAddr(ln, curAddr, ptrSize)
+
+			Set ls As Integer = dbg.FnLineStart[fni]
+			For (li As Integer In Range(cnt)) {
+				Set idx As Integer = ls + li
+				Set rowAddr As Long = (codeBase + dbg.LinePos[idx]) As Long
+				Set rowFile As Integer = dbg.LineFile[idx]
+				Set rowLine As Integer = dbg.LineNum[idx]
+				If (rowFile < 1 Or rowFile > dbg.Files.Count()) Continue
+				If (rowLine < 1) rowLine = 1
+				If (rowAddr < curAddr) Continue
+				If (rowFile != curFile) {
+					ln.Byte(4)
+					Uleb128(ln, rowFile As Long)
+					curFile = rowFile
+				}
+				Set dAddr As Long = rowAddr - curAddr
+				If (dAddr > 0L) {
+					ln.Byte(2)
+					Uleb128(ln, dAddr)
+					curAddr = rowAddr
+				}
+				Set dLine As Long = (rowLine - curLine) As Long
+				If (dLine != 0L) {
+					ln.Byte(3)
+					Sleb128(ln, dLine)
+					curLine = rowLine
+				}
+				ln.Byte(1)
+			}
+			Set endAddr As Long = (codeBase + fEnd) As Long
+			If (endAddr > curAddr) {
+				ln.Byte(2)
+				Uleb128(ln, endAddr - curAddr)
+			}
+			ln.Byte(0)
+			ln.Byte(1)
+			ln.Byte(1)
+		}
+
+		ln.PatchU32(0, ln.Count() - 4)
+		Return ln
+	} As Static Bytes
+
+	EmitFbregLoc (info As Link As Bytes, disp As Integer) {
+		Set loc As Bytes
+		loc.Byte(145)
+		Sleb128(loc, disp As Long)
+		Uleb128(info, loc.Count() As Long)
+		For (b As Integer In loc.Data) info.Data.Add(b)
+	} As Static
+
+	BuildDebugInfo (dbg As Link As DebugData, codeBase As Integer, codeSize As Integer, strTab As Link As Bytes, strMap As Link As Map As String And Integer) {
+		Set info As Bytes
+		Set ptrSize As Integer = dbg.PointerSize
+		info.U32(0)
+		info.U16(4)
+		info.U32(0)
+		info.Byte(ptrSize)
+
+		Set mainName As String = dbg.MainFile
+		If (mainName == "" And dbg.Files.Count() > 0) mainName = dbg.Files[0]
+		If (mainName == "") mainName = "program.alc"
+		Set compDir As String = dbg.CompDir
+		If (compDir == "") compDir = "."
+
+		Uleb128(info, 1L)
+		info.U32(AddStr(strTab, strMap, "alc"))
+		info.U16(12)
+		info.U32(AddStr(strTab, strMap, mainName))
+		info.U32(AddStr(strTab, strMap, compDir))
+		PutAddr(info, codeBase As Long, ptrSize)
+		info.U32(codeSize)
+		info.U32(0)
+
+		Set tI64 As Integer = info.Count()
+		Uleb128(info, 2L)
+		info.U32(AddStr(strTab, strMap, "int64_t"))
+		info.Byte(5)
+		info.Byte(8)
+
+		Set tF64 As Integer = info.Count()
+		Uleb128(info, 2L)
+		info.U32(AddStr(strTab, strMap, "double"))
+		info.Byte(4)
+		info.Byte(8)
+
+		Set tBool As Integer = info.Count()
+		Uleb128(info, 2L)
+		info.U32(AddStr(strTab, strMap, "bool"))
+		info.Byte(2)
+		info.Byte(8)
+
+		Set tPtr As Integer = info.Count()
+		Uleb128(info, 2L)
+		info.U32(AddStr(strTab, strMap, "void*"))
+		info.Byte(1)
+		info.Byte(8)
+
+		Set fpOp As Integer = FrameRegOp(dbg.Arch)
+		For (fni As Integer In Range(dbg.FnLabel.Count())) {
+			Set fStart As Integer = dbg.FnStart[fni]
+			Set fEnd As Integer = dbg.FnEnd[fni]
+			If (fEnd <= fStart) Continue
+			Set df As Integer = dbg.FnFile[fni]
+			If (df < 0 Or df > dbg.Files.Count()) df = 0
+			Set dl As Integer = dbg.FnLine[fni]
+			If (dl < 0) dl = 0
+			Uleb128(info, 3L)
+			info.U32(AddStr(strTab, strMap, dbg.FnName[fni]))
+			info.U32(AddStr(strTab, strMap, dbg.FnLabel[fni]))
+			info.U16(df)
+			info.U32(dl)
+			PutAddr(info, (codeBase + fStart) As Long, ptrSize)
+			info.U32(fEnd - fStart)
+			Uleb128(info, 1L)
+			info.Byte(fpOp)
+
+			If (Not dbg.FnHasEnv[fni] And Not dbg.FnHasHot[fni]) {
+				Set vs As Integer = dbg.FnVarStart[fni]
+				Set vc As Integer = dbg.FnVarCount[fni]
+				Set np As Integer = dbg.FnNParams[fni]
+				For (vi As Integer In Range(vc)) {
+					Set idx As Integer = vs + vi
+					Set tk As Integer = DebugData.TypeKind(dbg.VarType[idx])
+					Set tRef As Integer = tPtr
+					If (tk == 1) tRef = tI64
+					If (tk == 2) tRef = tF64
+					If (tk == 3) tRef = tBool
+					Set disp As Integer = DebugData.SlotDisp(np, dbg.VarSlot[idx])
+					If (dbg.VarIsParam[idx]) {
+						Uleb128(info, 4L)
+						info.U32(AddStr(strTab, strMap, dbg.VarName[idx]))
+						info.U32(tRef)
+						EmitFbregLoc(info, disp)
+					} Else {
+						Set vf As Integer = dbg.VarFile[idx]
+						If (vf < 0 Or vf > dbg.Files.Count()) vf = df
+						Set vl As Integer = dbg.VarLine[idx]
+						If (vl < 0) vl = dl
+						Uleb128(info, 5L)
+						info.U32(AddStr(strTab, strMap, dbg.VarName[idx]))
+						info.U16(vf)
+						info.U32(vl)
+						info.U32(tRef)
+						EmitFbregLoc(info, disp)
+					}
+				}
+			}
+			info.Byte(0)
+		}
+		info.Byte(0)
+		info.PatchU32(0, info.Count() - 4)
+		Return info
+	} As Static Bytes
+
+	WriteSym (sym As Link As Bytes, wide As Boolean, nameOff As Integer, infoByte As Integer, shndx As Integer, val As Long, sz As Long) {
+		If (wide) {
+			sym.U32(nameOff)
+			sym.Byte(infoByte)
+			sym.Byte(0)
+			sym.U16(shndx)
+			sym.U64(val)
+			sym.U64(sz)
+		} Else {
+			sym.U32(nameOff)
+			sym.U32(Bits.And(val, 4294967295L) As Integer)
+			sym.U32(Bits.And(sz, 4294967295L) As Integer)
+			sym.Byte(infoByte)
+			sym.Byte(0)
+			sym.U16(shndx)
+		}
+	} As Static
+
+	WriteShdr (out As Link As Bytes, wide As Boolean, nameOff As Integer, stype As Integer, flags As Long, addr As Long, off As Long, sz As Long, link As Integer, info As Integer, align As Long, entSz As Long) {
+		If (wide) {
+			out.U32(nameOff)
+			out.U32(stype)
+			out.U64(flags)
+			out.U64(addr)
+			out.U64(off)
+			out.U64(sz)
+			out.U32(link)
+			out.U32(info)
+			out.U64(align)
+			out.U64(entSz)
+		} Else {
+			out.U32(nameOff)
+			out.U32(stype)
+			out.U32(Bits.And(flags, 4294967295L) As Integer)
+			out.U32(Bits.And(addr, 4294967295L) As Integer)
+			out.U32(Bits.And(off, 4294967295L) As Integer)
+			out.U32(Bits.And(sz, 4294967295L) As Integer)
+			out.U32(link)
+			out.U32(info)
+			out.U32(Bits.And(align, 4294967295L) As Integer)
+			out.U32(Bits.And(entSz, 4294967295L) As Integer)
+		}
+	} As Static
+
+	AppendElfSections (out As Link As Bytes, t As Link As Target, tr As Link As Arch, ds As Link As DataSection, dbg As Link As DebugData, codeBase As Integer, dataBase As Integer, codeSize As Integer) {
+		If (Not dbg.Enabled) Return
+		Set wide As Boolean = t.PointerSize() == 8
+		Set image As Integer = t.ImageBase()
+
+		Set debugStr As Bytes
+		Set strMap As Map As String And Integer
+		Set unusedEmpty As Integer = AddStr(debugStr, strMap, "")
+
+		Set abbrev As Bytes = BuildAbbrev()
+		Set info As Bytes = BuildDebugInfo(dbg, codeBase, codeSize, debugStr, strMap)
+		Set lineSec As Bytes = BuildDebugLine(dbg, codeBase)
+
+		Set symStr As Bytes
+		Set symStrMap As Map As String And Integer
+		Set symTab As Bytes
+		Set unusedS0 As Integer = AddStr(symStr, symStrMap, "")
+		WriteSym(symTab, wide, 0, 0, 0, 0L, 0L)
+		If (tr.Labels.Has("_start")) {
+			WriteSym(symTab, wide, AddStr(symStr, symStrMap, "_start"), 18, 1, (codeBase + tr.Labels["_start"]) As Long, 0L)
+		}
+		Set seenSym As Map As String And Boolean
+		For (fni As Integer In Range(dbg.FnLabel.Count())) {
+			Set lbl As String = dbg.FnLabel[fni]
+			If (seenSym.Has(lbl)) Continue
+			seenSym[lbl] = True
+			Set fSz As Long = (dbg.FnEnd[fni] - dbg.FnStart[fni]) As Long
+			If (fSz < 0L) fSz = 0L
+			WriteSym(symTab, wide, AddStr(symStr, symStrMap, lbl), 18, 1, (codeBase + dbg.FnStart[fni]) As Long, fSz)
+		}
+
+		Set shStr As Bytes
+		Set shStrMap As Map As String And Integer
+		Set shEmpty As Integer = AddStr(shStr, shStrMap, "")
+		Set shText As Integer = AddStr(shStr, shStrMap, ".text")
+		Set shData As Integer = AddStr(shStr, shStrMap, ".data")
+		Set shAbbrev As Integer = AddStr(shStr, shStrMap, ".debug_abbrev")
+		Set shInfo As Integer = AddStr(shStr, shStrMap, ".debug_info")
+		Set shDStr As Integer = AddStr(shStr, shStrMap, ".debug_str")
+		Set shLine As Integer = AddStr(shStr, shStrMap, ".debug_line")
+		Set shSym As Integer = AddStr(shStr, shStrMap, ".symtab")
+		Set shStrN As Integer = AddStr(shStr, shStrMap, ".strtab")
+		Set shShStr As Integer = AddStr(shStr, shStrMap, ".shstrtab")
+
+		Set offAbbrev As Integer = out.Count()
+		For (b As Integer In abbrev.Data) out.Data.Add(b)
+
+		Set offInfo As Integer = out.Count()
+		For (b As Integer In info.Data) out.Data.Add(b)
+
+		Set offDStr As Integer = out.Count()
+		For (b As Integer In debugStr.Data) out.Data.Add(b)
+
+		Set offLine As Integer = out.Count()
+		For (b As Integer In lineSec.Data) out.Data.Add(b)
+
+		out.Pad(8)
+		Set offSym As Integer = out.Count()
+		For (b As Integer In symTab.Data) out.Data.Add(b)
+
+		Set offStr As Integer = out.Count()
+		For (b As Integer In symStr.Data) out.Data.Add(b)
+
+		Set offShStr As Integer = out.Count()
+		For (b As Integer In shStr.Data) out.Data.Add(b)
+
+		out.Pad(8)
+		Set shOff As Integer = out.Count()
+		Set symEnt As Long = 16L
+		If (wide) symEnt = 24L
+
+		WriteShdr(out, wide, shEmpty, 0, 0L, 0L, 0L, 0L, 0, 0, 0L, 0L)
+		WriteShdr(out, wide, shText, 1, 6L, codeBase As Long, (codeBase - image) As Long, codeSize As Long, 0, 0, 16L, 0L)
+		WriteShdr(out, wide, shData, 1, 3L, dataBase As Long, (dataBase - image) As Long, ds.Count() As Long, 0, 0, 8L, 0L)
+		WriteShdr(out, wide, shAbbrev, 1, 0L, 0L, offAbbrev As Long, abbrev.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shInfo, 1, 0L, 0L, offInfo As Long, info.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shDStr, 1, 0L, 0L, offDStr As Long, debugStr.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shLine, 1, 0L, 0L, offLine As Long, lineSec.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shSym, 2, 0L, 0L, offSym As Long, symTab.Count() As Long, 8, 1, 8L, symEnt)
+		WriteShdr(out, wide, shStrN, 3, 0L, 0L, offStr As Long, symStr.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shShStr, 3, 0L, 0L, offShStr As Long, shStr.Count() As Long, 0, 0, 1L, 0L)
+
+		If (wide) {
+			out.PatchU64(40, shOff As Long)
+			PatchU16(out, 60, 10)
+			PatchU16(out, 62, 9)
+		} Else {
+			out.PatchU32(32, shOff)
+			PatchU16(out, 48, 10)
+			PatchU16(out, 50, 9)
+		}
+	} As Static
+} As Static

@@ -1,0 +1,199 @@
+Use Text
+
+Class StringLib {
+	IsEmpty (s As String) {
+		Return s.Length() == 0
+	} As Boolean
+
+	Contains (s As String, t As String) {
+		Return s.IndexOf(t, 0) >= 0
+	} As Boolean
+
+	IndexOf1 (s As String, t As String) {
+		Return s.IndexOf(t, 0)
+	} As Integer
+
+	Tail (s As String, start As Integer) {
+		Return s.Substring(start, s.Length() - start)
+	} As String
+
+	StartsWith (s As String, t As String) {
+		If (t.Length() > s.Length()) Return False
+		Return s.Substring(0, t.Length()) == t
+	} As Boolean
+
+	EndsWith (s As String, t As String) {
+		If (t.Length() > s.Length()) Return False
+		Return s.Substring(s.Length() - t.Length(), t.Length()) == t
+	} As Boolean
+
+	LastIndexOf (s As String, t As String) {
+		Set i As Integer = s.Length() - t.Length()
+		While (i >= 0) {
+			If (s.Substring(i, t.Length()) == t) Return i
+			i -= 1
+		}
+		Return -1
+	} As Integer
+
+	Trim (s As String) {
+		Set a As Integer = 0
+		Set b As Integer = s.Length()
+		While (a < b And s.Code(a) <= 32) a += 1
+		While (b > a And s.Code(b - 1) <= 32) b -= 1
+		Return s.Substring(a, b - a)
+	} As String
+
+	ToUpper (s As String) {
+		Set r As String = ""
+		For (i As Integer In Range(s.Length())) {
+			Set c As Integer = s.Code(i)
+			If (c >= 97 And c <= 122) c -= 32
+			r = r + Text.FromCode(c)
+		}
+		Return r
+	} As String
+
+	ToLower (s As String) {
+		Set r As String = ""
+		For (i As Integer In Range(s.Length())) {
+			Set c As Integer = s.Code(i)
+			If (c >= 65 And c <= 90) c += 32
+			r = r + Text.FromCode(c)
+		}
+		Return r
+	} As String
+
+	Replace (s As String, a As String, b As String) {
+		If (a.Length() == 0) Return s
+		Set r As String = ""
+		Set i As Integer = 0
+		While (True) {
+			Set j As Integer = s.IndexOf(a, i)
+			If (j < 0) Return r + s.Substring(i, s.Length() - i)
+			r = r + s.Substring(i, j - i) + b
+			i = j + a.Length()
+		}
+		Return r
+	} As String
+
+	Split (s As String, sep As String) {
+		Set r As List As String
+		If (sep.Length() == 0) {
+			r.Add(s)
+			Return r
+		}
+		Set i As Integer = 0
+		While (True) {
+			Set j As Integer = s.IndexOf(sep, i)
+			If (j < 0) {
+				r.Add(s.Substring(i, s.Length() - i))
+				Return r
+			}
+			r.Add(s.Substring(i, j - i))
+			i = j + sep.Length()
+		}
+		Return r
+	} As List As String
+
+	Repeat (s As String, n As Integer) {
+		Set r As String = ""
+		For (i As Integer In Range(n)) r = r + s
+		Return r
+	} As String
+
+	PadLeft (s As String, n As Integer) {
+		Set r As String = s
+		While (r.Length() < n) r = " " + r
+		Return r
+	} As String
+
+	PadRight (s As String, n As Integer) {
+		Set r As String = s
+		While (r.Length() < n) r = r + " "
+		Return r
+	} As String
+
+	ParseLong (s As String) {
+		Set i As Integer = 0
+		Set neg As Boolean = False
+		If (s.Length() > 0 And s.Code(0) == 45) {
+			neg = True
+			i = 1
+		}
+		If (i >= s.Length()) Throw Error.Create("Cannot convert '" + s + "' to a number")
+		Set minLong As Long = -9223372036854775807L - 1L
+		Set v As Long = 0L
+		While (i < s.Length()) {
+			Set c As Integer = s.Code(i)
+			If (c < 48 Or c > 57) Throw Error.Create("Cannot convert '" + s + "' to a number")
+			Set d As Long = (c - 48) As Long
+			If (v < -922337203685477580L Or (v == -922337203685477580L And d > 8L)) {
+				Throw Error.Create("Cannot convert '" + s + "' to a number: out of range")
+			}
+			v = v * 10L - d
+			i += 1
+		}
+		If (neg) Return v
+		If (v == minLong) Throw Error.Create("Cannot convert '" + s + "' to a number: out of range")
+		Return 0L - v
+	} As Long
+
+	ToLong (s As String) {
+		Return ParseLong(s)
+	} As Long
+
+	ToInteger (s As String) {
+		Set v As Long = ParseLong(s)
+		If (v > 2147483647L Or v < -2147483648L) Throw Error.Create("Cannot convert '" + s + "' to an Integer: out of range")
+		Return v As Integer
+	} As Integer
+
+	ToBoolean (s As String) {
+		If (s == "True") Return True
+		If (s == "False") Return False
+		Throw Error.Create("Cannot convert '" + s + "' to a Boolean")
+	} As Boolean
+
+	ListHasInt (l As Link As List As Integer, x As Integer) {
+		For (v As Integer In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+
+	ListHasLong (l As Link As List As Long, x As Long) {
+		For (v As Long In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+
+	ListHasString (l As Link As List As String, x As String) {
+		For (v As String In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+
+	ListHasBool (l As Link As List As Boolean, x As Boolean) {
+		For (v As Boolean In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+
+	ListHasFloat (l As Link As List As Float, x As Float) {
+		For (v As Float In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+
+	ListHasDouble (l As Link As List As Double, x As Double) {
+		For (v As Double In l) {
+			If (v == x) Return True
+		}
+		Return False
+	} As Boolean
+} As Static

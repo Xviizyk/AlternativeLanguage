@@ -1,0 +1,24 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast,-g #
+Use Assert
+
+Class Literals {
+	Main () {
+		Assert.Eq(0xFF, 255, "hex lowercase")
+		Assert.Eq(0X10, 16, "hex uppercase")
+		Assert.EqL(0x100000000L, 4294967296L, "hex long")
+		Assert.Eq(0b101010, 42, "binary literal")
+		Assert.EqL(0B11111111L, 255L, "binary long")
+		Assert.Approx(1.5e2, 150.0, 0.0001, "sci positive exp")
+		Assert.Approx(2.5e-1, 0.25, 0.0001, "sci negative exp")
+		Set multi As String = """line1
+line2\tX"""
+		Assert.True(multi.Contains("line1\nline2\tX"), "multiline string")
+		Assert.EqS("\"\\\t\r\n".Length() As String, "5", "escape lengths")
+		Assert.True(True And Not False, "word boolean ops") # inline comment #
+		Assert.False(False Or (1 Is 2), "Is operator")
+		Assert.True(1 IsNot 2, "IsNot operator")
+		Assert.Done()
+	}
+}

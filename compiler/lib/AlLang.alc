@@ -1,0 +1,17 @@
+Class AlLang {
+	Keywords () {
+		Return "Use,Class,Struct,Interface,Enum,Set,As,If,Else,While,For,In,Range,Return,Break,Continue,Try,Catch,Finally,Throw,Match,When,Default,By,Implements,Of,Public,Private,Protected,Static,Abstract,Override,Maybe,NotMaybe,Link,Lambda,Otherwise,IsA,And,Or,Not,Is,IsNot,To,Reference".Split(",")
+	} As List As String
+
+	Types () {
+		Return "Integer,Long,Float,Double,Boolean,String,List,Map,Func,Void,Error,Terminal,System,File,Directory,Path,Text,Math,MathI,MathL,MathF,MathD,Bits,Unsafe,Memory,Graphics,GraphicsEvent,Audio,Font,TtfFont,Svg,Theme,Process,Clipboard,Assets,StringBuilder,Random,Vector2F,Vector2I,Vector3F,Vector3I,Vector4F,Vector4I,Float32Array,Int32Array,Socket,AudioMixer,PngDecoder,JpegDecoder,Image,OggDecoder,AlLang,AlFormat,AlSyntax,Gpu,GpuShaders,Spirv,SpirvCompiler,Thread,Mutex,AtomicLong,ProcessJob".Split(",")
+	} As List As String
+
+	Constants () {
+		Return "True,False,Null,This,Base".Split(",")
+	} As List As String
+
+	MemberMethods () {
+		Return "Length,Substring,IndexOf,LastIndexOf,Contains,StartsWith,EndsWith,Trim,Split,Replace,ToUpper,ToLower,Repeat,PadLeft,PadRight,IsEmpty,Get,Code,Add,Count,Insert,RemoveAt,Put,Has,Keys,Find,Remove,Clear,Name,Ordinal,Values,Parse,FromOrdinal,Message,Append,AppendLine,ToText".Split(",")
+	} As List As String
+} As Static

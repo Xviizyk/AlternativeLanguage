@@ -1,0 +1,118 @@
+Use File
+Use Directory
+Use Text
+
+Class NativeLib {
+	Set Texts As Static Map As String And String
+	Set Folders As Static Map As String And String
+
+	IsVirtual (path As String) {
+		Return path.Contains(".als/")
+	} As Static Boolean
+
+	ArchiveOf (path As String) {
+		Return path.Substring(0, path.IndexOf(".als/", 0) + 4)
+	} As Static String
+
+	InterfaceText (archive As String) {
+		If (Texts.Has(archive)) Return Texts[archive]
+		Set found As String = ""
+		If (File.Exists(archive)) {
+			Set bytes As List As Integer = File.ReadBytes(archive)
+			Set marker As String = "AL-INTERFACE 1"
+			Set n As Integer = bytes.Count()
+			Set i As Integer = 0
+			While (i + 15 < n And found == "") {
+				If (bytes[i] == 65 And bytes[i + 1] == 76 And bytes[i + 2] == 45 And bytes[i + 3] == 73) {
+					Set ok As Boolean = True
+					For (k As Integer In Range(marker.Length())) {
+						If (bytes[i + k] != marker.Code(k)) ok = False
+					}
+					If (ok) {
+						Set chars As List As String
+						Set j As Integer = i
+						While (j < n And bytes[j] != 0) {
+							chars.Add(Text.FromCode(bytes[j]))
+							j += 1
+						}
+						found = Text.Join(chars, "")
+					}
+				}
+				i += 1
+			}
+		}
+		Texts[archive] = found
+		Return found
+	} As Static String
+
+	LibrariesIn (dir As String) {
+		If (Folders.Has(dir)) Return Folders[dir]
+		Set found As String = ""
+		If (Directory.Exists(dir)) {
+			For (f As String In Directory.Files(dir)) {
+				If (f.EndsWith(".als")) {
+					If (found != "") found = found + "|"
+					found = found + dir + "/" + f
+				}
+			}
+		}
+		Folders[dir] = found
+		Return found
+	} As Static String
+
+	Classes (archive As String) {
+		Set names As List As String
+		For (line As String In InterfaceText(archive).Split("\n")) {
+			Set tk As List As String = line.Split(" ")
+			If (tk.Count() == 5 And tk[0] == "fn" And Not names.Contains(tk[1])) names.Add(tk[1])
+		}
+		Return names
+	} As Static List As String
+
+	Find (dir As String, name As String) {
+		Set all As String = LibrariesIn(dir)
+		If (all == "") Return ""
+		For (archive As String In all.Split("|")) {
+			If (Classes(archive).Contains(name)) Return archive + "/" + name + ".alc"
+		}
+		Return ""
+	} As Static String
+
+	TypeName (c As String) {
+		If (c == "i") Return "Integer"
+		If (c == "l") Return "Long"
+		If (c == "b") Return "Boolean"
+		If (c == "f") Return "Float"
+		If (c == "d") Return "Double"
+		If (c == "s") Return "String"
+		Return ""
+	} As Static String
+
+	Stub (path As String) {
+		Set archive As String = ArchiveOf(path)
+		Set cls As String = path.Substring(archive.Length() + 1, path.Length() - archive.Length() - 5)
+		Set lines As List As String
+		lines.Add("Class " + cls + " {")
+		For (line As String In InterfaceText(archive).Split("\n")) {
+			Set tk As List As String = line.Split(" ")
+			If (tk.Count() == 5 And tk[0] == "fn" And tk[1] == cls) {
+				Set sig As String = tk[4]
+				Set ps As List As String
+				For (i As Integer In Range(2, sig.Length())) ps.Add("p" + (i - 2) As String + " As " + TypeName(sig.Substring(i, 1)))
+				Set decl As String = "\t" + tk[2] + " (" + Text.Join(ps, ", ") + ")"
+				If (sig.Substring(0, 1) != "v") decl = decl + " As " + TypeName(sig.Substring(0, 1))
+				lines.Add(decl)
+			}
+		}
+		lines.Add("} As Static")
+		Return Text.Join(lines, "\n") + "\n"
+	} As Static String
+
+	SymbolOf (archive As String, cls As String, method As String, sig As String) {
+		For (line As String In InterfaceText(archive).Split("\n")) {
+			Set tk As List As String = line.Split(" ")
+			If (tk.Count() == 5 And tk[0] == "fn" And tk[1] == cls And tk[2] == method And tk[4] == sig) Return tk[3]
+		}
+		Return ""
+	} As Static String
+} As Static

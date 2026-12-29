@@ -1,0 +1,753 @@
+Use Unsafe
+Use Bits
+Use Terminal
+Use AlOsPage
+
+Class AlMemory {
+	Set GcInitialized As Private Boolean = False
+	Set GcCollecting As Private Boolean = False
+	Set GcTab As Private Long = 0L
+	Set GcTabSpare As Private Long = 0L
+	Set GcTabSpareCap As Private Long = 0L
+	Set GcCap As Private Long = 0L
+	Set GcMask As Private Long = 0L
+	Set GcCount As Private Long = 0L
+	Set GcTombs As Private Long = 0L
+	Set AllBlocks As Private Long = 0L
+	Set GcFreeLists As Private Long = 0L
+	Set MarkStack As Private Long = 0L
+	Set MarkCap As Private Long = 0L
+	Set MarkSp As Private Long = 0L
+	Set HeapLo As Private Long = 9223372036854775807L
+	Set HeapHi As Private Long = 0L
+	Set GcLiveBytes As Private Long = 0L
+	Set GcLiveCount As Private Long = 0L
+	Set GcFreedBytes As Private Long = 0L
+	Set GcCollections As Private Long = 0L
+	Set GcThreshold As Private Long = 8388608L
+	Set ActiveWorkers As Public Long = 0L
+
+	Set PageTab As Private Long = 0L
+	Set PageCap As Private Long = 0L
+	Set PageMask As Private Long = 0L
+	Set PageNodes As Private Long = 0L
+	Set PageNodeCap As Private Long = 0L
+	Set PageNodeUsed As Private Long = 0L
+
+	Set OwnInitialized As Private Boolean = False
+	Set OwnFreeLists As Private Long = 0L
+	Set OwnTab As Private Long = 0L
+	Set OwnCap As Private Long = 0L
+	Set OwnMask As Private Long = 0L
+	Set OwnCount As Private Long = 0L
+	Set OwnTombs As Private Long = 0L
+	Set OwnLo As Private Long = 9223372036854775807L
+	Set OwnHi As Private Long = 0L
+	Set OwnLiveBytes As Private Long = 0L
+	Set OwnLiveCount As Private Long = 0L
+	Set OwnFreedBytes As Private Long = 0L
+
+	SizeClass (sz As Long) {
+		If (sz <= 16L) Return 0
+		If (sz <= 32L) Return 1
+		If (sz <= 48L) Return 2
+		If (sz <= 64L) Return 3
+		If (sz <= 96L) Return 4
+		If (sz <= 128L) Return 5
+		If (sz <= 256L) Return 6
+		If (sz <= 512L) Return 7
+		If (sz <= 1024L) Return 8
+		Return 9
+	} As Integer
+
+	ClassSize (cls As Integer) {
+		If (cls == 0) Return 16L
+		If (cls == 1) Return 32L
+		If (cls == 2) Return 48L
+		If (cls == 3) Return 64L
+		If (cls == 4) Return 96L
+		If (cls == 5) Return 128L
+		If (cls == 6) Return 256L
+		If (cls == 7) Return 512L
+		Return 1024L
+	} As Long
+
+	AlignSize (bytes As Long) {
+		Set sz As Long = bytes
+		If (sz < 16L) sz = 16L
+		sz = (sz + 15L) / 16L * 16L
+		If (sz <= 1024L) Return ClassSize(SizeClass(sz))
+		Return sz
+	} As Long
+
+	ZeroMem (ptr As Long, bytes As Long) {
+		Set i As Long = 0L
+		While (i < bytes) {
+			Unsafe.Store64(ptr + i, 0L)
+			i += 8L
+		}
+	}
+
+	PopFree (lists As Long, sz As Long) {
+		Set cls As Integer = SizeClass(sz)
+		Set slot As Long = lists + (cls * 8) As Long
+		If (cls < 9) {
+			Set hdr As Long = Unsafe.Load64(slot)
+			If (hdr == 0L) Return 0L
+			Unsafe.Store64(slot, Unsafe.Load64(hdr + 24L))
+			Unsafe.Store64(hdr + 24L, 0L)
+			Return hdr
+		}
+		Set prev As Long = 0L
+		Set cur As Long = Unsafe.Load64(slot)
+		While (cur != 0L) {
+			Set bsz As Long = Unsafe.Load64(cur + 8L)
+			If (bsz >= sz And bsz - sz <= sz) {
+				Set nxt As Long = Unsafe.Load64(cur + 24L)
+				If (prev == 0L) {
+					Unsafe.Store64(slot, nxt)
+				} Else {
+					Unsafe.Store64(prev + 24L, nxt)
+				}
+				Unsafe.Store64(cur + 24L, 0L)
+				Return cur
+			}
+			prev = cur
+			cur = Unsafe.Load64(cur + 24L)
+		}
+		Return 0L
+	} As Long
+
+	PushFree (lists As Long, hdr As Long, sz As Long) {
+		Set cls As Integer = SizeClass(sz)
+		Set slot As Long = lists + (cls * 8) As Long
+		Unsafe.Store64(hdr + 24L, Unsafe.Load64(slot))
+		Unsafe.Store64(slot, hdr)
+	}
+
+	AllocPagesOrDie (bytes As Long) {
+		Set p As Long = AlOsPage.Alloc(bytes)
+		If (p == 0L) {
+			Terminal.ErrLine("memory error: out of memory")
+			System.Exit(137)
+		}
+		Return p
+	} As Long
+
+	GcInit () {
+		If (GcInitialized) Return
+		GcCap = 16384L
+		GcMask = 16383L
+		GcTab = AllocPagesOrDie(GcCap * 8L)
+		GcTabSpare = 0L
+		GcTabSpareCap = 0L
+		GcFreeLists = Unsafe.Alloc(80L)
+		MarkCap = 16384L
+		MarkStack = AllocPagesOrDie(MarkCap * 8L)
+		HeapLo = 9223372036854775807L
+		HeapHi = 0L
+		GcInitialized = True
+	}
+
+	GcHash (ptr As Long) {
+		Set v As Long = Bits.ShiftRight(ptr, 4)
+		v = Bits.Xor(v, Bits.ShiftRight(v, 16))
+		v = Bits.And(v, 1073741823L)
+		Return Bits.And(v * 2654435761L, GcMask)
+	} As Long
+
+	GcTabPut (hdr As Long) {
+		Set h As Long = GcHash(hdr + 32L)
+		While (True) {
+			Set e As Long = Unsafe.Load64(GcTab + h * 8L)
+			If (e == 0L Or e == 1L) {
+				If (e == 1L) GcTombs -= 1L
+				Unsafe.Store64(GcTab + h * 8L, hdr)
+				GcCount += 1L
+				Return
+			}
+			h = Bits.And(h + 1L, GcMask)
+		}
+	}
+
+	GcTabRehash (newCap As Long) {
+		Set oldTab As Long = GcTab
+		Set oldCap As Long = GcCap
+		Set freeOld As Boolean = False
+		If (newCap == oldCap And GcTabSpare != 0L And GcTabSpareCap == newCap) {
+			GcTab = GcTabSpare
+			GcTabSpare = oldTab
+			ZeroMem(GcTab, newCap * 8L)
+		} Else {
+			GcTab = AllocPagesOrDie(newCap * 8L)
+			If (newCap == oldCap) {
+				If (GcTabSpare != 0L) AlOsPage.Free(GcTabSpare, GcTabSpareCap * 8L)
+				GcTabSpare = oldTab
+				GcTabSpareCap = oldCap
+			} Else {
+				freeOld = True
+				If (GcTabSpare != 0L) {
+					AlOsPage.Free(GcTabSpare, GcTabSpareCap * 8L)
+					GcTabSpare = 0L
+					GcTabSpareCap = 0L
+				}
+			}
+		}
+		GcCap = newCap
+		GcMask = newCap - 1L
+		GcCount = 0L
+		GcTombs = 0L
+		Set i As Long = 0L
+		While (i < oldCap) {
+			Set e As Long = Unsafe.Load64(oldTab + i * 8L)
+			If (e > 1L) GcTabPut(e)
+			i += 1L
+		}
+		If (freeOld) AlOsPage.Free(oldTab, oldCap * 8L)
+	}
+
+	GcTabInsert (hdr As Long) {
+		If ((GcCount + GcTombs) * 2L >= GcCap) {
+			If (GcCount * 4L >= GcCap) {
+				GcTabRehash(GcCap * 2L)
+			} Else {
+				GcTabRehash(GcCap)
+			}
+		}
+		GcTabPut(hdr)
+	}
+
+	GcTabLookup (payload As Long) {
+		Set h As Long = GcHash(payload)
+		While (True) {
+			Set e As Long = Unsafe.Load64(GcTab + h * 8L)
+			If (e == 0L) Return 0L
+			If (e != 1L And e + 32L == payload) Return e
+			h = Bits.And(h + 1L, GcMask)
+		}
+		Return 0L
+	} As Long
+
+	GcTabRemove (payload As Long) {
+		Set h As Long = GcHash(payload)
+		While (True) {
+			Set e As Long = Unsafe.Load64(GcTab + h * 8L)
+			If (e == 0L) Return
+			If (e != 1L And e + 32L == payload) {
+				Unsafe.Store64(GcTab + h * 8L, 1L)
+				GcCount -= 1L
+				GcTombs += 1L
+				Return
+			}
+			h = Bits.And(h + 1L, GcMask)
+		}
+	}
+
+	MarkBlock (hdr As Long) {
+		Set flags As Long = Unsafe.Load64(hdr + 16L)
+		If (Bits.And(flags, 5L) != 0L) Return
+		Unsafe.Store64(hdr + 16L, Bits.Or(flags, 1L))
+		If (Bits.And(flags, 2L) != 0L) Return
+		If (MarkSp >= MarkCap) {
+			Set oldMark As Long = MarkStack
+			Set oldMarkCap As Long = MarkCap
+			Set newCap As Long = MarkCap * 2L
+			Set nb As Long = AllocPagesOrDie(newCap * 8L)
+			Set i As Long = 0L
+			While (i < MarkSp) {
+				Unsafe.Store64(nb + i * 8L, Unsafe.Load64(oldMark + i * 8L))
+				i += 1L
+			}
+			MarkStack = nb
+			MarkCap = newCap
+			AlOsPage.Free(oldMark, oldMarkCap * 8L)
+		}
+		Unsafe.Store64(MarkStack + MarkSp * 8L, hdr)
+		MarkSp += 1L
+	}
+
+	PageHash (addr As Long) {
+		Set pg As Long = Bits.And(Bits.ShiftRight(addr, 12), 1073741823L)
+		Return Bits.And(pg * 2654435761L, PageMask)
+	} As Long
+
+	BuildPageTab () {
+		Set wantCap As Long = 4096L
+		While (wantCap < GcLiveCount * 2L) wantCap = wantCap * 2L
+		If (PageTab == 0L Or wantCap > PageCap) {
+			If (PageTab != 0L) AlOsPage.Free(PageTab, PageCap * 8L)
+			PageCap = wantCap
+			PageMask = PageCap - 1L
+			PageTab = AllocPagesOrDie(PageCap * 8L)
+		} Else {
+			ZeroMem(PageTab, PageCap * 8L)
+		}
+		Set wantNodes As Long = GcLiveCount * 2L + 64L
+		If (PageNodes == 0L Or wantNodes > PageNodeCap) {
+			If (PageNodes != 0L) AlOsPage.Free(PageNodes, PageNodeCap * 16L)
+			PageNodeCap = wantNodes
+			PageNodes = AllocPagesOrDie(PageNodeCap * 16L)
+		}
+		PageNodeUsed = 0L
+		Set cur As Long = AllBlocks
+		While (cur != 0L) {
+			Set sz As Long = Unsafe.Load64(cur + 8L)
+			Set flags As Long = Unsafe.Load64(cur + 16L)
+			If (Bits.And(flags, 2L) == 0L And sz <= 65536L) {
+				Set pStart As Long = cur + 32L
+				Set pg As Long = Bits.ShiftRight(pStart, 12)
+				Set pgEnd As Long = Bits.ShiftRight(pStart + sz - 1L, 12)
+				While (pg <= pgEnd) {
+					If (PageNodeUsed >= PageNodeCap) {
+						Set oldPn As Long = PageNodes
+						Set oldPnCap As Long = PageNodeCap
+						Set nCap As Long = PageNodeCap * 2L
+						Set nBuf As Long = AllocPagesOrDie(nCap * 16L)
+						Set ci As Long = 0L
+						While (ci < PageNodeUsed) {
+							Set offC As Long = ci * 16L
+							Unsafe.Store64(nBuf + offC, Unsafe.Load64(oldPn + offC))
+							Unsafe.Store64(nBuf + offC + 8L, Unsafe.Load64(oldPn + offC + 8L))
+							ci += 1L
+						}
+						PageNodes = nBuf
+						PageNodeCap = nCap
+						AlOsPage.Free(oldPn, oldPnCap * 16L)
+					}
+					Set h As Long = Bits.And(Bits.And(pg, 1073741823L) * 2654435761L, PageMask)
+					Set nOff As Long = PageNodeUsed * 16L
+					Unsafe.Store64(PageNodes + nOff, cur)
+					Unsafe.Store64(PageNodes + nOff + 8L, Unsafe.Load64(PageTab + h * 8L))
+					PageNodeUsed += 1L
+					Unsafe.Store64(PageTab + h * 8L, PageNodeUsed)
+					pg += 1L
+				}
+			}
+			cur = Unsafe.Load64(cur)
+		}
+	}
+
+	MarkCandidate (w As Long) {
+		If (w < HeapLo Or w >= HeapHi Or Bits.And(w, 7L) != 0L) Return
+		If (Bits.And(w, 15L) == 0L) {
+			Set hdr As Long = GcTabLookup(w)
+			If (hdr != 0L) {
+				MarkBlock(hdr)
+				Return
+			}
+		}
+		If (PageTab != 0L) {
+			Set ph As Long = PageHash(w)
+			Set ni As Long = Unsafe.Load64(PageTab + ph * 8L)
+			While (ni != 0L) {
+				Set node As Long = PageNodes + (ni - 1L) * 16L
+				Set bh As Long = Unsafe.Load64(node)
+				Set bPay As Long = bh + 32L
+				If (w >= bPay And w < bPay + Unsafe.Load64(bh + 8L)) {
+					MarkBlock(bh)
+					Return
+				}
+				ni = Unsafe.Load64(node + 8L)
+			}
+		}
+	}
+
+	DrainMarks () {
+		While (MarkSp > 0L) {
+			MarkSp -= 1L
+			Set hdr As Long = Unsafe.Load64(MarkStack + MarkSp * 8L)
+			Set p As Long = hdr + 32L
+			Set end As Long = p + Unsafe.Load64(hdr + 8L)
+			While (p < end) {
+				MarkCandidate(Unsafe.Load64(p))
+				p += 8L
+			}
+		}
+	}
+
+	ScanStackRange (sp As Long, top As Long) {
+		If (sp > 0L And top > sp And top - sp < 67108864L) {
+			Set p As Long = sp
+			While (p + 8L <= top) {
+				MarkCandidate(Unsafe.Load64(p))
+				p += 8L
+			}
+		}
+	}
+
+	GcCollect () {
+		If (Not GcInitialized Or GcCollecting) Return
+		GcCollecting = True
+		MarkSp = 0L
+
+		Set regs As Long = Unsafe.GcRootsRegs()
+		Set sp As Long = Unsafe.Load64(regs + 40L)
+		Set slotsBase As Long = Unsafe.ThreadSlotsAddr()
+		Set parkReq As Long = Unsafe.GcParkReqAddr()
+		Set mainSlot As Long = Unsafe.GcMainSlotAddr()
+		Set mySlot As Long = -1L
+		Set myTop As Long = Unsafe.InitialStack()
+		Set stw As Boolean = ActiveWorkers > 0L
+		If (stw) {
+			For (si As Integer In Range(64)) {
+				Set sl As Long = slotsBase + (si * 96) As Long
+				Set lo As Long = Unsafe.Load64(sl)
+				Set hi As Long = Unsafe.Load64(sl + 8L)
+				If (hi > 1L And sp >= lo And sp < hi) {
+					mySlot = sl
+					myTop = hi
+					Break
+				}
+			}
+			Unsafe.Store64(parkReq, 1L)
+			Unsafe.MemFence()
+			Set spins As Integer = 0
+			Set allParked As Boolean = False
+			While (spins < 5000000) {
+				allParked = True
+				If (mySlot != -1L) {
+					If (Unsafe.Load64(mainSlot) == 0L) allParked = False
+				}
+				If (allParked) {
+					For (wi As Integer In Range(64)) {
+						Set ws As Long = slotsBase + (wi * 96) As Long
+						If (ws == mySlot) Continue
+						Set wlo As Long = Unsafe.Load64(ws)
+						Set whi As Long = Unsafe.Load64(ws + 8L)
+						If (wlo != 0L And whi > 1L) {
+							If (Unsafe.Load64(ws + 24L) == 0L) {
+								allParked = False
+								Break
+							}
+						}
+					}
+				}
+				If (allParked) Break
+				Unsafe.CpuPause()
+				spins += 1
+			}
+			If (Not allParked) {
+				Unsafe.Store64(parkReq, 0L)
+				Unsafe.MemFence()
+				GcCollecting = False
+				Return
+			}
+			Unsafe.MemFence()
+		}
+
+		BuildPageTab()
+		For (ri As Integer In Range(5)) {
+			MarkCandidate(Unsafe.Load64(regs + (ri * 8) As Long))
+		}
+		ScanStackRange(sp, myTop)
+		If (stw) {
+			If (mySlot != -1L) {
+				For (mri As Integer In Range(5)) {
+					MarkCandidate(Unsafe.Load64(mainSlot + 16L + (mri * 8) As Long))
+				}
+				ScanStackRange(Unsafe.Load64(mainSlot + 8L), Unsafe.InitialStack())
+			}
+			For (ti As Integer In Range(64)) {
+				Set ts As Long = slotsBase + (ti * 96) As Long
+				If (ts == mySlot) Continue
+				Set tlo As Long = Unsafe.Load64(ts)
+				Set thi As Long = Unsafe.Load64(ts + 8L)
+				If (tlo != 0L And thi > 1L) {
+					Set tsp As Long = Unsafe.Load64(ts + 32L)
+					If (tsp > 0L) {
+						For (tri As Integer In Range(5)) {
+							MarkCandidate(Unsafe.Load64(ts + 40L + (tri * 8) As Long))
+						}
+						ScanStackRange(tsp, thi)
+					}
+				}
+			}
+		}
+		Set gtab As Long = Unsafe.GcGlobals()
+		If (gtab != 0L) {
+			Set gi As Long = 0L
+			While (True) {
+				Set slotPtr As Long = Unsafe.Load64(gtab + gi * 8L)
+				If (slotPtr == 0L) Break
+				MarkCandidate(Unsafe.Load64(slotPtr))
+				gi += 1L
+			}
+		}
+		DrainMarks()
+
+		Set liveBytes As Long = 0L
+		Set liveCount As Long = 0L
+		Set prev As Long = 0L
+		Set cur As Long = AllBlocks
+		While (cur != 0L) {
+			Set nxt As Long = Unsafe.Load64(cur)
+			Set sz As Long = Unsafe.Load64(cur + 8L)
+			Set flags As Long = Unsafe.Load64(cur + 16L)
+			If (Bits.And(flags, 1L) != 0L) {
+				Unsafe.Store64(cur + 16L, Bits.And(flags, 14L))
+				prev = cur
+				liveBytes += sz
+				liveCount += 1L
+			} Else {
+				If (prev == 0L) {
+					AllBlocks = nxt
+				} Else {
+					Unsafe.Store64(prev, nxt)
+				}
+				GcTabRemove(cur + 32L)
+				If (Bits.And(flags, 8L) != 0L) {
+					Set totalPg As Long = (32L + sz + 4095L) / 4096L * 4096L
+					AlOsPage.Free(cur, totalPg)
+				} Else {
+					Unsafe.Store64(cur + 16L, 4L)
+					PushFree(GcFreeLists, cur, sz)
+				}
+				GcFreedBytes += sz
+			}
+			cur = nxt
+		}
+
+		GcLiveBytes = liveBytes
+		GcLiveCount = liveCount
+		GcCollections += 1L
+		If ((GcCount + GcTombs) * 2L >= GcCap) {
+			If (GcCount * 4L >= GcCap) {
+				GcTabRehash(GcCap * 2L)
+			} Else {
+				GcTabRehash(GcCap)
+			}
+		}
+		GcThreshold = liveBytes * 2L
+		If (GcThreshold < 8388608L) GcThreshold = 8388608L
+		If (stw) {
+			Unsafe.Store64(parkReq, 0L)
+			Unsafe.MemFence()
+		}
+		GcCollecting = False
+	}
+
+	GcAllocKind (bytes As Long, noscan As Boolean) {
+		If (bytes < 0L) {
+			Terminal.ErrLine("memory error: negative allocation size")
+			System.Exit(1)
+		}
+		GcInit()
+		Set sz As Long = AlignSize(bytes)
+		Set isLarge As Boolean = sz >= 65536L
+		Set hdr As Long = 0L
+		If (Not isLarge) hdr = PopFree(GcFreeLists, sz)
+		If (hdr == 0L And GcLiveBytes >= GcThreshold And Not GcCollecting) {
+			GcCollect()
+			If (Not isLarge) hdr = PopFree(GcFreeLists, sz)
+		}
+		Set flags As Long = 0L
+		If (noscan) flags = 2L
+		If (hdr != 0L) {
+			Set bsz As Long = Unsafe.Load64(hdr + 8L)
+			ZeroMem(hdr + 32L, bsz)
+			Unsafe.Store64(hdr + 16L, flags)
+			Unsafe.Store64(hdr, AllBlocks)
+			AllBlocks = hdr
+			GcTabInsert(hdr)
+			GcLiveBytes += bsz
+			GcLiveCount += 1L
+			Return hdr + 32L
+		}
+		If (isLarge) {
+			Set totalPg As Long = (32L + sz + 4095L) / 4096L * 4096L
+			hdr = AllocPagesOrDie(totalPg)
+			flags = Bits.Or(flags, 8L)
+		} Else {
+			hdr = Unsafe.Alloc(32L + sz)
+		}
+		Unsafe.Store64(hdr + 8L, sz)
+		Unsafe.Store64(hdr + 16L, flags)
+		Unsafe.Store64(hdr + 24L, 0L)
+		Unsafe.Store64(hdr, AllBlocks)
+		AllBlocks = hdr
+		Set payload As Long = hdr + 32L
+		If (payload < HeapLo) HeapLo = payload
+		If (payload + sz > HeapHi) HeapHi = payload + sz
+		GcTabInsert(hdr)
+		GcLiveBytes += sz
+		GcLiveCount += 1L
+		Return payload
+	} As Long
+
+	GcAlloc (bytes As Long) {
+		Return GcAllocKind(bytes, False)
+	} As Long
+
+	GcAllocNoScan (bytes As Long) {
+		Return GcAllocKind(bytes, True)
+	} As Long
+
+	OwnInit () {
+		If (OwnInitialized) Return
+		OwnFreeLists = Unsafe.Alloc(80L)
+		OwnCap = 16384L
+		OwnMask = 16383L
+		OwnTab = AllocPagesOrDie(OwnCap * 8L)
+		OwnCount = 0L
+		OwnTombs = 0L
+		OwnLo = 9223372036854775807L
+		OwnHi = 0L
+		OwnInitialized = True
+	}
+
+	OwnHash (ptr As Long) {
+		Set v As Long = Bits.ShiftRight(ptr, 4)
+		v = Bits.Xor(v, Bits.ShiftRight(v, 16))
+		v = Bits.And(v, 1073741823L)
+		Return Bits.And(v * 2654435761L, OwnMask)
+	} As Long
+
+	OwnTabPut (hdr As Long) {
+		Set h As Long = OwnHash(hdr + 32L)
+		While (True) {
+			Set e As Long = Unsafe.Load64(OwnTab + h * 8L)
+			If (e == 0L Or e == 1L) {
+				If (e == 1L) OwnTombs -= 1L
+				Unsafe.Store64(OwnTab + h * 8L, hdr)
+				OwnCount += 1L
+				Return
+			}
+			h = Bits.And(h + 1L, OwnMask)
+		}
+	}
+
+	OwnTabRehash (newCap As Long) {
+		Set oldTab As Long = OwnTab
+		Set oldCap As Long = OwnCap
+		OwnTab = AllocPagesOrDie(newCap * 8L)
+		OwnCap = newCap
+		OwnMask = newCap - 1L
+		OwnCount = 0L
+		OwnTombs = 0L
+		Set i As Long = 0L
+		While (i < oldCap) {
+			Set e As Long = Unsafe.Load64(oldTab + i * 8L)
+			If (e > 1L) OwnTabPut(e)
+			i += 1L
+		}
+		AlOsPage.Free(oldTab, oldCap * 8L)
+	}
+
+	OwnTabInsert (hdr As Long) {
+		If ((OwnCount + OwnTombs) * 2L >= OwnCap) {
+			If (OwnCount * 4L >= OwnCap) {
+				OwnTabRehash(OwnCap * 2L)
+			} Else {
+				OwnTabRehash(OwnCap)
+			}
+		}
+		OwnTabPut(hdr)
+	}
+
+	OwnTabLookup (payload As Long) {
+		Set h As Long = OwnHash(payload)
+		While (True) {
+			Set e As Long = Unsafe.Load64(OwnTab + h * 8L)
+			If (e == 0L) Return 0L
+			If (e != 1L And e + 32L == payload) Return e
+			h = Bits.And(h + 1L, OwnMask)
+		}
+		Return 0L
+	} As Long
+
+	OwnTabRemove (payload As Long) {
+		Set h As Long = OwnHash(payload)
+		While (True) {
+			Set e As Long = Unsafe.Load64(OwnTab + h * 8L)
+			If (e == 0L) Return
+			If (e != 1L And e + 32L == payload) {
+				Unsafe.Store64(OwnTab + h * 8L, 1L)
+				OwnCount -= 1L
+				OwnTombs += 1L
+				Return
+			}
+			h = Bits.And(h + 1L, OwnMask)
+		}
+	}
+
+	OwnAlloc (bytes As Long) {
+		If (bytes < 0L) {
+			Terminal.ErrLine("memory error: negative allocation size")
+			System.Exit(1)
+		}
+		OwnInit()
+		Set sz As Long = AlignSize(bytes)
+		Set hdr As Long = PopFree(OwnFreeLists, sz)
+		If (hdr != 0L) {
+			Set bsz As Long = Unsafe.Load64(hdr + 8L)
+			ZeroMem(hdr + 32L, bsz)
+			Unsafe.Store64(hdr + 16L, 1095519575L)
+			OwnTabInsert(hdr)
+			OwnLiveBytes += bsz
+			OwnLiveCount += 1L
+			Return hdr + 32L
+		}
+		hdr = Unsafe.Alloc(32L + sz)
+		Unsafe.Store64(hdr, 0L)
+		Unsafe.Store64(hdr + 8L, sz)
+		Unsafe.Store64(hdr + 16L, 1095519575L)
+		Unsafe.Store64(hdr + 24L, 0L)
+		Set payload As Long = hdr + 32L
+		If (payload < OwnLo) OwnLo = payload
+		If (payload + sz > OwnHi) OwnHi = payload + sz
+		OwnTabInsert(hdr)
+		OwnLiveBytes += sz
+		OwnLiveCount += 1L
+		Return payload
+	} As Long
+
+	OwnFree (ptr As Long) {
+		If (ptr == 0L Or Not OwnInitialized) Return
+		If (ptr < OwnLo Or ptr >= OwnHi Or Bits.And(ptr, 15L) != 0L) Return
+		Set hdr As Long = OwnTabLookup(ptr)
+		If (hdr == 0L) Return
+		If (Unsafe.Load64(hdr + 16L) != 1095519575L) {
+			Terminal.ErrLine("memory error: double free or invalid free detected")
+			System.Exit(1)
+		}
+		Set sz As Long = Unsafe.Load64(hdr + 8L)
+		Unsafe.Store64(hdr + 16L, 0L)
+		OwnTabRemove(ptr)
+		PushFree(OwnFreeLists, hdr, sz)
+		OwnFreedBytes += sz
+		OwnLiveBytes -= sz
+		OwnLiveCount -= 1L
+	}
+
+	NoOpFree (ptr As Long) {
+	}
+
+	Collect () {
+		If (Not GcInitialized) Return
+		Set lp As Long = Unsafe.MemLockAddr()
+		If (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) {
+			Unsafe.GcSafeEnter()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			Unsafe.GcSafeExit()
+		}
+		GcCollect()
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	}
+
+	UsedBytes () {
+		Return GcLiveBytes + OwnLiveBytes
+	} As Long
+
+	FreedBytes () {
+		Return GcFreedBytes + OwnFreedBytes
+	} As Long
+
+	LiveObjects () {
+		Return GcLiveCount + OwnLiveCount
+	} As Long
+
+	Collections () {
+		Return GcCollections
+	} As Long
+} As Static

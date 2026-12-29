@@ -1,0 +1,24 @@
+Use AlMemory
+Use AlHeap
+Use AlOsPage
+
+Class Memory {
+	Mode () As String
+	Alloc (bytes As Long) As Long
+	AllocNoScan (bytes As Long) As Long
+	Free (ptr As Long)
+	RawAlloc (bytes As Long) As Long
+
+	HeapAlloc (bytes As Long) { Return AlHeap.Alloc(bytes) } As Long
+	HeapAllocZero (bytes As Long) { Return AlHeap.AllocZero(bytes) } As Long
+	HeapRealloc (ptr As Long, newBytes As Long) { Return AlHeap.Realloc(ptr, newBytes) } As Long
+	HeapFree (ptr As Long) { AlHeap.Free(ptr) }
+	PageAlloc (bytes As Long) { Return AlOsPage.Alloc(bytes) } As Long
+	PageFree (ptr As Long, bytes As Long) { AlOsPage.Free(ptr, bytes) }
+
+	Collect () { AlMemory.Collect() }
+	UsedBytes () { Return AlMemory.UsedBytes() } As Long
+	FreedBytes () { Return AlMemory.FreedBytes() } As Long
+	LiveObjects () { Return AlMemory.LiveObjects() } As Long
+	Collections () { Return AlMemory.Collections() } As Long
+} As Static

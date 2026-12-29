@@ -1,0 +1,15 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains while it is borrowed #
+# @tags regression,negative,memory #
+Use Terminal
+
+Class BorrowBypassAssign {
+	Main () {
+		Set a As List As Integer = [1, 2]
+		Set r As Maybe Link As List As Integer = Null
+		r = a
+		Set b As List As Integer = a
+		Terminal.OutLine(b.Count() As String)
+	}
+}

@@ -1,0 +1,91 @@
+Use Unsafe
+
+Class Assets {
+	Set Ready As Private Boolean = False
+	Set Offs As Private Map As String And Long
+	Set Lens As Private Map As String And Long
+	Set Names As Private List As String
+
+	NormKey (path As String) {
+		Set k As String = path.Replace("\\", "/")
+		If (k.StartsWith("./")) k = k.Substring(2)
+		Return k
+	} As String
+
+	ReadU32 (addr As Long) {
+		Return Unsafe.Load8(addr) + Unsafe.Load8(addr + 1L) * 256L + Unsafe.Load8(addr + 2L) * 65536L + Unsafe.Load8(addr + 3L) * 16777216L
+	} As Long
+
+	Init () {
+		If (Ready) Return
+		Ready = True
+		Set base As Long = Unsafe.Assets()
+		If (base == 0L) Return
+		If (Unsafe.Load8(base) != 65L Or Unsafe.Load8(base + 1L) != 76L Or Unsafe.Load8(base + 2L) != 65L Or Unsafe.Load8(base + 3L) != 49L) Return
+		Set count As Long = ReadU32(base + 4L)
+		Set pos As Long = base + 8L
+		Set i As Long = 0L
+		While (i < count) {
+			Set kLen As Long = ReadU32(pos)
+			Set dLen As Long = ReadU32(pos + 4L)
+			pos += 8L
+			Set key As String = AlRuntime.FromUtf8(pos, kLen)
+			pos += kLen
+			Offs[key] = pos
+			Lens[key] = dLen
+			Names.Add(key)
+			pos += dLen
+			i += 1L
+		}
+	}
+
+	Exists (path As String) {
+		Init()
+		Return Offs.Has(NormKey(path))
+	} As Boolean
+
+	ReadPtr (path As String) {
+		Init()
+		Set k As String = NormKey(path)
+		If (Not Offs.Has(k)) Return 0L
+		Return Offs[k]
+	} As Long
+
+	Size (path As String) {
+		Init()
+		Set k As String = NormKey(path)
+		If (Not Lens.Has(k)) Return 0L
+		Return Lens[k]
+	} As Long
+
+	ReadText (path As String) {
+		Init()
+		Set k As String = NormKey(path)
+		If (Not Offs.Has(k)) Throw Error.Create("Embedded asset not found: " + path)
+		Set ptr As Long = Offs[k]
+		Set n As Long = Lens[k]
+		If (n >= 3L) {
+			If (Unsafe.Load8(ptr) == 239L And Unsafe.Load8(ptr + 1L) == 187L And Unsafe.Load8(ptr + 2L) == 191L) {
+				ptr += 3L
+				n -= 3L
+			}
+		}
+		Return AlRuntime.FromUtf8(ptr, n)
+	} As String
+
+	ReadBytes (path As String) {
+		Init()
+		Set k As String = NormKey(path)
+		If (Not Offs.Has(k)) Throw Error.Create("Embedded asset not found: " + path)
+		Set ptr As Long = Offs[k]
+		Set n As Integer = Lens[k] As Integer
+		Set out As List As Integer
+		For (i As Integer In Range(n)) out.Add(Unsafe.Load8(ptr + i As Long) As Integer)
+		Return out
+	} As List As Integer
+
+	Files () {
+		Init()
+		Return Names
+	} As List As String
+} As Static

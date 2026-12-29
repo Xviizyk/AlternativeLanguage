@@ -1,0 +1,63 @@
+Use Unsafe
+
+Class AtomicLong {
+	Set Slot As Private Long = 0L
+
+	Ensure () {
+		If (Slot != 0L) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Slot == 0L) Slot = Unsafe.Alloc(8L)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	} As Private
+
+	Get () {
+		Ensure()
+		Unsafe.MemFence()
+		Return Unsafe.Load64(Slot)
+	} As Long
+
+	Store (value As Long) {
+		Ensure()
+		Unsafe.Store64(Slot, value)
+		Unsafe.MemFence()
+	}
+
+	CompareAndSwap (expected As Long, desired As Long) {
+		Ensure()
+		Return Unsafe.AtomicCas64(Slot, expected, desired)
+	} As Long
+
+	Exchange (value As Long) {
+		Ensure()
+		While (True) {
+			Set cur As Long = Unsafe.Load64(Slot)
+			If (Unsafe.AtomicCas64(Slot, cur, value) == cur) Return cur
+			Unsafe.CpuPause()
+		}
+		Return 0L
+	} As Long
+
+	Add (delta As Long) {
+		Ensure()
+		While (True) {
+			Set cur As Long = Unsafe.Load64(Slot)
+			Set nxt As Long = cur + delta
+			If (Unsafe.AtomicCas64(Slot, cur, nxt) == cur) Return nxt
+			Unsafe.CpuPause()
+		}
+		Return 0L
+	} As Long
+
+	Increment () {
+		Return Add(1L)
+	} As Long
+
+	Decrement () {
+		Return Add(-1L)
+	} As Long
+} As Reference

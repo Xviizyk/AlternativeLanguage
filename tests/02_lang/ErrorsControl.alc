@@ -1,0 +1,63 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast,-g #
+Use Assert
+Use SubError
+
+Class ErrorsControl {
+	Set Trace As String = ""
+
+	WithFinally (doRet As Boolean) {
+		Try {
+			Trace = Trace + "B"
+			If (doRet) Return "ret"
+		} Finally {
+			Trace = Trace + "F"
+		}
+		Return "fall"
+	} As String
+
+	Main () {
+		Assert.EqS(WithFinally(False), "fall", "finally fallthrough")
+		Assert.EqS(WithFinally(True), "ret", "finally return")
+		Assert.EqS(Trace, "BFBF", "finally trace")
+
+		Set loopTrace As String = ""
+		For (i As Integer In Range(4)) {
+			Try {
+				If (i == 1) Continue
+				If (i == 3) Break
+				loopTrace = loopTrace + i As String
+			} Finally {
+				loopTrace = loopTrace + "f"
+			}
+		}
+		Assert.EqS(loopTrace, "0ff2ff", "finally on continue/break")
+
+		Set hitSub As Boolean = False
+		Try {
+			Set se As SubError
+			se.Message = "sub"
+			se.Code = 7
+			Throw se
+		} Catch (e As SubError) {
+			hitSub = e.Code == 7 And e.Message == "sub"
+		} Catch (e2 As Error) {
+			Assert.Fail("wrong catch branch")
+		}
+		Assert.True(hitSub, "custom error catch order")
+
+		Set outer As String = ""
+		Try {
+			Try {
+				Throw Error.Create("inner")
+			} Finally {
+				outer = "F"
+			}
+		} Catch (e3 As Error) {
+			outer = outer + ":" + e3.Message
+		}
+		Assert.EqS(outer, "F:inner", "throw through finally")
+		Assert.Done()
+	}
+}

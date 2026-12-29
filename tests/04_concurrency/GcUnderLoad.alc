@@ -1,0 +1,44 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression,concurrency,memory #
+Use Assert
+Use Thread
+Use Memory
+Use AtomicLong
+Use Terminal
+
+Class GcUnderLoad {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+		Set done As AtomicLong
+		Set workers As List As Thread
+		For (w As Integer In Range(4)) {
+			Set th As Thread = Thread.Spawn(Lambda () {
+				For (i As Integer In Range(150)) {
+					Set xs As List As Integer = [i, i + 1, i + 2, i + 3]
+					Set s As String = "w-" + i As String + "-" + xs[0] As String
+					If (i % 50 == 0) {
+						Memory.Collect()
+						Terminal.Out(".")
+					}
+					Set u As Long = done.Increment()
+				}
+			})
+			workers.Add(th)
+		}
+		# Exercise safepoint in main loop while workers trigger GC #
+		Set spin As Integer = 0
+		While (done.Get() < 600L And spin < 5000000) {
+			spin += 1
+			If (spin % 100000 == 0) Memory.Collect()
+		}
+		For (t As Thread In workers) t.Join()
+		Terminal.OutLine("")
+		Assert.EqL(done.Get(), 600L, "all worker iterations completed")
+		Assert.Done()
+	}
+}

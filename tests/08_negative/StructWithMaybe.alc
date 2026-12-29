@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains Maybe is not supported for unboxed Struct #
+# @tags negative #
+Use Vec3F
+
+Class StructWithMaybe {
+	Main () {
+		Set v As Maybe Vec3F = Null
+	}
+}

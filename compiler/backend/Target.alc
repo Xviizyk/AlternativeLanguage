@@ -1,0 +1,43 @@
+Class Target {
+	Set Name As Public String = ""
+	Set Os As Public String = ""
+	Set Arch As Public String = ""
+
+	Parse (name As String) {
+		Set parts As List As String = name.Split("-")
+		If (parts.Count() != 2) Return "bad target '" + name + "' (expected os-arch, for example linux-x64 or windows-arm64)"
+		Name = name
+		Os = parts[0]
+		Arch = parts[1]
+		If (Os != "linux" And Os != "windows" And Os != "macos") Return "unknown operating system '" + Os + "' (linux, windows, macos)"
+		If (Arch != "x64" And Arch != "x86" And Arch != "arm64" And Arch != "arm" And Arch != "riscv64") Return "unknown architecture '" + Arch + "' (x64, x86, arm64, arm, riscv64)"
+		If (Os == "windows" And (Arch == "arm" Or Arch == "riscv64")) Return "Windows is supported on x64, x86 and arm64 only"
+		If (Os == "macos" And Arch != "arm64") Return "macOS is supported on arm64 (Apple Silicon) only"
+		Return ""
+	} As String
+
+	IsWindows () {
+		Return Os == "windows"
+	} As Boolean
+
+	IsMacOs () {
+		Return Os == "macos"
+	} As Boolean
+
+	PointerSize () {
+		If (Arch == "x86" Or Arch == "arm") Return 4
+		Return 8
+	} As Integer
+
+	ImageBase () {
+		Return 4194304
+	} As Integer
+
+	RtBase () {
+		Return 4198400
+	} As Integer
+
+	All () {
+		Return ["linux-x64", "linux-x86", "linux-arm64", "linux-arm", "linux-riscv64", "windows-x64", "windows-x86", "windows-arm64", "macos-arm64"]
+	} As List As String
+}

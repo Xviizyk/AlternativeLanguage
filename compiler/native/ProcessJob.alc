@@ -1,0 +1,115 @@
+Use Unsafe
+Use Memory
+Use Thread
+Use AlThreadSys
+
+Class ProcessJob {
+	Set StatePtr As Private Long = 0L
+	Set Worker As Private Maybe Thread = Null
+	Set Cmd As Public String = ""
+	Set Tag As Public Integer = 0
+	Set TagStr As Public String = ""
+	Set Gen As Public Integer = 0
+	Set Output As Public String = ""
+	Set ExitCode As Public Integer = -1
+	Set ElapsedMs As Public Long = 0L
+	Set Cancelled As Public Boolean = False
+	Set Active As Public Boolean = False
+	Set Done As Public Boolean = False
+
+	Start (cmd As String, tag As Integer = 0, tagStr As String = "", gen As Integer = 0) {
+		If (Active) {
+			Cancel()
+			Wait()
+		}
+		StatePtr = Memory.HeapAllocZero(96L)
+		Unsafe.Store64(StatePtr + 0L, 1L)
+		Unsafe.Store64(StatePtr + 8L, 0L)
+		Unsafe.Store64(StatePtr + 16L, 0L)
+		Unsafe.Store64(StatePtr + 24L, -1L)
+		Unsafe.Store64(StatePtr + 32L, 0L)
+		Unsafe.Store64(StatePtr + 40L, System.UptimeMs())
+		Unsafe.Store64(StatePtr + 48L, 0L)
+		Unsafe.Store64(StatePtr + 56L, 0L)
+		Unsafe.Store64(StatePtr + 64L, 0L)
+		Unsafe.Store64(StatePtr + 72L, 0L)
+		Cmd = cmd
+		Tag = tag
+		TagStr = tagStr
+		Gen = gen
+		Output = ""
+		ExitCode = -1
+		ElapsedMs = 0L
+		Cancelled = False
+		Active = True
+		Done = False
+		If (Thread.IsSupported()) {
+			Set sp As Long = StatePtr
+			Set c As String = cmd
+			Worker = Thread.Spawn(Lambda () {
+				Set rc As Integer = AlThreadSys.RunBg(c, sp)
+				Unsafe.Store64(sp + 24L, rc As Long)
+				Unsafe.Store64(sp + 48L, System.UptimeMs() - Unsafe.Load64(sp + 40L))
+				Unsafe.MemFence()
+				Unsafe.Store64(sp, 2L)
+			})
+		} Else {
+			Set rcS As Integer = AlThreadSys.RunBg(cmd, StatePtr)
+			Unsafe.Store64(StatePtr + 24L, rcS As Long)
+			Unsafe.Store64(StatePtr + 48L, System.UptimeMs() - Unsafe.Load64(StatePtr + 40L))
+			Unsafe.Store64(StatePtr, 2L)
+			FinishPoll()
+		}
+		Return True
+	} As Boolean
+
+	FinishPoll () {
+		If (Worker IsNot Null) {
+			(Worker As NotMaybe).Join()
+			Worker = Null
+		}
+		ExitCode = Unsafe.Load64(StatePtr + 24L) As Integer
+		ElapsedMs = Unsafe.Load64(StatePtr + 48L)
+		Set outAddr As Long = Unsafe.Load64(StatePtr + 32L)
+		Set outLen As Long = Unsafe.Load64(StatePtr + 56L)
+		If (outAddr != 0L And outLen > 0L) {
+			Output = AlRuntime.FromUtf8(outAddr, outLen)
+		} Else {
+			Output = ""
+		}
+		If (outAddr != 0L) Memory.HeapFree(outAddr)
+		Cancelled = Unsafe.Load64(StatePtr + 16L) != 0L
+		Memory.HeapFree(StatePtr)
+		StatePtr = 0L
+		Active = False
+		Done = True
+	} As Private
+
+	Poll () {
+		If (Not Active Or StatePtr == 0L) Return False
+		Unsafe.MemFence()
+		If (Unsafe.Load64(StatePtr) == 2L) {
+			FinishPoll()
+			Return True
+		}
+		Return False
+	} As Boolean
+
+	RunningMs () {
+		If (Not Active Or StatePtr == 0L) Return ElapsedMs
+		Return System.UptimeMs() - Unsafe.Load64(StatePtr + 40L)
+	} As Long
+
+	Cancel () {
+		If (Not Active Or StatePtr == 0L) Return
+		Cancelled = True
+		AlThreadSys.CancelBg(StatePtr)
+	}
+
+	Wait () {
+		While (Active) {
+			If (Poll()) Return
+			System.Sleep(2L)
+		}
+	}
+} As Reference

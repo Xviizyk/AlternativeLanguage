@@ -1,0 +1,12 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains out of range #
+# @tags runtime_fail #
+
+Class ListOob {
+	Main () {
+		Set xs As List As Integer = [1]
+		Set v As Integer = xs[5]
+	}
+}

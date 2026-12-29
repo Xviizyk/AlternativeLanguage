@@ -1,0 +1,36 @@
+Use Terminal
+Use Collections/Stack
+Use Algorithm
+
+Class Generics {
+	Main () {
+		Set numbers As List As Integer
+		numbers.Add(5)
+		numbers.Add(2)
+		numbers.Add(9)
+		numbers.Add(1)
+		Algorithm.Sort(numbers)
+		For (n As Integer In numbers) {
+			Terminal.Out(n As String + " ")
+		}
+		Terminal.OutLine("")
+		Terminal.OutLine("max = " + Algorithm.Max(numbers) As String + ", sum = " + Algorithm.Sum(numbers) As String)
+
+		Set words As List As String = Algorithm.Repeat("ab", 3)
+		Algorithm.Reverse(words)
+		Terminal.OutLine("index of ab: " + Algorithm.IndexOf(words, "ab") As String)
+
+		Set limit As Integer = 2
+		Set big As List As Integer = Algorithm.Filter(numbers, Lambda (n As Integer) { Return n > limit } As Boolean)
+		Set sum As Integer = Algorithm.Fold(big, 0, Lambda (acc As Integer, n As Integer) { Return acc + n } As Integer)
+		Terminal.OutLine("numbers above " + limit As String + ": " + big.Count() As String + ", sum " + sum As String)
+		Algorithm.SortBy(numbers, Lambda (a As Integer, b As Integer) { Return a > b } As Boolean)
+		Algorithm.ForEach(numbers, Lambda (n As Integer) { Terminal.Out(n As String + ";") })
+		Terminal.OutLine("")
+
+		Set stack As Stack As String
+		stack.Push("first")
+		stack.Push("second")
+		Terminal.OutLine(stack.Pop() + ", " + stack.Count() As String + " left")
+	}
+}

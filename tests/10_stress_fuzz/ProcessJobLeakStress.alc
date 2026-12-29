@@ -1,0 +1,22 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @os linux,macos #
+# @timeout 30 #
+# @tags stress,regression #
+Use Assert
+Use ProcessJob
+
+Class ProcessJobLeakStress {
+	Main () {
+		For (i As Integer In Range(25)) {
+			Set job As ProcessJob
+			Set tag As String = "job-" + i As String
+			Assert.True(job.Start("echo " + tag, i, tag, i), "job started")
+			job.Wait()
+			Assert.Eq(job.ExitCode, 0, "job exit 0")
+			Assert.EqS(job.Output.Trim(), tag, "job output matched")
+		}
+		Assert.Done()
+	}
+}

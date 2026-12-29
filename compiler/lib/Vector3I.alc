@@ -1,0 +1,17 @@
+Use MathI
+
+Class Vector3I {
+	Set X As Public Integer
+	Set Y As Public Integer
+	Set Z As Public Integer
+
+	Init (x As Integer, y As Integer, z As Integer) {
+		X = x
+		Y = y
+		Z = z
+	}
+
+	Length () {
+		Return MathI.Sqrt(X * X + Y * Y + Z * Z)
+	} As Integer
+}

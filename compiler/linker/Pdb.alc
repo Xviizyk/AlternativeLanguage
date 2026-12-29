@@ -1,0 +1,670 @@
+Use ../backend/Bytes
+Use ../backend/Target
+Use Bits
+Use DebugData
+
+Class Pdb {
+	U32L (out As Link As Bytes, v As Long) {
+		out.Byte(Bits.And(v, 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
+		out.Byte(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
+	} As Static
+
+	PutCStr (out As Link As Bytes, s As String) {
+		Set b As List As Integer = DebugData.Utf8Of(s)
+		For (x As Integer In b) out.Data.Add(x)
+		out.Byte(0)
+	} As Static
+
+	PutFixed8 (out As Link As Bytes, s As String) {
+		For (i As Integer In Range(8)) {
+			If (i < s.Length()) {
+				out.Byte(s.Code(i))
+			} Else {
+				out.Byte(0)
+			}
+		}
+	} As Static
+
+	HashStringV1 (s As String) {
+		Set b As List As Integer = DebugData.Utf8Of(s)
+		Set n As Integer = b.Count()
+		Set res As Long = 0L
+		Set i As Integer = 0
+		While (i + 4 <= n) {
+			Set w As Long = (b[i] As Long) + (b[i + 1] As Long) * 256L + (b[i + 2] As Long) * 65536L + (b[i + 3] As Long) * 16777216L
+			res = Bits.Xor(res, w)
+			i += 4
+		}
+		Set rem As Integer = n - i
+		If (rem >= 2) {
+			Set w2 As Long = (b[i] As Long) + (b[i + 1] As Long) * 256L
+			res = Bits.Xor(res, w2)
+			i += 2
+			rem -= 2
+		}
+		If (rem == 1) {
+			res = Bits.Xor(res, b[i] As Long)
+		}
+		res = Bits.And(res, 4294967295L)
+		res = Bits.Or(res, 538976288L)
+		res = Bits.Xor(res, Bits.And(Bits.ShiftRight(res, 11), 4294967295L))
+		res = Bits.Xor(res, Bits.And(Bits.ShiftRight(res, 16), 4294967295L))
+		Return Bits.And(res, 4294967295L)
+	} As Static Long
+
+	Fnv32 (data As Link As List As Integer, seed As Long, tag As String) {
+		Set h As Long = Bits.And(seed, 4294967295L)
+		For (i As Integer In Range(data.Count())) {
+			h = Bits.And(Bits.Xor(h, Bits.And(data[i] As Long, 255L)) * 16777619L, 4294967295L)
+		}
+		Set tb As List As Integer = DebugData.Utf8Of(tag)
+		For (j As Integer In Range(tb.Count())) {
+			h = Bits.And(Bits.Xor(h, Bits.And(tb[j] As Long, 255L)) * 16777619L, 4294967295L)
+		}
+		Return h
+	} As Static Long
+
+	ComputeGuid (code As Link As List As Integer, pdbBaseName As String) {
+		Set g As List As Integer
+		Set seeds As List As Long = [2166136261L, 16777619L, 2654435761L, 2246822519L]
+		For (si As Integer In Range(4)) {
+			Set v As Long = Fnv32(code, seeds[si], pdbBaseName + ":" + si As String)
+			g.Add(Bits.And(v, 255L) As Integer)
+			g.Add(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
+			g.Add(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
+			g.Add(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
+		}
+		Return g
+	} As Static List As Integer
+
+	ComputeTimestamp (code As Link As List As Integer, pdbBaseName As String) {
+		Set ts As Long = Fnv32(code, 3735928559L, pdbBaseName)
+		If (ts == 0L) ts = 1L
+		Return ts
+	} As Static Long
+
+	BuildCvBlob (guid As Link As List As Integer, age As Integer, pdbBaseName As String) {
+		Set cv As Bytes
+		cv.Byte(82)
+		cv.Byte(83)
+		cv.Byte(68)
+		cv.Byte(83)
+		For (b As Integer In guid) cv.Byte(b)
+		cv.U32(age)
+		PutCStr(cv, pdbBaseName)
+		Return cv
+	} As Static Bytes
+
+	FinishCvRec (out As Link As Bytes, recStart As Integer) {
+		While ((out.Count() - recStart) % 4 != 0) out.Byte(0)
+		Set recLen As Integer = out.Count() - recStart - 2
+		out.Data.Put(recStart, Bits.And(recLen, 255))
+		out.Data.Put(recStart + 1, Bits.And(Bits.ShiftRight(recLen, 8), 255))
+	} As Static
+
+	BuildTpiEmpty () {
+		Set s As Bytes
+		U32L(s, 20040203L)
+		s.U32(56)
+		s.U32(4096)
+		s.U32(4096)
+		s.U32(0)
+		s.U16(65535)
+		s.U16(65535)
+		s.U32(4)
+		s.U32(262143)
+		s.U32(0)
+		s.U32(0)
+		s.U32(0)
+		s.U32(0)
+		s.U32(0)
+		s.U32(0)
+		Return s
+	} As Static Bytes
+
+	BuildPdbInfo (guid As Link As List As Integer, timeStamp As Long) {
+		Set s As Bytes
+		U32L(s, 20000404L)
+		U32L(s, timeStamp)
+		s.U32(1)
+		For (b As Integer In guid) s.Byte(b)
+		s.U32(7)
+		PutCStr(s, "/names")
+		Set bucket As Integer = (HashStringV1("/names") % 2L) As Integer
+		s.U32(1)
+		s.U32(2)
+		s.U32(1)
+		U32L(s, Bits.ShiftLeft(1L, bucket))
+		s.U32(0)
+		s.U32(0)
+		s.U32(5)
+		U32L(s, 20140508L)
+		Return s
+	} As Static Bytes
+
+	BuildNamesStream (dbg As Link As DebugData, outNameOffs As Link As List As Integer) {
+		outNameOffs.Clear()
+		Set namesBuf As Bytes
+		namesBuf.Byte(0)
+		For (fp As String In dbg.Files) {
+			outNameOffs.Add(namesBuf.Count())
+			PutCStr(namesBuf, fp)
+		}
+		Set cap As Integer = 4
+		While (cap < dbg.Files.Count() * 2) cap = cap * 2
+		Set buckets As List As Integer
+		For (bi As Integer In Range(cap)) buckets.Add(0)
+		For (fi As Integer In Range(dbg.Files.Count())) {
+			Set h As Integer = (HashStringV1(dbg.Files[fi]) % (cap As Long)) As Integer
+			While (buckets[h] != 0) h = (h + 1) % cap
+			buckets.Put(h, outNameOffs[fi])
+		}
+		Set s As Bytes
+		U32L(s, 4026466046L)
+		s.U32(1)
+		s.U32(namesBuf.Count())
+		For (b As Integer In namesBuf.Data) s.Data.Add(b)
+		s.U32(cap)
+		For (bv As Integer In buckets) s.U32(bv)
+		s.U32(dbg.Files.Count())
+		Return s
+	} As Static Bytes
+
+	CvFrameReg (arch As String) {
+		If (arch == "x86") Return 22
+		If (arch == "arm64") Return 79
+		Return 334
+	} As Static Integer
+
+	CvCpuType (arch As String) {
+		If (arch == "x86") Return 3
+		If (arch == "arm64") Return 244
+		Return 208
+	} As Static Integer
+
+	CoffMachine (arch As String) {
+		If (arch == "x86") Return 332
+		If (arch == "arm64") Return 43620
+		Return 34404
+	} As Static Integer
+
+	WriteSectionContrib (out As Link As Bytes, secOff As Integer, size As Integer) {
+		out.U16(1)
+		out.U16(0)
+		out.U32(secOff)
+		out.U32(size)
+		U32L(out, 3758096480L)
+		out.U16(0)
+		out.U16(0)
+		out.U32(0)
+		out.U32(0)
+	} As Static
+
+	BuildSectionHdrStream (imgSecSize As Integer) {
+		Set s As Bytes
+		PutFixed8(s, ".image")
+		s.U32(imgSecSize)
+		s.U32(4096)
+		s.U32(imgSecSize)
+		s.U32(4096)
+		s.U32(0)
+		s.U32(0)
+		s.U16(0)
+		s.U16(0)
+		U32L(s, 3758096480L)
+		Return s
+	} As Static Bytes
+
+	BuildEmptyGsi () {
+		Set s As Bytes
+		U32L(s, 4294967295L)
+		U32L(s, 4046391578L)
+		s.U32(0)
+		s.U32(516)
+		For (i As Integer In Range(516)) s.Byte(0)
+		Return s
+	} As Static Bytes
+
+	BuildPublics (dbg As Link As DebugData, startOff As Integer, outSymRecs As Link As Bytes, outPublics As Link As Bytes) {
+		Set pubNames As List As String
+		Set pubSecOff As List As Integer
+		Set pubRecOff As List As Integer
+
+		If (startOff >= 0) {
+			Set r0 As Integer = outSymRecs.Count()
+			outSymRecs.U16(0)
+			outSymRecs.U16(4366)
+			outSymRecs.U32(2)
+			outSymRecs.U32(startOff)
+			outSymRecs.U16(1)
+			PutCStr(outSymRecs, "_start")
+			FinishCvRec(outSymRecs, r0)
+			pubNames.Add("_start")
+			pubSecOff.Add(startOff)
+			pubRecOff.Add(r0)
+		}
+
+		Set seen As Map As String And Boolean
+		For (fni As Integer In Range(dbg.FnLabel.Count())) {
+			Set lbl As String = dbg.FnLabel[fni]
+			If (seen.Has(lbl)) Continue
+			seen[lbl] = True
+			Set off As Integer = dbg.FnStart[fni]
+			If (off < 0) Continue
+			Set rs As Integer = outSymRecs.Count()
+			outSymRecs.U16(0)
+			outSymRecs.U16(4366)
+			outSymRecs.U32(2)
+			outSymRecs.U32(off)
+			outSymRecs.U16(1)
+			PutCStr(outSymRecs, lbl)
+			FinishCvRec(outSymRecs, rs)
+			pubNames.Add(lbl)
+			pubSecOff.Add(off)
+			pubRecOff.Add(rs)
+		}
+
+		Set n As Integer = pubNames.Count()
+		Set bucketHead As List As Integer
+		For (bi As Integer In Range(4096)) bucketHead.Add(-1)
+		Set nextNode As List As Integer
+		For (ni As Integer In Range(n)) nextNode.Add(-1)
+		For (pi As Integer In Range(n)) {
+			Set bk As Integer = (HashStringV1(pubNames[pi]) % 4096L) As Integer
+			nextNode.Put(pi, bucketHead[bk])
+			bucketHead.Put(bk, pi)
+		}
+
+		Set bmpWords As List As Long
+		For (wi As Integer In Range(129)) bmpWords.Add(0L)
+		Set compBuckets As List As Integer
+		Set hashRecs As Bytes
+		Set recCount As Integer = 0
+		For (b As Integer In Range(4096)) {
+			Set cur As Integer = bucketHead[b]
+			If (cur >= 0) {
+				Set wIdx As Integer = b / 32
+				Set bit As Integer = Bits.And(b, 31)
+				bmpWords.Put(wIdx, Bits.Or(bmpWords[wIdx], Bits.ShiftLeft(1L, bit)))
+				compBuckets.Add(recCount * 12)
+				While (cur >= 0) {
+					U32L(hashRecs, (pubRecOff[cur] + 1) As Long)
+					U32L(hashRecs, 1L)
+					recCount += 1
+					cur = nextNode[cur]
+				}
+			}
+		}
+
+		Set gsi As Bytes
+		U32L(gsi, 4294967295L)
+		U32L(gsi, 4046391578L)
+		gsi.U32(hashRecs.Count())
+		gsi.U32(516 + compBuckets.Count() * 4)
+		For (hb As Integer In hashRecs.Data) gsi.Data.Add(hb)
+		For (wVal As Long In bmpWords) U32L(gsi, wVal)
+		For (cb As Integer In compBuckets) gsi.U32(cb)
+
+		Set order As List As Integer
+		For (oi As Integer In Range(n)) order.Add(oi)
+		Set gap As Integer = n / 2
+		While (gap > 0) {
+			For (si As Integer In Range(gap, n)) {
+				Set tmp As Integer = order[si]
+				Set keyOff As Integer = pubSecOff[tmp]
+				Set j As Integer = si
+				While (j >= gap And pubSecOff[order[j - gap]] > keyOff) {
+					order.Put(j, order[j - gap])
+					j -= gap
+				}
+				order.Put(j, tmp)
+			}
+			gap = gap / 2
+		}
+
+		outPublics.U32(gsi.Count())
+		outPublics.U32(n * 4)
+		outPublics.U32(0)
+		outPublics.U32(0)
+		outPublics.U16(0)
+		outPublics.U16(0)
+		outPublics.U32(0)
+		outPublics.U32(0)
+		For (gb As Integer In gsi.Data) outPublics.Data.Add(gb)
+		For (idx As Integer In order) outPublics.U32(pubRecOff[idx])
+	} As Static
+
+	BuildModuleStream (dbg As Link As DebugData, nameOffs As Link As List As Integer, outMod As Link As Bytes, outSymBytes As Link As List As Integer, outC13Bytes As Link As List As Integer) {
+		outMod.U32(4)
+
+		Set rObj As Integer = outMod.Count()
+		outMod.U16(0)
+		outMod.U16(4353)
+		outMod.U32(0)
+		PutCStr(outMod, "AL_Main.obj")
+		FinishCvRec(outMod, rObj)
+
+		Set rCmp As Integer = outMod.Count()
+		outMod.U16(0)
+		outMod.U16(4412)
+		outMod.U32(0)
+		outMod.U16(CvCpuType(dbg.Arch))
+		outMod.U16(19)
+		outMod.U16(0)
+		outMod.U16(0)
+		outMod.U16(0)
+		outMod.U16(1)
+		outMod.U16(0)
+		outMod.U16(0)
+		outMod.U16(0)
+		PutCStr(outMod, "alc")
+		FinishCvRec(outMod, rCmp)
+
+		Set fpReg As Integer = CvFrameReg(dbg.Arch)
+		For (fni As Integer In Range(dbg.FnLabel.Count())) {
+			Set fStart As Integer = dbg.FnStart[fni]
+			Set fEnd As Integer = dbg.FnEnd[fni]
+			If (fEnd <= fStart) Continue
+			Set fLen As Integer = fEnd - fStart
+			Set pOff As Integer = outMod.Count()
+			outMod.U16(0)
+			outMod.U16(4368)
+			outMod.U32(0)
+			outMod.U32(0)
+			outMod.U32(0)
+			outMod.U32(fLen)
+			outMod.U32(0)
+			outMod.U32(fLen)
+			outMod.U32(0)
+			outMod.U32(fStart)
+			outMod.U16(1)
+			outMod.Byte(0)
+			PutCStr(outMod, dbg.FnName[fni])
+			FinishCvRec(outMod, pOff)
+
+			If (Not dbg.FnHasEnv[fni] And Not dbg.FnHasHot[fni]) {
+				Set vs As Integer = dbg.FnVarStart[fni]
+				Set vc As Integer = dbg.FnVarCount[fni]
+				Set np As Integer = dbg.FnNParams[fni]
+				For (vi As Integer In Range(vc)) {
+					Set idx As Integer = vs + vi
+					Set tk As Integer = DebugData.TypeKind(dbg.VarType[idx])
+					Set ti As Integer = 1539
+					If (dbg.PointerSize == 4) ti = 1027
+					If (tk == 1) ti = 118
+					If (tk == 2) ti = 65
+					If (tk == 3) ti = 48
+					Set disp As Integer = DebugData.SlotDisp(np, dbg.VarSlot[idx])
+					Set rv As Integer = outMod.Count()
+					outMod.U16(0)
+					outMod.U16(4369)
+					outMod.U32(disp)
+					outMod.U32(ti)
+					outMod.U16(fpReg)
+					PutCStr(outMod, dbg.VarName[idx])
+					FinishCvRec(outMod, rv)
+				}
+			}
+
+			Set endOff As Integer = outMod.Count()
+			outMod.U16(2)
+			outMod.U16(6)
+			outMod.PatchU32(pOff + 8, endOff)
+		}
+
+		Set symByteSize As Integer = outMod.Count()
+
+		If (dbg.Files.Count() > 0) {
+			outMod.U32(244)
+			outMod.U32(dbg.Files.Count() * 8)
+			For (fi As Integer In Range(dbg.Files.Count())) {
+				outMod.U32(nameOffs[fi])
+				outMod.Byte(0)
+				outMod.Byte(0)
+				outMod.Byte(0)
+				outMod.Byte(0)
+			}
+
+			For (fni As Integer In Range(dbg.FnLabel.Count())) {
+				Set cnt As Integer = dbg.FnLineCount[fni]
+				Set fStart As Integer = dbg.FnStart[fni]
+				Set fEnd As Integer = dbg.FnEnd[fni]
+				If (cnt <= 0 Or fEnd <= fStart) Continue
+				Set ls As Integer = dbg.FnLineStart[fni]
+				Set lnBuf As Bytes
+				lnBuf.U32(fStart)
+				lnBuf.U16(1)
+				lnBuf.U16(0)
+				lnBuf.U32(fEnd - fStart)
+
+				Set i As Integer = 0
+				While (i < cnt) {
+					Set fid As Integer = dbg.LineFile[ls + i]
+					If (fid < 1 Or fid > dbg.Files.Count()) {
+						i += 1
+						Continue
+					}
+					Set j As Integer = i
+					While (j < cnt And dbg.LineFile[ls + j] == fid) j += 1
+					Set runLen As Integer = j - i
+					lnBuf.U32((fid - 1) * 8)
+					lnBuf.U32(runLen)
+					lnBuf.U32(12 + 8 * runLen)
+					For (ri As Integer In Range(i, j)) {
+						Set rOff As Integer = dbg.LinePos[ls + ri] - fStart
+						If (rOff < 0) rOff = 0
+						Set lNum As Integer = dbg.LineNum[ls + ri]
+						If (lNum < 1) lNum = 1
+						lnBuf.U32(rOff)
+						U32L(lnBuf, Bits.Or(Bits.And(lNum As Long, 16777215L), 2147483648L))
+					}
+					i = j
+				}
+				If (lnBuf.Count() > 12) {
+					outMod.U32(242)
+					outMod.U32(lnBuf.Count())
+					For (lb As Integer In lnBuf.Data) outMod.Data.Add(lb)
+				}
+			}
+		}
+
+		outSymBytes.Add(symByteSize)
+		outC13Bytes.Add(outMod.Count() - symByteSize)
+	} As Static
+
+	BuildDbi (t As Link As Target, dbg As Link As DebugData, imgSecSize As Integer, modSymBytes As Integer, modC13Bytes As Integer) {
+		Set modInfo As Bytes
+		modInfo.U32(0)
+		WriteSectionContrib(modInfo, 0, imgSecSize)
+		modInfo.U16(0)
+		modInfo.U16(65535)
+		modInfo.U16(6)
+		modInfo.U16(0)
+		modInfo.U32(modSymBytes)
+		modInfo.U32(modC13Bytes)
+		modInfo.U32(0)
+		modInfo.U16(dbg.Files.Count())
+		modInfo.U16(0)
+		modInfo.U32(0)
+		modInfo.U32(0)
+		modInfo.U32(0)
+		PutCStr(modInfo, "AL_Main.obj")
+		PutCStr(modInfo, "AL_Main.obj")
+		modInfo.Pad(4)
+
+		Set secContrib As Bytes
+		U32L(secContrib, 4046391578L)
+		WriteSectionContrib(secContrib, 0, imgSecSize)
+
+		Set secMap As Bytes
+		secMap.U16(1)
+		secMap.U16(1)
+		secMap.U16(269)
+		secMap.U16(0)
+		secMap.U16(1)
+		secMap.U16(65535)
+		secMap.U16(65535)
+		secMap.U16(0)
+		secMap.U32(imgSecSize)
+
+		Set fileInfo As Bytes
+		Set nFiles As Integer = dbg.Files.Count()
+		fileInfo.U16(1)
+		fileInfo.U16(nFiles)
+		fileInfo.U16(0)
+		fileInfo.U16(nFiles)
+		For (fi As Integer In Range(nFiles)) fileInfo.U32(0)
+		Set fNamesBuf As Bytes
+		For (fi2 As Integer In Range(nFiles)) {
+			fileInfo.Data.Put(8 + fi2 * 4, Bits.And(fNamesBuf.Count(), 255))
+			fileInfo.Data.Put(8 + fi2 * 4 + 1, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 8), 255))
+			fileInfo.Data.Put(8 + fi2 * 4 + 2, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 16), 255))
+			fileInfo.Data.Put(8 + fi2 * 4 + 3, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 24), 255))
+			PutCStr(fNamesBuf, dbg.Files[fi2])
+		}
+		For (nb As Integer In fNamesBuf.Data) fileInfo.Data.Add(nb)
+		fileInfo.Pad(4)
+
+		Set optHdr As Bytes
+		For (oi As Integer In Range(11)) {
+			If (oi == 6) {
+				optHdr.U16(7)
+			} Else {
+				optHdr.U16(65535)
+			}
+		}
+
+		Set dbi As Bytes
+		U32L(dbi, 4294967295L)
+		U32L(dbi, 19990903L)
+		dbi.U32(1)
+		dbi.U16(10)
+		dbi.U16(36352)
+		dbi.U16(9)
+		dbi.U16(0)
+		dbi.U16(8)
+		dbi.U16(0)
+		dbi.U32(modInfo.Count())
+		dbi.U32(secContrib.Count())
+		dbi.U32(secMap.Count())
+		dbi.U32(fileInfo.Count())
+		dbi.U32(0)
+		dbi.U32(optHdr.Count())
+		dbi.U16(65535)
+		dbi.U32(0)
+		dbi.U16(0)
+		dbi.U16(CoffMachine(t.Arch))
+		dbi.U32(0)
+		For (b As Integer In modInfo.Data) dbi.Data.Add(b)
+		For (b As Integer In secContrib.Data) dbi.Data.Add(b)
+		For (b As Integer In secMap.Data) dbi.Data.Add(b)
+		For (b As Integer In fileInfo.Data) dbi.Data.Add(b)
+		For (b As Integer In optHdr.Data) dbi.Data.Add(b)
+		Return dbi
+	} As Static Bytes
+
+	Build (t As Link As Target, dbg As Link As DebugData, imgSecSize As Integer, startOff As Integer, guid As Link As List As Integer, timeStamp As Long) {
+		Set emptyS As Bytes
+		Set sPdbInfo As Bytes = BuildPdbInfo(guid, timeStamp)
+		Set sTpi As Bytes = BuildTpiEmpty()
+		Set sIpi As Bytes = BuildTpiEmpty()
+		Set nameOffs As List As Integer
+		Set sNames As Bytes = BuildNamesStream(dbg, nameOffs)
+
+		Set sMod As Bytes
+		Set modSymL As List As Integer
+		Set modC13L As List As Integer
+		BuildModuleStream(dbg, nameOffs, sMod, modSymL, modC13L)
+
+		Set sDbi As Bytes = BuildDbi(t, dbg, imgSecSize, modSymL[0], modC13L[0])
+		Set sSecHdr As Bytes = BuildSectionHdrStream(imgSecSize)
+		Set sSymRec As Bytes
+		Set sPublics As Bytes
+		BuildPublics(dbg, startOff, sSymRec, sPublics)
+		Set sGlobals As Bytes = BuildEmptyGsi()
+
+		Set streamSizes As List As Integer = [
+			emptyS.Count(), sPdbInfo.Count(), sTpi.Count(), sDbi.Count(), sIpi.Count(),
+			sNames.Count(), sMod.Count(), sSecHdr.Count(), sSymRec.Count(), sPublics.Count(), sGlobals.Count()
+		]
+
+		Set nextBlock As Integer = 3
+		Set dirBytes As Bytes
+		dirBytes.U32(11)
+		For (ss As Integer In streamSizes) dirBytes.U32(ss)
+		For (ss2 As Integer In streamSizes) {
+			Set nb As Integer = (ss2 + 4095) / 4096
+			For (bi As Integer In Range(nb)) {
+				dirBytes.U32(nextBlock)
+				nextBlock += 1
+			}
+		}
+		Set dirBlockCount As Integer = (dirBytes.Count() + 4095) / 4096
+		Set dirBlocks As List As Integer
+		For (di As Integer In Range(dirBlockCount)) {
+			dirBlocks.Add(nextBlock)
+			nextBlock += 1
+		}
+		Set blockMapAddr As Integer = nextBlock
+		nextBlock += 1
+		Set totalBlocks As Integer = nextBlock
+
+		Set out As Bytes
+		Set magic As String = "Microsoft C/C++ MSF 7.00\r\n"
+		For (mi As Integer In Range(magic.Length())) out.Byte(magic.Code(mi))
+		out.Byte(26)
+		out.Byte(68)
+		out.Byte(83)
+		out.Byte(0)
+		out.Byte(0)
+		out.Byte(0)
+		out.U32(4096)
+		out.U32(1)
+		out.U32(totalBlocks)
+		out.U32(dirBytes.Count())
+		out.U32(0)
+		out.U32(blockMapAddr)
+		While (out.Count() < 4096) out.Byte(0)
+
+		For (f1 As Integer In Range(4096)) {
+			Set val As Integer = 255
+			For (bit As Integer In Range(8)) {
+				If (f1 * 8 + bit < totalBlocks) val = val - Bits.ShiftLeft(1, bit)
+			}
+			out.Byte(val)
+		}
+
+		For (f2 As Integer In Range(4096)) out.Byte(255)
+
+		For (b As Integer In sPdbInfo.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sTpi.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sDbi.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sIpi.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sNames.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sMod.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sSecHdr.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sSymRec.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sPublics.Data) out.Data.Add(b)
+		out.Pad(4096)
+		For (b As Integer In sGlobals.Data) out.Data.Add(b)
+		out.Pad(4096)
+
+		For (b As Integer In dirBytes.Data) out.Data.Add(b)
+		out.Pad(4096)
+
+		For (db As Integer In dirBlocks) out.U32(db)
+		out.Pad(4096)
+
+		Return out.Data
+	} As Static List As Integer
+} As Static

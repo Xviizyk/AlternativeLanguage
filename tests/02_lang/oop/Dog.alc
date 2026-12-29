@@ -1,0 +1,11 @@
+Use Animal
+Use Named
+
+Class Dog By Animal Implements Named {
+	Speak () {
+		Return "woof"
+	} As Override String
+	Name () {
+		Return Label
+	} As String
+}

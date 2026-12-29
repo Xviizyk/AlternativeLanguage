@@ -1,0 +1,229 @@
+Use File
+Use Directory
+Use Text
+
+Class Project {
+	Set FilePath As Public String = ""
+	Set BaseDir As Public String = "."
+	Set Name As Public String = ""
+	Set Version As Public String = "1.0"
+	Set Type As Public String = "binary"
+	Set Entry As Public String = ""
+	Set Output As Public String = ""
+	Set MemMode As Public String = "gc"
+	Set TargetName As Public String = "host"
+	Set Fast As Public Boolean = False
+	Set UseCache As Public Boolean = True
+	Set Debug As Public Boolean = False
+	Set Header As Public String = ""
+	Set Icon As Public String = ""
+	Set Files As Public List As String
+	Set EmbedKeys As Public List As String
+	Set EmbedPaths As Public List As String
+	Set Libs As Public List As String
+	Set OnDemand As Public Boolean = False
+
+	IsAbs (path As String) {
+		If (path.StartsWith("/")) Return True
+		Return path.Length() >= 2 And path.Substring(1, 1) == ":"
+	} As Static Boolean
+
+	DirOf (path As String) {
+		Set p As String = path.Replace("\\", "/")
+		Set s As Integer = p.LastIndexOf("/")
+		If (s < 0) Return "."
+		If (s == 0) Return "/"
+		Return p.Substring(0, s)
+	} As Static String
+
+	Normalize (path As String) {
+		Set p As String = path.Replace("\\", "/")
+		Set abs As Boolean = p.StartsWith("/")
+		Set prefix As String = ""
+		If (p.Length() >= 2 And p.Substring(1, 1) == ":") {
+			prefix = p.Substring(0, 2)
+			p = p.Substring(2)
+			abs = p.StartsWith("/")
+		}
+		Set parts As List As String
+		For (seg As String In p.Split("/")) {
+			If (seg == "" Or seg == ".") {
+				Continue
+			} Else If (seg == "..") {
+				If (parts.Count() > 0 And parts[parts.Count() - 1] != "..") {
+					parts.RemoveAt(parts.Count() - 1)
+				} Else If (Not abs) {
+					parts.Add("..")
+				}
+			} Else {
+				parts.Add(seg)
+			}
+		}
+		Set joined As String = Text.Join(parts, "/")
+		If (abs) Return prefix + "/" + joined
+		If (joined == "") Return "."
+		Return prefix + joined
+	} As Static String
+
+	Resolve (baseDir As String, raw As String) {
+		Set p As String = raw.Replace("\\", "/")
+		If (IsAbs(p)) Return Normalize(p)
+		If (baseDir == "" Or baseDir == ".") Return Normalize(p)
+		If (baseDir == "/") Return Normalize("/" + p)
+		Return Normalize(baseDir + "/" + p)
+	} As Static String
+
+	Unquote (s As String) {
+		Set t As String = s.Trim()
+		If (t.Length() >= 2 And t.StartsWith("\"") And t.EndsWith("\"")) {
+			Return t.Substring(1, t.Length() - 2)
+		}
+		Return t
+	} As Static String
+
+	ParseBool (s As String) {
+		Set low As String = s.Trim().ToLower()
+		Return low == "true" Or low == "1" Or low == "yes"
+	} As Static Boolean
+
+	Load (path As String) {
+		Set normPath As String = Normalize(path)
+		If (Not File.Exists(normPath)) Throw Error.Create("project file not found: " + path)
+		FilePath = normPath
+		BaseDir = DirOf(normPath)
+		Name = normPath.Substring(normPath.LastIndexOf("/") + 1)
+		If (Name.EndsWith(".alp")) Name = Name.Substring(0, Name.Length() - 4)
+		Version = "1.0"
+		Type = "binary"
+		Entry = ""
+		Output = ""
+		MemMode = "gc"
+		TargetName = "host"
+		Fast = False
+		UseCache = True
+		Debug = False
+		Header = ""
+		Icon = ""
+		Files.Clear()
+		EmbedKeys.Clear()
+		EmbedPaths.Clear()
+		Libs.Clear()
+		OnDemand = False
+
+		Set text As String = File.ReadText(normPath).Replace("\r\n", "\n")
+		Set lines As List As String = text.Split("\n")
+		For (li As Integer In Range(lines.Count())) {
+			Set line As String = lines[li].Trim()
+			If (line.Length() == 0 Or line.StartsWith("#")) Continue
+			Set eq As Integer = line.IndexOf("=", 0)
+			If (eq <= 0) Throw Error.Create(normPath + ":" + (li + 1) As String + ": expected key=value")
+			Set k As String = line.Substring(0, eq).Trim().ToLower()
+			Set v As String = Unquote(line.Substring(eq + 1))
+			If (k == "name") {
+				Name = v
+			} Else If (k == "version") {
+				Version = v
+			} Else If (k == "type") {
+				Type = v.ToLower()
+			} Else If (k == "entry") {
+				Entry = Resolve(BaseDir, v)
+			} Else If (k == "output" Or k == "out") {
+				Output = Resolve(BaseDir, v)
+			} Else If (k == "mem") {
+				MemMode = v.ToLower()
+			} Else If (k == "target") {
+				TargetName = v
+			} Else If (k == "fast") {
+				Fast = ParseBool(v)
+			} Else If (k == "cache") {
+				UseCache = ParseBool(v)
+			} Else If (k == "debug") {
+				Debug = ParseBool(v)
+			} Else If (k == "header") {
+				Header = Resolve(BaseDir, v)
+			} Else If (k == "icon") {
+				Icon = Resolve(BaseDir, v)
+			} Else If (k == "file") {
+				Files.Add(Resolve(BaseDir, v))
+			} Else If (k == "lib" Or k == "dep") {
+				Libs.Add(Resolve(BaseDir, v))
+			} Else If (k == "ondemand") {
+				OnDemand = ParseBool(v)
+			} Else If (k == "embed") {
+				Set eq2 As Integer = v.IndexOf("=", 0)
+				If (eq2 > 0) {
+					Set ek0 As String = v.Substring(0, eq2).Trim().Replace("\\", "/")
+					If (ek0.StartsWith("./")) ek0 = ek0.Substring(2)
+					EmbedKeys.Add(ek0)
+					EmbedPaths.Add(Resolve(BaseDir, v.Substring(eq2 + 1).Trim()))
+				} Else {
+					Set ek As String = v.Replace("\\", "/")
+					If (ek.StartsWith("./")) ek = ek.Substring(2)
+					EmbedKeys.Add(ek)
+					EmbedPaths.Add(Resolve(BaseDir, v))
+				}
+			} Else {
+				Throw Error.Create(normPath + ":" + (li + 1) As String + ": unknown project key '" + k + "'")
+			}
+		}
+		If (Output == "") {
+			If (Type == "library") {
+				Output = Resolve(BaseDir, "build/" + Name + ".all")
+			} Else If (Type == "shared") {
+				Output = Resolve(BaseDir, "build/" + Name + ".als")
+			} Else {
+				Output = Resolve(BaseDir, "build/" + Name)
+			}
+		}
+	}
+
+	Validate () {
+		If (Type != "binary" And Type != "library" And Type != "shared") {
+			Throw Error.Create("bad project type '" + Type + "' (expected binary, library or shared)")
+		}
+		If (MemMode != "gc" And MemMode != "own" And MemMode != "arena") {
+			Throw Error.Create("bad project mem mode '" + MemMode + "' (expected gc, own or arena)")
+		}
+		If (Type == "binary" And Entry == "") {
+			Throw Error.Create("project '" + Name + "' (type=binary) requires 'entry='")
+		}
+		If ((Type == "library" Or Type == "shared") And Files.Count() == 0) {
+			Throw Error.Create("project '" + Name + "' (type=" + Type + ") requires at least one 'file='")
+		}
+	}
+
+	FindInDir (dir As String) {
+		Set d As String = Normalize(dir)
+		If (Not Directory.Exists(d)) Return ""
+		For (cand As String In ["al.alp", "project.alp", "alc.alp"]) {
+			Set p As String = Resolve(d, cand)
+			If (File.Exists(p)) Return p
+		}
+		Set found As String = ""
+		Set count As Integer = 0
+		For (f As String In Directory.Files(d)) {
+			If (f.EndsWith(".alp")) {
+				found = Resolve(d, f)
+				count += 1
+			}
+		}
+		If (count == 1) Return found
+		Return ""
+	} As Static String
+
+	FindUp (startDir As String) {
+		Set cur As String = Normalize(startDir)
+		For (step As Integer In Range(6)) {
+			Set found As String = FindInDir(cur)
+			If (found != "") Return found
+			Set parent As String = DirOf(cur)
+			If (parent == cur) Break
+			cur = parent
+		}
+		Return ""
+	} As Static String
+
+	DefaultText (name As String, entry As String) {
+		Return "# Alternative Language Project #\n" + "name=" + name + "\n" + "version=1.0\n" + "type=binary\n" + "entry=" + entry + "\n" + "output=bin/" + name + "\n" + "mem=gc\n" + "target=host\n" + "cache=true\n"
+	} As Static String
+}

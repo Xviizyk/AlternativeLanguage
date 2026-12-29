@@ -1,0 +1,735 @@
+Use Terminal
+Use File
+Use packaging/Library
+Use packaging/Project
+Use Text
+Use frontend/Lexer
+Use frontend/Frontend
+Use StringBuilder
+Use Directory
+Use Unsafe
+Use AlLang
+Use AlFormat
+Use tooling/AlSymbols
+Use diag/Diag
+
+Class Server {
+	Set Docs As Map As String And String
+	Set Root As String = "."
+	Set Finished As Boolean = False
+	Set Proj As Project
+	Set HasProj As Boolean = False
+
+	Hex (n As Integer) {
+		Set digits As String = "0123456789abcdef"
+		Return digits.Get(n)
+	} As String
+
+	Quote (s As String) {
+		Set r As StringBuilder
+		r.Append("\"")
+		For (i As Integer In Range(s.Length())) {
+			Set c As String = s.Get(i)
+			Set code As Integer = s.Code(i)
+			If (c == "\"") {
+				r.Append("\\\"")
+			} Else If (c == "\\") {
+				r.Append("\\\\")
+			} Else If (code == 10) {
+				r.Append("\\n")
+			} Else If (code == 13) {
+				r.Append("\\r")
+			} Else If (code == 9) {
+				r.Append("\\t")
+			} Else If (code < 32) {
+				r.Append("\\u00" + Hex(code / 16) + Hex(code % 16))
+			} Else {
+				r.Append(c)
+			}
+		}
+		r.Append("\"")
+		Return r.ToText()
+	} As String
+
+	HexValue (c As String) {
+		Set code As Integer = c.Code(0)
+		If (code >= 48 And code <= 57) Return code - 48
+		If (code >= 97 And code <= 102) Return code - 87
+		If (code >= 65 And code <= 70) Return code - 55
+		Return 0
+	} As Integer
+
+	Set EndPos As Integer = 0
+
+	ReadString (json As String, start As Integer) {
+		Set r As StringBuilder
+		Set i As Integer = start + 1
+		While (i < json.Length() And json.Get(i) != "\"") {
+			Set c As String = json.Get(i)
+			If (c == "\\" And i + 1 < json.Length()) {
+				i += 1
+				Set e As String = json.Get(i)
+				If (e == "n") {
+					r.Append("\n")
+				} Else If (e == "t") {
+					r.Append("\t")
+				} Else If (e == "r") {
+					r.Append("\r")
+				} Else If (e == "u" And i + 4 < json.Length()) {
+					Set code As Integer = HexValue(json.Get(i + 1)) * 4096 + HexValue(json.Get(i + 2)) * 256 + HexValue(json.Get(i + 3)) * 16 + HexValue(json.Get(i + 4))
+					r.Append(Text.FromCode(code))
+					i += 4
+				} Else {
+					r.Append(e)
+				}
+			} Else {
+				r.Append(c)
+			}
+			i += 1
+		}
+		EndPos = i + 1
+		Return r.ToText()
+	} As String
+
+	GetRaw (json As String, key As String) {
+		Set pos As Integer = FindKey(json, key, 0)
+		If (pos < 0) Return ""
+		While (pos < json.Length() And (json.Get(pos) == " " Or json.Get(pos) == "\t" Or json.Get(pos) == "\r" Or json.Get(pos) == "\n")) pos += 1
+		If (pos >= json.Length()) Return ""
+		If (json.Get(pos) == "\"") {
+			Set s As String = ReadString(json, pos)
+			Return json.Substring(pos, EndPos - pos)
+		}
+		Set e As Integer = pos
+		While (e < json.Length() And json.Get(e) != "," And json.Get(e) != "}" And json.Get(e) != "]") e += 1
+		Return json.Substring(pos, e - pos).Trim()
+	} As String
+
+	Send (body As String) {
+		Terminal.Out("Content-Length: " + Text.Utf8Length(body) As String + "\r\n\r\n" + body)
+	}
+
+	Respond (id As String, result As String) {
+		Send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}")
+	}
+
+	ReadMessage () {
+		Set length As Integer = -1
+		While (True) {
+			Set line As Maybe String = Terminal.ReadLine()
+			If (line Is Null) Return ""
+			Set l As String = line.Trim()
+			If (l.Length() == 0) Break
+			If (l.StartsWith("Content-Length:")) length = l.Substring(15).Trim() As Integer
+		}
+		If (length < 0) Return ""
+		Return Terminal.ReadBytes(length)
+	} As String
+
+	UriToPath (uri As String) {
+		Set p As String = uri
+		If (p.StartsWith("file://")) p = p.Substring(7)
+		Set r As StringBuilder
+		Set i As Integer = 0
+		While (i < p.Length()) {
+			If (p.Get(i) == "%" And i + 2 < p.Length()) {
+				r.Append(Text.FromCode(HexValue(p.Get(i + 1)) * 16 + HexValue(p.Get(i + 2))))
+				i += 3
+			} Else {
+				r.Append(p.Get(i))
+				i += 1
+			}
+		}
+		Set res As String = r.ToText()
+		If (res.Length() >= 3 And res.Get(0) == "/" And res.Get(2) == ":") res = res.Substring(1)
+		Return res
+	} As String
+
+	PathToUri (path As String) {
+		Set norm As String = path.Replace("\\", "/")
+		If (norm.Length() >= 2 And norm.Get(1) == ":") Return "file:///" + norm.Replace(" ", "%20")
+		Return "file://" + norm.Replace(" ", "%20")
+	} As String
+
+	DirOf (path As String) {
+		Set s As Integer = path.LastIndexOf("/")
+		If (s < 0) Return "."
+		Return path.Substring(0, s)
+	} As String
+
+	FindKey (json As String, key As String, from As Integer) {
+		Set i As Integer = from
+		Set n As Integer = json.Length()
+		Set depth As Integer = 0
+		While (i < n) {
+			Set c As String = json.Get(i)
+			If (c == "\"") {
+				Set s As String = ReadString(json, i)
+				Set after As Integer = EndPos
+				If (depth == 1 And s == key) {
+					Set j As Integer = after
+					While (j < n And (json.Get(j) == " " Or json.Get(j) == "\n" Or json.Get(j) == "\r" Or json.Get(j) == "\t")) j += 1
+					If (j < n And json.Get(j) == ":") Return j + 1
+				}
+				i = after
+			} Else {
+				If (c == "{" Or c == "[") {
+					depth += 1
+				} Else If (c == "}" Or c == "]") {
+					depth -= 1
+					If (depth <= 0) Return -1
+				}
+				i += 1
+			}
+		}
+		Return -1
+	} As Integer
+
+	Get (json As String, path As String) {
+		Set pos As Integer = 0
+		Set n As Integer = json.Length()
+		For (key As String In path.Split(".")) {
+			While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
+			If (pos < n And json.Get(pos) == "[") {
+				pos += 1
+				While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
+			}
+			pos = FindKey(json, key, pos)
+			If (pos < 0) Return ""
+		}
+		While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
+		If (pos >= n) Return ""
+		If (json.Get(pos) == "\"") Return ReadString(json, pos)
+		Set e As Integer = pos
+		While (e < n And json.Get(e) != "," And json.Get(e) != "}" And json.Get(e) != "]") e += 1
+		Return json.Substring(pos, e - pos).Trim()
+	} As String
+
+	ReloadProject () {
+		Set found As String = Project.FindInDir(Root)
+		If (found == "") found = Project.FindUp(Root)
+		If (found != "") {
+			Try {
+				Set p As Project
+				p.Load(found)
+				Proj = p
+				HasProj = True
+				Return
+			} Catch (e As Error) {
+				HasProj = False
+				Return
+			}
+		}
+		HasProj = False
+	}
+
+	Libs () {
+		Set libs As List As String
+		If (HasProj And Proj.BaseDir != "" And Proj.BaseDir != ".") libs.Add(Proj.BaseDir)
+		If (HasProj) {
+			For (pl As String In Proj.Libs) libs.Add(pl)
+		}
+		If (Directory.Exists(Root + "/lib")) libs.Add(Root + "/lib")
+		If (Directory.Exists(Root + "/compiler/native")) libs.Add(Root + "/compiler/native")
+		If (Directory.Exists(Root + "/compiler/lib")) libs.Add(Root + "/compiler/lib")
+		Return libs
+	} As List As String
+
+	Diagnose (uri As String) {
+		Set path As String = UriToPath(uri)
+		Set msg As String = ""
+		Diag.Clear()
+		Try {
+			Set fe As Frontend
+			fe.CheckOnly = True
+			If (HasProj) fe.MemMode = Proj.MemMode
+			For (dUri As String In Docs.Keys()) {
+				fe.Overrides[UriToPath(dUri)] = Docs[dUri]
+			}
+			Set text As String = fe.CompileProgram(path, Libs())
+		} Catch (e As Error) {
+			msg = e.Message
+		}
+		Set items As String = ""
+		If (msg != "") {
+			Set line As Integer = 0
+			Set col As Integer = 0
+			Set endCol As Integer = 1000
+			Set text2 As String = msg
+			Set relFile As String = path
+			Set hint As String = ""
+			If (Diag.HasLoc And msg.EndsWith(Diag.ErrText)) {
+				line = Diag.ErrLine - 1
+				If (line < 0) line = 0
+				col = Diag.ErrCol - 1
+				If (col < 0) col = 0
+				endCol = col + Diag.ErrLen
+				text2 = Diag.ErrText
+				relFile = Diag.ErrFile
+				hint = Diag.HintFor(text2)
+				If (relFile.ToLower() != path.ToLower() And relFile != "") {
+					Set rSlash As Integer = relFile.LastIndexOf("/")
+					Set shortF As String = relFile
+					If (rSlash >= 0) shortF = relFile.Substring(rSlash + 1)
+					text2 = "(in " + shortF + ":" + Diag.ErrLine As String + ") " + text2
+					line = 0
+					col = 0
+					endCol = 1000
+				}
+			} Else {
+				Set scanFrom As Integer = 0
+				If (msg.Length() >= 2 And msg.Substring(1, 1) == ":") scanFrom = 2
+				Set colon As Integer = msg.IndexOf(":", scanFrom)
+				If (colon > 0) {
+					Set rest As String = msg.Substring(colon + 1)
+					Set second As Integer = rest.IndexOf(":", 0)
+					If (second > 0 And Text.IsDigits(rest.Substring(0, second))) {
+						Set file As String = msg.Substring(0, colon)
+						line = rest.Substring(0, second) As Integer - 1
+						text2 = rest.Substring(second + 1).Trim()
+						relFile = file
+						If (file.ToLower() != path.ToLower()) {
+							text2 = "(in " + file + ") " + text2
+							line = 0
+						}
+					}
+				}
+				hint = Diag.HintFor(text2)
+			}
+			If (line < 0) line = 0
+			Set relLn As Integer = line
+			If (Diag.HasLoc And Diag.ErrLine > 0) relLn = Diag.ErrLine - 1
+			items = "{\"range\":{\"start\":{\"line\":" + line As String + ",\"character\":" + col As String + "},\"end\":{\"line\":" + line As String + ",\"character\":" + endCol As String + "}},\"severity\":1,\"source\":\"alc\",\"message\":" + Quote(text2) + ",\"hint\":" + Quote(hint) + ",\"relatedFile\":" + Quote(relFile) + ",\"relatedLine\":" + relLn As String + "}"
+		}
+		Send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Quote(uri) + ",\"diagnostics\":[" + items + "]}}")
+	}
+
+	BraceDelta (line As String) {
+		Return AlFormat.BraceDelta(line)
+	} As Integer
+
+	Format (text As String) {
+		Return AlFormat.Format(text)
+	} As String
+
+	Set SymNames As List As String
+	Set SymKinds As List As Integer
+	Set SymLines As List As Integer
+
+	Scan (text As String) {
+		Set syms As AlSymbols
+		If (syms.Scan(text)) {
+			SymNames = syms.SymNames
+			SymKinds = syms.SymKinds
+			SymLines = syms.SymLines
+		}
+	}
+
+	AddSym (name As String, kind As Integer, line As Integer) {
+		SymNames.Add(name)
+		SymKinds.Add(kind)
+		SymLines.Add(line)
+	}
+
+	LineText (text As String, line As Integer) {
+		Set lines As List As String = text.Split("\n")
+		If (line < 0 Or line >= lines.Count()) Return ""
+		Return lines[line]
+	} As String
+
+	IsWordChar (c As String) {
+		Return Text.IsLetterOrDigit(c)
+	} As Boolean
+
+	WordAt (text As String, line As Integer, ch As Integer) {
+		Set l As String = LineText(text, line)
+		Set a As Integer = ch
+		Set b As Integer = ch
+		While (a > 0 And a <= l.Length() And IsWordChar(l.Get(a - 1))) a -= 1
+		While (b < l.Length() And IsWordChar(l.Get(b))) b += 1
+		If (b <= a) Return ""
+		Return l.Substring(a, b - a)
+	} As String
+
+	Range0 (line As Integer, from As Integer, to As Integer) {
+		Return "{\"start\":{\"line\":" + line As String + ",\"character\":" + from As String + "},\"end\":{\"line\":" + line As String + ",\"character\":" + to As String + "}}"
+	} As String
+
+	Symbols (uri As String) {
+		If (Not Docs.Has(uri)) Return "[]"
+		Scan(Docs[uri])
+		Set items As List As String
+		For (i As Integer In Range(SymNames.Count())) {
+			Set l As String = LineText(Docs[uri], SymLines[i])
+			items.Add("{\"name\":" + Quote(SymNames[i]) + ",\"kind\":" + SymKinds[i] As String + ",\"location\":{\"uri\":" + Quote(uri) + ",\"range\":" + Range0(SymLines[i], 0, l.Length()) + "}}")
+		}
+		Return "[" + Text.Join(items, ",") + "]"
+	} As String
+
+	FindClassFile (uri As String, clsName As String) {
+		If (clsName == "") Return ""
+		For (d As String In ClassDirs(uri)) {
+			If (File.Exists(d + "/" + clsName + ".alc")) Return d + "/" + clsName + ".alc"
+		}
+		If (HasProj) {
+			For (pf As String In Proj.Files) {
+				If (pf.EndsWith("/" + clsName + ".alc") Or pf == clsName + ".alc") Return pf
+			}
+		}
+		Return ""
+	} As String
+
+	ReadDocOrDisk (path As String) {
+		Set u As String = PathToUri(path)
+		If (Docs.Has(u)) Return Docs[u]
+		If (File.Exists(path)) Return File.ReadText(path)
+		Return ""
+	} As String
+
+	Definition (uri As String, line As Integer, ch As Integer) {
+		If (Not Docs.Has(uri)) Return "null"
+		Set text As String = Docs[uri]
+		Set w As String = WordAt(text, line, ch)
+		If (w == "") Return "null"
+		Set l As String = LineText(text, line)
+		Set a As Integer = ch
+		While (a > 0 And a <= l.Length() And IsWordChar(l.Get(a - 1))) a -= 1
+		If (a > 0 And l.Get(a - 1) == ".") {
+			Set recv As String = WordAt(text, line, a - 2)
+			Set targetType As String = InferVarType(text, line, recv)
+			Set targetFile As String = FindClassFile(uri, targetType)
+			If (targetFile != "") {
+				Set fText As String = ReadDocOrDisk(targetFile)
+				If (fText != "") {
+					Set syms As AlSymbols
+					If (syms.Scan(fText)) {
+						For (si As Integer In Range(syms.SymNames.Count())) {
+							If (syms.SymNames[si] == w) Return "{\"uri\":" + Quote(PathToUri(targetFile)) + ",\"range\":" + Range0(syms.SymLines[si], 0, 1) + "}"
+						}
+					}
+				}
+				Return "{\"uri\":" + Quote(PathToUri(targetFile)) + ",\"range\":" + Range0(0, 0, 1) + "}"
+			}
+		}
+		Scan(text)
+		For (i As Integer In Range(SymNames.Count())) {
+			If (SymNames[i] == w) Return "{\"uri\":" + Quote(uri) + ",\"range\":" + Range0(SymLines[i], 0, 1) + "}"
+		}
+		Set cf As String = FindClassFile(uri, w)
+		If (cf != "") Return "{\"uri\":" + Quote(PathToUri(cf)) + ",\"range\":" + Range0(0, 0, 1) + "}"
+		Return "null"
+	} As String
+
+	Hover (uri As String, line As Integer, ch As Integer) {
+		If (Not Docs.Has(uri)) Return "null"
+		Set text As String = Docs[uri]
+		Set w As String = WordAt(text, line, ch)
+		If (w == "") Return "null"
+		Set l As String = LineText(text, line)
+		Set a As Integer = ch
+		While (a > 0 And a <= l.Length() And IsWordChar(l.Get(a - 1))) a -= 1
+		If (a > 0 And l.Get(a - 1) == ".") {
+			Set recv As String = WordAt(text, line, a - 2)
+			Set targetType As String = InferVarType(text, line, recv)
+			Set targetFile As String = FindClassFile(uri, targetType)
+			If (targetFile != "") {
+				Set fText As String = ReadDocOrDisk(targetFile)
+				If (fText != "") {
+					Set syms As AlSymbols
+					If (syms.Scan(fText)) {
+						For (si As Integer In Range(syms.SymNames.Count())) {
+							If (syms.SymNames[si] == w) {
+								Set declF As String = LineText(fText, syms.SymLines[si]).Trim()
+								If (declF.EndsWith("{")) declF = declF.Substring(0, declF.Length() - 1).Trim()
+								Return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Quote(targetType + "." + declF) + "}}"
+							}
+						}
+					}
+				}
+			}
+		}
+		Scan(text)
+		For (i As Integer In Range(SymNames.Count())) {
+			If (SymNames[i] == w) {
+				Set decl As String = LineText(text, SymLines[i]).Trim()
+				If (decl.EndsWith("{")) decl = decl.Substring(0, decl.Length() - 1).Trim()
+				Return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Quote(decl) + "}}"
+			}
+		}
+		Set cf As String = FindClassFile(uri, w)
+		If (cf != "") {
+			Set cText As String = ReadDocOrDisk(cf)
+			Set cSyms As AlSymbols
+			If (cText != "" And cSyms.Scan(cText) And cSyms.SymNames.Count() > 0) {
+				Set declC As String = LineText(cText, cSyms.SymLines[0]).Trim()
+				If (declC.EndsWith("{")) declC = declC.Substring(0, declC.Length() - 1).Trim()
+				Return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Quote(declC) + "}}"
+			}
+		}
+		Return "null"
+	} As String
+
+	ClassDirs (uri As String) {
+		Set dirs As List As String
+		dirs.Add(DirOf(UriToPath(uri)))
+		For (l As String In Libs()) dirs.Add(l)
+		Return dirs
+	} As List As String
+
+	Occurrences (text As String, word As String) {
+		Set found As List As String
+		Set lines As List As String = text.Split("\n")
+		For (ln As Integer In Range(lines.Count())) {
+			Set l As String = lines[ln]
+			Set i As Integer = 0
+			Set inString As Boolean = False
+			While (i < l.Length()) {
+				Set c As String = l.Get(i)
+				If (c == "\\" And inString) {
+					i += 2
+					Continue
+				}
+				If (c == "\"") inString = Not inString
+				If (c == "#" And Not inString) {
+					Set close As Integer = l.IndexOf("#", i + 1)
+					If (close < 0) {
+						i = l.Length()
+					} Else {
+						i = close
+					}
+				} Else If (Not inString And IsWordChar(c) And (i == 0 Or Not IsWordChar(l.Get(i - 1)))) {
+					Set e As Integer = i
+					While (e < l.Length() And IsWordChar(l.Get(e))) e += 1
+					If (l.Substring(i, e - i) == word) found.Add(ln As String + ":" + i As String)
+					i = e - 1
+				}
+				i += 1
+			}
+		}
+		Return found
+	} As List As String
+
+	References (uri As String, line As Integer, ch As Integer) {
+		If (Not Docs.Has(uri)) Return "[]"
+		Set w As String = WordAt(Docs[uri], line, ch)
+		If (w == "") Return "[]"
+		Set items As List As String
+		For (o As String In Occurrences(Docs[uri], w)) {
+			Set parts As List As String = o.Split(":")
+			Set ln As Integer = parts[0] As Integer
+			Set col As Integer = parts[1] As Integer
+			items.Add("{\"uri\":" + Quote(uri) + ",\"range\":" + Range0(ln, col, col + w.Length()) + "}")
+		}
+		Return "[" + Text.Join(items, ",") + "]"
+	} As String
+
+	Rename (uri As String, line As Integer, ch As Integer, newName As String) {
+		If (Not Docs.Has(uri)) Return "null"
+		Set w As String = WordAt(Docs[uri], line, ch)
+		If (w == "") Return "null"
+		Set edits As List As String
+		For (o As String In Occurrences(Docs[uri], w)) {
+			Set parts As List As String = o.Split(":")
+			Set ln As Integer = parts[0] As Integer
+			Set col As Integer = parts[1] As Integer
+			edits.Add("{\"range\":" + Range0(ln, col, col + w.Length()) + ",\"newText\":" + Quote(newName) + "}")
+		}
+		Return "{\"changes\":{" + Quote(uri) + ":[" + Text.Join(edits, ",") + "]}}"
+	} As String
+
+	Item (label As String, kind As Integer) {
+		Return "{\"label\":" + Quote(label) + ",\"kind\":" + kind As String + "}"
+	} As String
+
+	Completion (uri As String, line As Integer, ch As Integer) {
+		If (Not Docs.Has(uri)) Return "[]"
+		Set text As String = Docs[uri]
+		Set l As String = LineText(text, line)
+		Set items As List As String
+		Set before As String = ""
+		If (ch <= l.Length()) before = l.Substring(0, ch)
+		Set dot As Integer = before.LastIndexOf(".")
+		Set afterDot As Boolean = dot >= 0 And Not before.Substring(dot + 1).Contains(" ")
+		If (afterDot) {
+			Set recv As String = WordAt(text, line, dot)
+			Set targetType As String = InferVarType(text, line, recv)
+			Set csyms As AlSymbols
+			If (csyms.ScanMembersOf(targetType, ClassDirs(uri))) {
+				For (i As Integer In Range(csyms.SymNames.Count())) {
+					If (csyms.SymKinds[i] == 6 Or csyms.SymKinds[i] == 8) items.Add(Item(csyms.SymNames[i], csyms.SymKinds[i]))
+				}
+			}
+			If (items.Count() == 0) {
+				For (m As String In AlLang.MemberMethods()) items.Add(Item(m, 2))
+				Scan(text)
+				For (i As Integer In Range(SymNames.Count())) {
+					If (SymKinds[i] == 6 Or SymKinds[i] == 8) items.Add(Item(SymNames[i], SymKinds[i]))
+				}
+			}
+			Return "[" + Text.Join(items, ",") + "]"
+		}
+		For (k As String In AlLang.Keywords()) items.Add(Item(k, 14))
+		For (c As String In AlLang.Constants()) items.Add(Item(c, 14))
+		For (t As String In AlLang.Types()) items.Add(Item(t, 7))
+		For (d As String In ClassDirs(uri)) {
+			For (n As String In ClassNames(d)) items.Add(Item(n, 7))
+		}
+		If (Library.Loaded.Has("<builtin>.all")) {
+			For (f As String In Library.Files("<builtin>.all").Split("\n")) {
+				If (f.EndsWith(".alc")) {
+					Set base As String = f.Substring(0, f.Length() - 4)
+					Set slash As Integer = base.LastIndexOf("/")
+					If (slash >= 0) base = base.Substring(slash + 1)
+					items.Add(Item(base, 7))
+				}
+			}
+		}
+		Scan(text)
+		For (i As Integer In Range(SymNames.Count())) items.Add(Item(SymNames[i], SymKinds[i]))
+		Return "[" + Text.Join(items, ",") + "]"
+	} As String
+
+	FirstIdent (s As String) {
+		Set t As String = s.Trim()
+		Set i As Integer = 0
+		While (i < t.Length() And IsWordChar(t.Get(i))) i += 1
+		If (i == 0) Return t
+		Return t.Substring(0, i)
+	} As String
+
+	InferVarType (text As String, line As Integer, varName As String) {
+		If (varName == "") Return ""
+		Set lines As List As String = text.Split("\n")
+		Set pat1 As String = "Set " + varName + " As "
+		Set pat2 As String = varName + " As "
+		Set i As Integer = line
+		If (i >= lines.Count()) i = lines.Count() - 1
+		While (i >= 0) {
+			Set l As String = lines[i]
+			Set p As Integer = l.IndexOf(pat1, 0)
+			If (p >= 0) {
+				Set t As String = l.Substring(p + pat1.Length()).Trim()
+				If (t.StartsWith("Public ")) t = t.Substring(7).Trim()
+				If (t.StartsWith("Private ")) t = t.Substring(8).Trim()
+				If (t.StartsWith("Protected ")) t = t.Substring(10).Trim()
+				If (t.StartsWith("Static ")) t = t.Substring(7).Trim()
+				If (t.StartsWith("Maybe ")) t = t.Substring(6).Trim()
+				If (t.StartsWith("Link As ")) t = t.Substring(8).Trim()
+				If (t.StartsWith("Link ")) t = t.Substring(5).Trim()
+				Return FirstIdent(t)
+			}
+			Set p2 As Integer = l.IndexOf(pat2, 0)
+			If (p2 >= 0 And (p2 == 0 Or Not IsWordChar(l.Get(p2 - 1)))) {
+				Set t2 As String = l.Substring(p2 + pat2.Length()).Trim()
+				If (t2.StartsWith("Maybe ")) t2 = t2.Substring(6).Trim()
+				If (t2.StartsWith("Link As ")) t2 = t2.Substring(8).Trim()
+				If (t2.StartsWith("Link ")) t2 = t2.Substring(5).Trim()
+				Set cand As String = FirstIdent(t2)
+				If (cand != "" And cand != "Public" And cand != "Private" And cand != "Protected" And cand != "Static" And cand != "Override" And cand != "Abstract") Return cand
+			}
+			i -= 1
+		}
+		Return varName
+	} As String
+
+	ClassNames (dir As String) {
+		Set names As List As String
+		If (Directory.Exists(dir)) {
+			For (f As String In Directory.Files(dir)) {
+				If (f.EndsWith(".alc")) names.Add(f.Substring(0, f.Length() - 4))
+			}
+		}
+		Return names
+	} As List As String
+	
+	Handle (msg As String) {
+		Set method As String = Get(msg, "method")
+		Set id As String = GetRaw(msg, "id")
+		Set uri As String = Get(msg, "params.textDocument.uri")
+		Set line As Integer = 0
+		Set ch As Integer = 0
+		If (Get(msg, "params.position.line") != "") {
+			line = Get(msg, "params.position.line") As Integer
+			ch = Get(msg, "params.position.character") As Integer
+		}
+		If (method == "initialize") {
+			Set rUri As String = Get(msg, "params.rootUri")
+			If (rUri != "") Root = UriToPath(rUri)
+			ReloadProject()
+			If (Not Library.Loaded.Has("<builtin>.all")) {
+				Set embI As String = Unsafe.Embedded()
+				If (embI != "") Library.LoadText("<builtin>.all", embI)
+			}
+			Respond(id, "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,\"referencesProvider\":true,\"renameProvider\":true},\"serverInfo\":{\"name\":\"al-lsp\"}}")
+		} Else If (method == "shutdown") {
+			Respond(id, "null")
+		} Else If (method == "exit") {
+			Finished = True
+		} Else If (method == "textDocument/didOpen") {
+			Docs[uri] = Get(msg, "params.textDocument.text")
+			Diagnose(uri)
+		} Else If (method == "textDocument/didChange") {
+			If (uri != "" And msg.Contains("\"contentChanges\"")) {
+				Docs[uri] = Get(msg, "params.contentChanges.text")
+				Diagnose(uri)
+			}
+		} Else If (method == "textDocument/didSave") {
+			Set sp As String = UriToPath(uri)
+			If (sp.EndsWith(".alp")) ReloadProject()
+			If (Docs.Has(uri)) Diagnose(uri)
+		} Else If (method == "textDocument/didClose") {
+			If (Docs.Has(uri)) {
+				Set uRm As Boolean = Docs.Remove(uri)
+			}
+			Send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Quote(uri) + ",\"diagnostics\":[]}}")
+		} Else If (id != "") {
+			If (Not Docs.Has(uri)) {
+				Respond(id, "null")
+			} Else If (method == "textDocument/completion") {
+				Respond(id, Completion(uri, line, ch))
+			} Else If (method == "textDocument/hover") {
+				Respond(id, Hover(uri, line, ch))
+			} Else If (method == "textDocument/definition") {
+				Respond(id, Definition(uri, line, ch))
+			} Else If (method == "textDocument/documentSymbol") {
+				Respond(id, Symbols(uri))
+			} Else If (method == "textDocument/references") {
+				Respond(id, References(uri, line, ch))
+			} Else If (method == "textDocument/rename") {
+				Respond(id, Rename(uri, line, ch, Get(msg, "params.newName")))
+			} Else If (method == "textDocument/formatting") {
+				Set text As String = Docs[uri]
+				Set lines As List As String = text.Split("\n")
+				If (lines.Count() == 0) {
+					Respond(id, "[]")
+					Return
+				}
+				Set last As String = lines[lines.Count() - 1]
+				Respond(id, "[{\"range\":" + "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" + (lines.Count() - 1) As String + ",\"character\":" + last.Length() As String + "}}" + ",\"newText\":" + Quote(Format(text)) + "}]")
+			} Else {
+				Respond(id, "null")
+			}
+		}
+	}
+
+	Run (args As List As String) {
+		If (args.Count() > 0) Root = args[0]
+		ReloadProject()
+		Set emb As String = Unsafe.Embedded()
+		If (emb != "") Library.LoadText("<builtin>.all", emb)
+		While (Not Finished) {
+			Set msg As String = ReadMessage()
+			If (msg == "") Break
+			Try {
+				Handle(msg)
+			} Catch (e As Error) {
+				Terminal.ErrLine("al-lsp: " + e.Message)
+			}
+		}
+		Return 0
+	} As Integer
+
+	Main (args As List As String) {
+		Return Run(args)
+	} As Integer
+}

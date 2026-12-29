@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains is private #
+# @tags negative #
+Use Holder
+
+Class Main {
+	Main () {
+		Set h As Holder
+		Set x As Integer = h.Secret()
+	}
+}

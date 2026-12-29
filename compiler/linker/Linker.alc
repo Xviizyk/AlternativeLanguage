@@ -1,0 +1,849 @@
+Use ../backend/Bytes
+Use Bits
+Use ../arch/Arch
+Use ../backend/DataSection
+Use ../backend/Target
+Use Pe
+Use DebugData
+Use Dwarf
+Use Pdb
+Use MachO
+
+Class Linker {
+	Set RtSym As Private Map As String And Integer
+	Set Labels As Private Map As String And Integer
+	Set DataSyms As Private Map As String And Integer
+	Set CodeBase As Private Integer
+	Set DataBase As Private Integer
+	Set LastPdb As Public List As Integer
+
+	BuildMachO (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, outName As String) {
+		Return MachO.Build(t, tr, ds, outName)
+	} As List As Integer
+
+	Align (value As Integer, alignment As Integer) {
+		Return (value + alignment - 1) / alignment * alignment
+	} As Integer
+
+	HexDigit (c As Integer) {
+		If (c >= 48 And c <= 57) Return c - 48
+		If (c >= 97 And c <= 102) Return c - 87
+		If (c >= 65 And c <= 70) Return c - 55
+		Throw Error.Create("bad hexadecimal digit")
+	} As Integer
+
+	ParseHex (text As String) {
+		Set v As Integer = 0
+		For (i As Integer In Range(text.Length())) {
+			v = v * 16 + HexDigit(text.Code(i))
+		}
+		Return v
+	} As Integer
+
+	LoadSymbols (symText As String) {
+		For (line As String In symText.Split("\n")) {
+			Set parts As List As String = line.Split(" ")
+			If (parts.Count() == 2) RtSym[parts[0]] = ParseHex(parts[1])
+		}
+	}
+
+	Addr (name As String) {
+		If (Labels.Has(name)) Return CodeBase + Labels[name]
+		If (DataSyms.Has(name)) Return DataBase + DataSyms[name]
+		If (RtSym.Has(name)) Return RtSym[name]
+		Throw Error.Create("undefined symbol: " + name)
+	} As Integer
+
+	ElfMachine (arch As String) {
+		If (arch == "x64") Return 62
+		If (arch == "x86") Return 3
+		If (arch == "arm64") Return 183
+		If (arch == "arm") Return 40
+		Return 243
+	} As Integer
+
+	ElfFlags (arch As String) {
+		If (arch == "arm") Return 83887104
+		If (arch == "riscv64") Return 5
+		Return 0
+	} As Integer
+
+	ElfHeader (out As Link As Bytes, t As Link As Target, entry As Integer, codeSize As Integer, dataOff As Integer, dataSize As Integer) {
+		Set image As Integer = t.ImageBase()
+		out.Byte(127)
+		out.Byte(69)
+		out.Byte(76)
+		out.Byte(70)
+		If (t.PointerSize() == 8) {
+			out.Byte(2)
+		} Else {
+			out.Byte(1)
+		}
+		out.Byte(1)
+		out.Byte(1)
+		out.Byte(0)
+		For (i As Integer In Range(8)) out.Byte(0)
+		out.U16(2)
+		out.U16(ElfMachine(t.Arch))
+		out.U32(1)
+		If (t.PointerSize() == 8) {
+			out.U64(entry)
+			out.U64(64)
+			out.U64(0)
+			out.U32(ElfFlags(t.Arch))
+			out.U16(64)
+			out.U16(56)
+			out.U16(2)
+			out.U16(64)
+			out.U16(0)
+			out.U16(0)
+			out.U32(1)
+			out.U32(5)
+			out.U64(0)
+			out.U64(image)
+			out.U64(image)
+			out.U64(codeSize)
+			out.U64(codeSize)
+			out.U64(4096)
+			out.U32(1)
+			out.U32(6)
+			out.U64(dataOff)
+			out.U64(image + dataOff)
+			out.U64(image + dataOff)
+			out.U64(dataSize)
+			out.U64(dataSize)
+			out.U64(4096)
+		} Else {
+			out.U32(entry)
+			out.U32(52)
+			out.U32(0)
+			out.U32(ElfFlags(t.Arch))
+			out.U16(52)
+			out.U16(32)
+			out.U16(2)
+			out.U16(40)
+			out.U16(0)
+			out.U16(0)
+			out.U32(1)
+			out.U32(0)
+			out.U32(image)
+			out.U32(image)
+			out.U32(codeSize)
+			out.U32(codeSize)
+			out.U32(5)
+			out.U32(4096)
+			out.U32(1)
+			out.U32(dataOff)
+			out.U32(image + dataOff)
+			out.U32(image + dataOff)
+			out.U32(dataSize)
+			out.U32(dataSize)
+			out.U32(6)
+			out.U32(4096)
+		}
+	}
+
+	Build (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, impText As String, iconBytes As Link As List As Integer, guiMode As Boolean) {
+		Set emptyDbg As DebugData
+		Return BuildWithDebug(t, tr, ds, rt, symText, impText, iconBytes, guiMode, emptyDbg, "")
+	} As List As Integer
+
+	BuildWithDebug (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, impText As String, iconBytes As Link As List As Integer, guiMode As Boolean, dbg As Link As DebugData, pdbPath As String) {
+		LastPdb.Clear()
+		Set image As Integer = t.ImageBase()
+		LoadSymbols(symText)
+		Labels = tr.Labels
+		DataSyms = ds.Syms
+		CodeBase = t.RtBase() + Align(rt.Count(), 16)
+		If (t.IsWindows()) {
+			DataBase = CodeBase + Align(tr.Count(), 16)
+		} Else {
+			DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
+		}
+
+		For (i As Integer In Range(tr.FixPos.Count())) {
+			tr.Apply(tr.FixKind[i], tr.FixPos[i], Addr(tr.FixName[i]), CodeBase)
+		}
+		For (i As Integer In Range(ds.FixPos.Count())) {
+			ds.PatchU64(ds.FixPos[i], Addr(ds.FixName[i]))
+		}
+
+		Set total As Integer = DataBase - image + ds.Count()
+		Set out As Bytes
+		If (t.IsWindows()) {
+			Set pe As Pe
+			total = Align(total, 16)
+			Set impBase As Integer = image + total
+			Set iat As Integer = Addr("g_imp")
+			Set imports As Bytes = pe.BuildImports(impText, impBase, image, iat, t.PointerSize())
+			Set rsrcBase As Integer = Align(impBase + imports.Count(), 8)
+			Set rsrcBytes As Bytes
+			Set rsrcRva As Integer = 0
+			Set rsrcSize As Integer = 0
+			If (iconBytes.Count() > 0) {
+				rsrcBytes = pe.BuildIconResource(iconBytes, rsrcBase - image)
+				rsrcRva = rsrcBase - image
+				rsrcSize = rsrcBytes.Count()
+			}
+			Set afterPrev As Integer = impBase + imports.Count()
+			If (rsrcSize > 0) afterPrev = rsrcBase + rsrcSize
+			Set dbgDirBase As Integer = 0
+			Set dbgDirRva As Integer = 0
+			Set dbgDirSize As Integer = 0
+			Set cvBase As Integer = 0
+			Set cvBlob As Bytes
+			Set pdbGuid As List As Integer
+			Set pdbTs As Long = 0L
+			Set pdbBaseName As String = ""
+			If (dbg.Enabled) {
+				Set pNorm As String = pdbPath.Replace("\\", "/")
+				Set pSl As Integer = pNorm.LastIndexOf("/")
+				If (pSl >= 0) {
+					pdbBaseName = pNorm.Substring(pSl + 1)
+				} Else {
+					pdbBaseName = pNorm
+				}
+				If (pdbBaseName == "") pdbBaseName = "program.pdb"
+				pdbGuid = Pdb.ComputeGuid(tr.Data, pdbBaseName)
+				pdbTs = Pdb.ComputeTimestamp(tr.Data, pdbBaseName)
+				cvBlob = Pdb.BuildCvBlob(pdbGuid, 1, pdbBaseName)
+				dbgDirBase = Align(afterPrev, 4)
+				cvBase = dbgDirBase + 28
+				dbgDirRva = dbgDirBase - image
+				dbgDirSize = 28
+				afterPrev = cvBase + cvBlob.Count()
+			}
+			Set fileEnd As Integer = Align(afterPrev - image, 4096)
+			Set nimp As Integer = 0
+			For (line As String In impText.Split("\n")) {
+				If (line.Trim() != "") nimp += 1
+			}
+			Set ptr As Integer = t.PointerSize()
+			pe.Header(out, t, Addr("_start") - image, fileEnd, impBase - image, 40, iat - image, (nimp + 1) * ptr, False, 0, 0, 0, 0, rsrcRva, rsrcSize, guiMode, dbgDirRva, dbgDirSize, pdbTs)
+			While (out.Count() < pe.HeaderSize()) out.Byte(0)
+			While (out.Count() < t.RtBase() - image) out.Byte(0)
+			For (b As Integer In rt) out.Data.Add(b)
+			While (out.Count() < CodeBase - image) out.Byte(0)
+			For (b As Integer In tr.Data) out.Data.Add(b)
+			While (out.Count() < DataBase - image) out.Byte(0)
+			For (b As Integer In ds.Data) out.Data.Add(b)
+			While (out.Count() < total) out.Byte(0)
+			For (b As Integer In imports.Data) out.Data.Add(b)
+			For (i As Integer In Range(nimp * ptr)) out.Data.Put(iat - image + i, imports.Data[40 + i])
+			If (rsrcSize > 0) {
+				While (out.Count() < rsrcBase - image) out.Byte(0)
+				For (b As Integer In rsrcBytes.Data) out.Data.Add(b)
+			}
+			If (dbg.Enabled) {
+				While (out.Count() < dbgDirBase - image) out.Byte(0)
+				out.U32(0)
+				Pdb.U32L(out, pdbTs)
+				out.U16(0)
+				out.U16(0)
+				out.U32(2)
+				out.U32(cvBlob.Count())
+				out.U32(cvBase - image)
+				out.U32(cvBase - image)
+				For (b As Integer In cvBlob.Data) out.Data.Add(b)
+				Set startOffP As Integer = -1
+				If (tr.Labels.Has("_start")) startOffP = tr.Labels["_start"]
+				LastPdb = Pdb.Build(t, dbg, fileEnd - 4096, startOffP, pdbGuid, pdbTs)
+			}
+			While (out.Count() < fileEnd) out.Byte(0)
+			Return out.Data
+		}
+		Set dataOff As Integer = DataBase - image
+		Set codeSize As Integer = CodeBase - image + tr.Count()
+		ElfHeader(out, t, Addr("_start"), codeSize, dataOff, ds.Count())
+		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		For (b As Integer In rt) out.Data.Add(b)
+		While (out.Count() < CodeBase - image) out.Byte(0)
+		For (b As Integer In tr.Data) out.Data.Add(b)
+		While (out.Count() < DataBase - image) out.Byte(0)
+		For (b As Integer In ds.Data) out.Data.Add(b)
+		If (dbg.Enabled) Dwarf.AppendElfSections(out, t, tr, ds, dbg, CodeBase, DataBase, tr.Count())
+		Return out.Data
+	} As List As Integer
+
+	Put (out As Link As Bytes, v As Long, size As Integer) {
+		If (size == 8) {
+			out.U64(v)
+		} Else {
+			out.U32(Bits.And(v, 4294967295L) As Long As Integer)
+		}
+	}
+
+	ElfHash (name As String) {
+		Set h As Long = 0L
+		For (i As Integer In Range(name.Length())) {
+			h = Bits.And(Bits.ShiftLeft(h, 4) + (name.Code(i) As Long), 4294967295L)
+			Set g As Long = Bits.And(h, 4026531840L)
+			If (g != 0L) h = Bits.Xor(h, Bits.ShiftRight(g, 24))
+			h = Bits.And(h, 268435455L)
+		}
+		Return h As Integer
+	} As Integer
+
+	RelativeType (arch As String) {
+		If (arch == "arm64") Return 1027
+		If (arch == "arm") Return 23
+		If (arch == "riscv64") Return 3
+		Return 8
+	} As Integer
+
+	BuildShared (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, relText As String, names As List As String, thunks As List As String, initLabel As String) {
+		Set image As Integer = t.ImageBase()
+		Set wide As Boolean = t.PointerSize() == 8
+		Set psz As Integer = t.PointerSize()
+		LoadSymbols(symText)
+		Labels = tr.Labels
+		DataSyms = ds.Syms
+		CodeBase = t.RtBase() + Align(rt.Count(), 16)
+		DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
+
+		Set relAddr As List As Integer
+		Set relAddend As List As Integer
+		Set relSize As List As Integer
+		For (line As String In relText.Split("\n")) {
+			Set parts As List As String = line.Split(" ")
+			If (parts.Count() == 3) {
+				relAddr.Add(parts[0] As Integer)
+				relAddend.Add(parts[1] As Integer)
+				relSize.Add(parts[2] As Integer)
+			}
+		}
+		For (i As Integer In Range(tr.FixPos.Count())) {
+			tr.Apply(tr.FixKind[i], tr.FixPos[i], Addr(tr.FixName[i]), CodeBase)
+			If (t.Arch == "x86" And tr.FixKind[i] == 1) {
+				relAddr.Add(CodeBase + tr.FixPos[i])
+				relAddend.Add(tr.GetWord(tr.FixPos[i]) As Integer)
+				relSize.Add(4)
+			}
+		}
+		For (i As Integer In Range(ds.FixPos.Count())) {
+			ds.PatchU64(ds.FixPos[i], Addr(ds.FixName[i]))
+			relAddr.Add(DataBase + ds.FixPos[i])
+			relAddend.Add(Addr(ds.FixName[i]))
+			If (wide) {
+				relSize.Add(8)
+			} Else {
+				relSize.Add(4)
+			}
+		}
+
+		relAddr.Add(0)
+		relAddend.Add(Addr(initLabel))
+		relSize.Add(psz)
+
+		Set allNames As List As String
+		For (n As String In names) allNames.Add(n)
+		allNames.Add("al_interface")
+		Set strtab As Bytes
+		strtab.Byte(0)
+		Set nameOff As List As Integer
+		For (n As String In allNames) {
+			nameOff.Add(strtab.Count())
+			For (k As Integer In Range(n.Length())) strtab.Byte(n.Code(k))
+			strtab.Byte(0)
+		}
+		Set nsyms As Integer = allNames.Count() + 1
+		Set symSize As Integer = 16
+		If (wide) symSize = 24
+		Set nbucket As Integer = nsyms
+		Set buckets As List As Integer
+		Set chains As List As Integer
+		For (i As Integer In Range(nbucket)) buckets.Add(0)
+		For (i As Integer In Range(nsyms)) chains.Add(0)
+		For (i As Integer In Range(allNames.Count())) {
+			Set idx As Integer = i + 1
+			Set b As Integer = ElfHash(allNames[i]) % nbucket
+			chains.Put(idx, buckets[b])
+			buckets.Put(b, idx)
+		}
+
+		Set dataEnd As Integer = DataBase - image + ds.Count()
+		Set symOff As Integer = Align(dataEnd, 8)
+		Set strOff As Integer = symOff + nsyms * symSize
+		Set hashOff As Integer = Align(strOff + strtab.Count(), 8)
+		Set hashSize As Integer = 4 * (2 + nbucket + nsyms)
+		Set initOff As Integer = Align(hashOff + hashSize, 8)
+		Set relOff As Integer = Align(initOff + psz, 8)
+		Set relEntry As Integer = 8
+		If (wide) relEntry = 24
+		Set relSz As Integer = relAddr.Count() * relEntry
+		Set dynOff As Integer = Align(relOff + relSz, 8)
+		Set dynEntries As Integer = 11
+		Set dynEntry As Integer = 8
+		If (wide) dynEntry = 16
+		Set total As Integer = dynOff + dynEntries * dynEntry
+		relAddr.Put(relAddr.Count() - 1, image + initOff)
+
+		Set out As Bytes
+		out.Byte(127)
+		out.Byte(69)
+		out.Byte(76)
+		out.Byte(70)
+		If (wide) {
+			out.Byte(2)
+		} Else {
+			out.Byte(1)
+		}
+		out.Byte(1)
+		out.Byte(1)
+		out.Byte(0)
+		For (i As Integer In Range(8)) out.Byte(0)
+		out.U16(3)
+		out.U16(ElfMachine(t.Arch))
+		out.U32(1)
+		Set shDataOff As Integer = DataBase - image
+		Set shCodeSz As Integer = CodeBase - image + tr.Count()
+		Set shDataSz As Integer = total - shDataOff
+		If (wide) {
+			out.U64(0)
+			out.U64(64)
+			out.U64(0)
+			out.U32(ElfFlags(t.Arch))
+			out.U16(64)
+			out.U16(56)
+			out.U16(4)
+			out.U16(64)
+			out.U16(0)
+			out.U16(0)
+			out.U32(1)
+			out.U32(5)
+			out.U64(0)
+			out.U64(image)
+			out.U64(image)
+			out.U64(shCodeSz)
+			out.U64(shCodeSz)
+			out.U64(4096)
+			out.U32(1)
+			out.U32(6)
+			out.U64(shDataOff)
+			out.U64(image + shDataOff)
+			out.U64(image + shDataOff)
+			out.U64(shDataSz)
+			out.U64(shDataSz)
+			out.U64(4096)
+			out.U32(2)
+			out.U32(6)
+			out.U64(dynOff)
+			out.U64(image + dynOff)
+			out.U64(image + dynOff)
+			out.U64(dynEntries * dynEntry)
+			out.U64(dynEntries * dynEntry)
+			out.U64(8)
+			out.U32(1685382481)
+			out.U32(6)
+			For (i As Integer In Range(5)) out.U64(0)
+			out.U64(16)
+		} Else {
+			out.U32(0)
+			out.U32(52)
+			out.U32(0)
+			out.U32(ElfFlags(t.Arch))
+			out.U16(52)
+			out.U16(32)
+			out.U16(4)
+			out.U16(40)
+			out.U16(0)
+			out.U16(0)
+			out.U32(1)
+			out.U32(0)
+			out.U32(image)
+			out.U32(image)
+			out.U32(shCodeSz)
+			out.U32(shCodeSz)
+			out.U32(5)
+			out.U32(4096)
+			out.U32(1)
+			out.U32(shDataOff)
+			out.U32(image + shDataOff)
+			out.U32(image + shDataOff)
+			out.U32(shDataSz)
+			out.U32(shDataSz)
+			out.U32(6)
+			out.U32(4096)
+			out.U32(2)
+			out.U32(dynOff)
+			out.U32(image + dynOff)
+			out.U32(image + dynOff)
+			out.U32(dynEntries * dynEntry)
+			out.U32(dynEntries * dynEntry)
+			out.U32(6)
+			out.U32(4)
+			out.U32(1685382481)
+			For (i As Integer In Range(5)) out.U32(0)
+			out.U32(6)
+			out.U32(16)
+		}
+		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		For (b As Integer In rt) out.Data.Add(b)
+		While (out.Count() < CodeBase - image) out.Byte(0)
+		For (b As Integer In tr.Data) out.Data.Add(b)
+		While (out.Count() < DataBase - image) out.Byte(0)
+		For (b As Integer In ds.Data) out.Data.Add(b)
+		While (out.Count() < symOff) out.Byte(0)
+		For (i As Integer In Range(symSize)) out.Byte(0)
+		For (i As Integer In Range(allNames.Count())) {
+			Set value As Integer = 0
+			Set info As Integer = 18
+			If (i < names.Count()) {
+				value = Addr(thunks[i])
+			} Else {
+				value = Addr("X_interface")
+				info = 17
+			}
+			If (wide) {
+				out.U32(nameOff[i])
+				out.Byte(info)
+				out.Byte(0)
+				out.U16(1)
+				out.U64(value)
+				out.U64(0)
+			} Else {
+				out.U32(nameOff[i])
+				out.U32(value)
+				out.U32(0)
+				out.Byte(info)
+				out.Byte(0)
+				out.U16(1)
+			}
+		}
+		For (b As Integer In strtab.Data) out.Data.Add(b)
+		While (out.Count() < hashOff) out.Byte(0)
+		out.U32(nbucket)
+		out.U32(nsyms)
+		For (v As Integer In buckets) out.U32(v)
+		For (v As Integer In chains) out.U32(v)
+		While (out.Count() < initOff) out.Byte(0)
+		Put(out, Addr(initLabel) As Long, psz)
+		While (out.Count() < relOff) out.Byte(0)
+		For (i As Integer In Range(relAddr.Count())) {
+			If (wide) {
+				out.U64(relAddr[i])
+				out.U64(RelativeType(t.Arch))
+				out.U64(relAddend[i])
+			} Else {
+				out.U32(relAddr[i])
+				out.U32(RelativeType(t.Arch))
+			}
+		}
+		While (out.Count() < dynOff) out.Byte(0)
+		Set relTag As Integer = 17
+		If (wide) relTag = 7
+		Put(out, 4L, psz)
+		Put(out, (image + hashOff) As Long, psz)
+		Put(out, 5L, psz)
+		Put(out, (image + strOff) As Long, psz)
+		Put(out, 6L, psz)
+		Put(out, (image + symOff) As Long, psz)
+		Put(out, 10L, psz)
+		Put(out, strtab.Count() As Long, psz)
+		Put(out, 11L, psz)
+		Put(out, symSize As Long, psz)
+		Put(out, 25L, psz)
+		Put(out, (image + initOff) As Long, psz)
+		Put(out, 27L, psz)
+		Put(out, psz As Long, psz)
+		Put(out, relTag As Long, psz)
+		Put(out, (image + relOff) As Long, psz)
+		Put(out, (relTag + 1) As Long, psz)
+		Put(out, relSz As Long, psz)
+		Put(out, (relTag + 2) As Long, psz)
+		Put(out, relEntry As Long, psz)
+		Put(out, 0L, psz)
+		Put(out, 0L, psz)
+		Return out.Data
+	} As List As Integer
+
+	BuildSharedPe (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, relText As String, impText As String, dllName As String, names As List As String, thunks As List As String, dllMainLabel As String) {
+		Set image As Integer = t.ImageBase()
+		Set psz As Integer = t.PointerSize()
+		Set pe As Pe
+		LoadSymbols(symText)
+		Labels = tr.Labels
+		DataSyms = ds.Syms
+		CodeBase = t.RtBase() + Align(rt.Count(), 16)
+		DataBase = CodeBase + Align(tr.Count(), 16)
+
+		Set relAddr As List As Integer
+		Set relSize As List As Integer
+		For (line As String In relText.Split("\n")) {
+			Set parts As List As String = line.Split(" ")
+			If (parts.Count() == 3) {
+				Set at As Integer = (parts[0] As Integer) - t.RtBase()
+				Set addend As Long = parts[1] As Long
+				For (k As Integer In Range(parts[2] As Integer)) {
+					rt.Put(at + k, Bits.And(Bits.ShiftRight(addend, 8 * k), 255L) As Integer)
+				}
+				relAddr.Add(parts[0] As Integer)
+				relSize.Add(parts[2] As Integer)
+			}
+		}
+		For (i As Integer In Range(tr.FixPos.Count())) {
+			tr.Apply(tr.FixKind[i], tr.FixPos[i], Addr(tr.FixName[i]), CodeBase)
+			If (t.Arch == "x86" And tr.FixKind[i] == 1) {
+				relAddr.Add(CodeBase + tr.FixPos[i])
+				relSize.Add(4)
+			}
+		}
+		For (i As Integer In Range(ds.FixPos.Count())) {
+			ds.PatchU64(ds.FixPos[i], Addr(ds.FixName[i]))
+			relAddr.Add(DataBase + ds.FixPos[i])
+			relSize.Add(psz)
+		}
+
+		Set total As Integer = Align(DataBase - image + ds.Count(), 16)
+		Set impBase As Integer = image + total
+		Set iat As Integer = Addr("g_imp")
+		Set imports As Bytes = pe.BuildImports(impText, impBase, image, iat, psz)
+		Set nimp As Integer = 0
+		For (line As String In impText.Split("\n")) {
+			If (line.Trim() != "") nimp += 1
+		}
+
+		Set expNames As List As String
+		Set expValues As List As Integer
+		For (i As Integer In Range(names.Count())) {
+			expNames.Add(names[i])
+			expValues.Add(Addr(thunks[i]))
+		}
+		expNames.Add("al_interface")
+		expValues.Add(Addr("X_interface"))
+		For (i As Integer In Range(1, expNames.Count())) {
+			Set nm As String = expNames[i]
+			Set vv As Integer = expValues[i]
+			Set j As Integer = i - 1
+			While (j >= 0 And expNames[j] > nm) {
+				expNames.Put(j + 1, expNames[j])
+				expValues.Put(j + 1, expValues[j])
+				j -= 1
+			}
+			expNames.Put(j + 1, nm)
+			expValues.Put(j + 1, vv)
+		}
+		Set expBase As Integer = Align(impBase + imports.Count(), 8)
+		Set exports As Bytes = pe.BuildExports(dllName, expNames, expValues, expBase, image)
+		Set relocBase As Integer = Align(expBase + exports.Count(), 8)
+		Set relocs As Bytes = pe.BuildRelocs(relAddr, relSize, image)
+		Set fileEnd As Integer = Align(relocBase - image + relocs.Count(), 4096)
+
+		Set out As Bytes
+		pe.Header(out, t, Addr(dllMainLabel) - image, fileEnd, impBase - image, 40, iat - image, (nimp + 1) * psz, True, expBase - image, exports.Count(), relocBase - image, relocs.Count(), 0, 0, False)
+		While (out.Count() < pe.HeaderSize()) out.Byte(0)
+		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		For (b As Integer In rt) out.Data.Add(b)
+		While (out.Count() < CodeBase - image) out.Byte(0)
+		For (b As Integer In tr.Data) out.Data.Add(b)
+		While (out.Count() < DataBase - image) out.Byte(0)
+		For (b As Integer In ds.Data) out.Data.Add(b)
+		While (out.Count() < total) out.Byte(0)
+		For (b As Integer In imports.Data) out.Data.Add(b)
+		For (i As Integer In Range(nimp * psz)) out.Data.Put(iat - image + i, imports.Data[40 + i])
+		While (out.Count() < expBase - image) out.Byte(0)
+		For (b As Integer In exports.Data) out.Data.Add(b)
+		While (out.Count() < relocBase - image) out.Byte(0)
+		For (b As Integer In relocs.Data) out.Data.Add(b)
+		While (out.Count() < fileEnd) out.Byte(0)
+		Return out.Data
+	} As List As Integer
+
+	BuildDynamic (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String) {
+		Set emptyDbg As DebugData
+		Return BuildDynamicWithDebug(t, tr, ds, rt, symText, emptyDbg)
+	} As List As Integer
+
+	BuildDynamicWithDebug (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, dbg As Link As DebugData) {
+		Set image As Integer = t.ImageBase()
+		LoadSymbols(symText)
+		Labels = tr.Labels
+		DataSyms = ds.Syms
+		CodeBase = t.RtBase() + Align(rt.Count(), 16)
+		DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
+
+		For (i As Integer In Range(tr.FixPos.Count())) {
+			tr.Apply(tr.FixKind[i], tr.FixPos[i], Addr(tr.FixName[i]), CodeBase)
+		}
+		For (i As Integer In Range(ds.FixPos.Count())) {
+			ds.PatchU64(ds.FixPos[i], Addr(ds.FixName[i]))
+		}
+
+		Set interp As String = "/lib64/ld-linux-x86-64.so.2"
+		If (t.Arch == "arm64") interp = "/lib/ld-linux-aarch64.so.1"
+		Set interpSize As Integer = interp.Length() + 1
+
+		Set strtab As Bytes
+		strtab.Byte(0)
+		Set offLibDl As Integer = strtab.Count()
+		For (c As Integer In Range("libdl.so.2".Length())) strtab.Byte("libdl.so.2".Code(c))
+		strtab.Byte(0)
+		Set offLibC As Integer = strtab.Count()
+		For (c As Integer In Range("libc.so.6".Length())) strtab.Byte("libc.so.6".Code(c))
+		strtab.Byte(0)
+		Set symNames As List As String = ["dlopen", "dlsym", "dlclose"]
+		Set symNameOff As List As Integer
+		For (sn As String In symNames) {
+			symNameOff.Add(strtab.Count())
+			For (c As Integer In Range(sn.Length())) strtab.Byte(sn.Code(c))
+			strtab.Byte(0)
+		}
+
+		Set nsyms As Integer = 4
+		Set nbucket As Integer = 4
+		Set buckets As List As Integer = [0, 0, 0, 0]
+		Set chains As List As Integer = [0, 0, 0, 0]
+		For (i As Integer In Range(symNames.Count())) {
+			Set idx As Integer = i + 1
+			Set b As Integer = ElfHash(symNames[i]) % nbucket
+			chains.Put(idx, buckets[b])
+			buckets.Put(b, idx)
+		}
+
+		Set dataEnd As Integer = DataBase - image + ds.Count()
+		Set interpOff As Integer = Align(dataEnd, 8)
+		Set symOff As Integer = Align(interpOff + interpSize, 8)
+		Set strOff As Integer = symOff + nsyms * 24
+		Set hashOff As Integer = Align(strOff + strtab.Count(), 8)
+		Set hashSize As Integer = 4 * (2 + nbucket + nsyms)
+		Set relaOff As Integer = Align(hashOff + hashSize, 8)
+		Set relaSize As Integer = 3 * 24
+		Set dynOff As Integer = Align(relaOff + relaSize, 8)
+		Set dynEntries As Integer = 11
+		Set dynSize As Integer = dynEntries * 16
+		Set total As Integer = dynOff + dynSize
+
+		Set out As Bytes
+		out.Byte(127)
+		out.Byte(69)
+		out.Byte(76)
+		out.Byte(70)
+		out.Byte(2)
+		out.Byte(1)
+		out.Byte(1)
+		out.Byte(0)
+		For (i As Integer In Range(8)) out.Byte(0)
+		out.U16(2)
+		out.U16(ElfMachine(t.Arch))
+		out.U32(1)
+		out.U64(Addr("_start"))
+		out.U64(64)
+		out.U64(0)
+		out.U32(0)
+		out.U16(64)
+		out.U16(56)
+		out.U16(5)
+		out.U16(64)
+		out.U16(0)
+		out.U16(0)
+
+		out.U32(6)
+		out.U32(4)
+		out.U64(64)
+		out.U64(image + 64)
+		out.U64(image + 64)
+		out.U64(5 * 56)
+		out.U64(5 * 56)
+		out.U64(8)
+
+		out.U32(3)
+		out.U32(4)
+		out.U64(interpOff)
+		out.U64(image + interpOff)
+		out.U64(image + interpOff)
+		out.U64(interpSize)
+		out.U64(interpSize)
+		out.U64(1)
+
+		Set dataOff As Integer = DataBase - image
+		Set codeSize As Integer = CodeBase - image + tr.Count()
+		Set dataSegSize As Integer = total - dataOff
+
+		out.U32(1)
+		out.U32(5)
+		out.U64(0)
+		out.U64(image)
+		out.U64(image)
+		out.U64(codeSize)
+		out.U64(codeSize)
+		out.U64(4096)
+
+		out.U32(1)
+		out.U32(6)
+		out.U64(dataOff)
+		out.U64(DataBase)
+		out.U64(DataBase)
+		out.U64(dataSegSize)
+		out.U64(dataSegSize)
+		out.U64(4096)
+
+		out.U32(2)
+		out.U32(6)
+		out.U64(dynOff)
+		out.U64(image + dynOff)
+		out.U64(image + dynOff)
+		out.U64(dynSize)
+		out.U64(dynSize)
+		out.U64(8)
+
+		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		For (b As Integer In rt) out.Data.Add(b)
+		While (out.Count() < CodeBase - image) out.Byte(0)
+		For (b As Integer In tr.Data) out.Data.Add(b)
+		While (out.Count() < DataBase - image) out.Byte(0)
+		For (b As Integer In ds.Data) out.Data.Add(b)
+		While (out.Count() < interpOff) out.Byte(0)
+		For (c As Integer In Range(interp.Length())) out.Byte(interp.Code(c))
+		out.Byte(0)
+		While (out.Count() < symOff) out.Byte(0)
+		For (i As Integer In Range(24)) out.Byte(0)
+		For (i As Integer In Range(symNames.Count())) {
+			out.U32(symNameOff[i])
+			out.Byte(18)
+			out.Byte(0)
+			out.U16(0)
+			out.U64(0)
+			out.U64(0)
+		}
+		For (b As Integer In strtab.Data) out.Data.Add(b)
+		While (out.Count() < hashOff) out.Byte(0)
+		out.U32(nbucket)
+		out.U32(nsyms)
+		For (v As Integer In buckets) out.U32(v)
+		For (v As Integer In chains) out.U32(v)
+		While (out.Count() < relaOff) out.Byte(0)
+		Set dynBase As Integer = Addr("g_dynsym")
+		Set globDat As Long = 6L
+		If (t.Arch == "arm64") globDat = 1025L
+		For (i As Integer In Range(3)) {
+			out.U64(dynBase + 8 * i)
+			out.U64(Bits.ShiftLeft((i + 1) As Long, 32) + globDat)
+			out.U64(0)
+		}
+		While (out.Count() < dynOff) out.Byte(0)
+		out.U64(1L)
+		out.U64(offLibDl As Long)
+		out.U64(1L)
+		out.U64(offLibC As Long)
+		out.U64(4L)
+		out.U64((image + hashOff) As Long)
+		out.U64(5L)
+		out.U64((image + strOff) As Long)
+		out.U64(6L)
+		out.U64((image + symOff) As Long)
+		out.U64(10L)
+		out.U64(strtab.Count() As Long)
+		out.U64(11L)
+		out.U64(24L)
+		out.U64(7L)
+		out.U64((image + relaOff) As Long)
+		out.U64(8L)
+		out.U64(relaSize As Long)
+		out.U64(9L)
+		out.U64(24L)
+		out.U64(0L)
+		out.U64(0L)
+		If (dbg.Enabled) Dwarf.AppendElfSections(out, t, tr, ds, dbg, CodeBase, DataBase, tr.Count())
+		Return out.Data
+	} As List As Integer
+}

@@ -1,0 +1,42 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @os linux,macos #
+# @timeout 30 #
+# @tags stress,regression,concurrency #
+Use Assert
+Use Thread
+Use Process
+Use AtomicLong
+
+Class ParallelExecStress {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+		Set ok As AtomicLong
+		Set bad As AtomicLong
+		Set threads As List As Thread
+		For (ti As Integer In Range(4)) {
+			Set tid As Long = ti As Long
+			Set th As Thread = Thread.SpawnArg(Lambda (id As Long) {
+				For (k As Integer In Range(10)) {
+					Set want As String = "t-" + id As String + "-" + k As String
+					Set out As List As String
+					Set ec As Integer = Process.Exec("echo", [want], out)
+					If (ec == 0 And out.Count() == 1 And out[0].Trim() == want) {
+						Set u As Long = ok.Increment()
+					} Else {
+						Set u2 As Long = bad.Increment()
+					}
+				}
+			}, tid)
+			threads.Add(th)
+		}
+		For (t As Thread In threads) t.Join()
+		Assert.EqL(bad.Get(), 0L, "zero cross-talk failures")
+		Assert.EqL(ok.Get(), 40L, "all 40 parallel execs passed")
+		Assert.Done()
+	}
+}

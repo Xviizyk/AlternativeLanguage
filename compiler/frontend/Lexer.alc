@@ -1,0 +1,269 @@
+Use Text
+Use Bits
+
+Class Lexer {
+	Set Kinds As Public List As String
+	Set Texts As Public List As String
+	Set Lines As Public List As Integer
+	Set Cols As Public List As Integer
+	Set ErrLine As Public Integer = 0
+	Set ErrCol As Public Integer = 0
+	Set Nest As Private List As String
+
+	Add (kind As String, text As String, line As Integer, col As Integer) {
+		Kinds.Add(kind)
+		Texts.Add(text)
+		Lines.Add(line)
+		Cols.Add(col)
+	}
+
+	InParens () {
+		If (Nest.Count() == 0) Return False
+		Set top As String = Nest[Nest.Count() - 1]
+		Return top == "(" Or top == "["
+	} As Boolean
+
+	IsWordChar (c As String) {
+		Return Text.IsLetterOrDigit(c) Or c == "_"
+	} As Boolean
+
+	OperatorWord (w As String) {
+		If (w == "And") Return "&&"
+		If (w == "Or") Return "||"
+		If (w == "Not") Return "!"
+		If (w == "Is") Return "=="
+		If (w == "IsNot") Return "!="
+		Return ""
+	} As String
+
+	Tokenize (src As String) {
+		Set i As Integer = 0
+		Set n As Integer = src.Length()
+		Set line As Integer = 1
+		Set lineStart As Integer = 0
+		While (i < n) {
+			Set c As String = src.Get(i)
+			If (c == " " Or c == "\t" Or c == "\r") {
+				i += 1
+			} Else If (c == "\n") {
+				If (Not InParens() And Kinds.Count() > 0 And Kinds[Kinds.Count() - 1] != "nl") Add("nl", "\n", line, i - lineStart + 1)
+				line += 1
+				i += 1
+				lineStart = i
+			} Else If (c == "#") {
+				Set j As Integer = i + 1
+				While (j < n And src.Get(j) != "\n" And src.Get(j) != "#") j += 1
+				If (j < n And src.Get(j) == "#") {
+					i = j + 1
+				} Else {
+					i = j
+				}
+			} Else If (c == "\"" And i + 2 < n And src.Get(i + 1) == "\"" And src.Get(i + 2) == "\"") {
+				Set startLine As Integer = line
+				Set startCol As Integer = i - lineStart + 1
+				Set wordM As String = ""
+				i += 3
+				Set closed As Boolean = False
+				While (i < n) {
+					If (src.Get(i) == "\"" And i + 2 < n And src.Get(i + 1) == "\"" And src.Get(i + 2) == "\"") {
+						i += 3
+						closed = True
+						Break
+					}
+					Set chM As String = src.Get(i)
+					If (chM == "\n") {
+						wordM = wordM + "\n"
+						line += 1
+						i += 1
+						lineStart = i
+					} Else If (chM == "\r") {
+						i += 1
+					} Else If (chM == "\\" And i + 1 < n) {
+						i += 1
+						Set eM As String = src.Get(i)
+						If (eM == "n") {
+							wordM = wordM + "\n"
+						} Else If (eM == "t") {
+							wordM = wordM + "\t"
+						} Else If (eM == "r") {
+							wordM = wordM + "\r"
+						} Else {
+							wordM = wordM + eM
+						}
+						i += 1
+					} Else {
+						wordM = wordM + chM
+						i += 1
+					}
+				}
+				If (Not closed) {
+					ErrLine = startLine
+					ErrCol = startCol
+					Throw Error.Create("line " + startLine As String + ": unterminated multiline string")
+				}
+				Add("str", wordM, startLine, startCol)
+			} Else If (c == "\"") {
+				Set start As Integer = i
+				Set word As String = ""
+				i += 1
+				While (i < n And src.Get(i) != "\"" And src.Get(i) != "\n") {
+					Set ch As String = src.Get(i)
+					If (ch == "\\") {
+						i += 1
+						If (i >= n) Break
+						Set e As String = src.Get(i)
+						If (e == "n") {
+							ch = "\n"
+						} Else If (e == "t") {
+							ch = "\t"
+						} Else If (e == "r") {
+							ch = "\r"
+						} Else {
+							ch = e
+						}
+					}
+					word = word + ch
+					i += 1
+				}
+				If (i >= n Or src.Get(i) != "\"") {
+					ErrLine = line
+					ErrCol = start - lineStart + 1
+					Throw Error.Create("line " + line As String + ": unterminated string")
+				}
+				i += 1
+				Add("str", word, line, start - lineStart + 1)
+			} Else If (c == "0" And i + 1 < n And (src.Get(i + 1) == "x" Or src.Get(i + 1) == "X")) {
+				Set start As Integer = i
+				i += 2
+				Set hv As Long = 0L
+				Set digits As Integer = 0
+				While (i < n) {
+					Set hc As Integer = src.Code(i)
+					Set hd As Long = -1L
+					If (hc >= 48 And hc <= 57) {
+						hd = (hc - 48) As Long
+					} Else If (hc >= 97 And hc <= 102) {
+						hd = (hc - 87) As Long
+					} Else If (hc >= 65 And hc <= 70) {
+						hd = (hc - 55) As Long
+					} Else {
+						Break
+					}
+					digits += 1
+					If (digits > 16) {
+						ErrLine = line
+						ErrCol = start - lineStart + 1
+						Throw Error.Create("line " + line As String + ": hexadecimal literal too large")
+					}
+					hv = Bits.Or(Bits.ShiftLeft(hv, 4), hd)
+					i += 1
+				}
+				If (digits == 0) {
+					ErrLine = line
+					ErrCol = start - lineStart + 1
+					Throw Error.Create("line " + line As String + ": invalid hexadecimal literal")
+				}
+				If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+					Add("long", hv As String, line, start - lineStart + 1)
+					i += 1
+				} Else {
+					Add("int", hv As String, line, start - lineStart + 1)
+				}
+			} Else If (c == "0" And i + 1 < n And (src.Get(i + 1) == "b" Or src.Get(i + 1) == "B")) {
+				Set startB As Integer = i
+				i += 2
+				Set bv As Long = 0L
+				Set bdigits As Integer = 0
+				While (i < n) {
+					Set bc As Integer = src.Code(i)
+					If (bc != 48 And bc != 49) Break
+					bdigits += 1
+					If (bdigits > 64) {
+						ErrLine = line
+						ErrCol = startB - lineStart + 1
+						Throw Error.Create("line " + line As String + ": binary literal too large")
+					}
+					bv = Bits.Or(Bits.ShiftLeft(bv, 1), (bc - 48) As Long)
+					i += 1
+				}
+				If (bdigits == 0) {
+					ErrLine = line
+					ErrCol = startB - lineStart + 1
+					Throw Error.Create("line " + line As String + ": invalid binary literal")
+				}
+				If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+					Add("long", bv As String, line, startB - lineStart + 1)
+					i += 1
+				} Else {
+					Add("int", bv As String, line, startB - lineStart + 1)
+				}
+			} Else If (Text.IsDigits(c)) {
+				Set start As Integer = i
+				While (i < n And Text.IsDigits(src.Get(i))) i += 1
+				Set isFloat As Boolean = False
+				If (i + 1 < n And src.Get(i) == "." And Text.IsDigits(src.Get(i + 1))) {
+					isFloat = True
+					i += 1
+					While (i < n And Text.IsDigits(src.Get(i))) i += 1
+				}
+				If (i < n And (src.Get(i) == "e" Or src.Get(i) == "E")) {
+					Set expPos As Integer = i + 1
+					If (expPos < n And (src.Get(expPos) == "+" Or src.Get(expPos) == "-")) expPos += 1
+					If (expPos < n And Text.IsDigits(src.Get(expPos))) {
+						isFloat = True
+						i = expPos
+						While (i < n And Text.IsDigits(src.Get(i))) i += 1
+					}
+				}
+				Set hasSuffix As Boolean = i < n And (src.Get(i) == "F" Or src.Get(i) == "D") And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))
+				If (isFloat Or hasSuffix) {
+					If (hasSuffix) i += 1
+					Add("float", src.Substring(start, i - start), line, start - lineStart + 1)
+				} Else If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+					Add("long", src.Substring(start, i - start), line, start - lineStart + 1)
+					i += 1
+				} Else {
+					Add("int", src.Substring(start, i - start), line, start - lineStart + 1)
+				}
+			} Else If (Text.IsLetter(c)) {
+				Set start As Integer = i
+				While (i < n And IsWordChar(src.Get(i))) i += 1
+				Set w As String = src.Substring(start, i - start)
+				Set afterDot As Boolean = Kinds.Count() > 0 And Kinds[Kinds.Count() - 1] == "op" And Texts[Texts.Count() - 1] == "."
+				If (Not afterDot And OperatorWord(w) != "") {
+					Add("op", OperatorWord(w), line, start - lineStart + 1)
+				} Else {
+					Add("id", w, line, start - lineStart + 1)
+				}
+			} Else {
+				Set two As String = ""
+				If (i + 1 < n) two = c + src.Get(i + 1)
+				If (two == "+=" Or two == "-=" Or two == "*=" Or two == "/=" Or two == "&=" Or two == "|=" Or two == "^=" Or two == "<<" Or two == ">>" Or two == "==" Or two == "!=" Or two == "<=" Or two == ">=" Or two == "&&" Or two == "||") {
+					Add("op", two, line, i - lineStart + 1)
+					i += 2
+				} Else If ("+-*/%=<>!.,(){}[]:&|^~".Contains(c)) {
+					If (c == "(" Or c == "{" Or c == "[") Nest.Add(c)
+					If (c == ")" Or c == "}" Or c == "]") {
+						If (Nest.Count() > 0) {
+							Set openD As String = Nest[Nest.Count() - 1]
+							Set matchD As Boolean = (openD == "(" And c == ")") Or (openD == "{" And c == "}") Or (openD == "[" And c == "]")
+							If (Not matchD) {
+								ErrLine = line
+								ErrCol = i - lineStart + 1
+								Throw Error.Create("line " + line As String + ": mismatched closing '" + c + "' for '" + openD + "'")
+							}
+							Nest.RemoveAt(Nest.Count() - 1)
+						}
+					}
+					Add("op", c, line, i - lineStart + 1)
+					i += 1
+				} Else {
+					ErrLine = line
+					ErrCol = i - lineStart + 1
+					Throw Error.Create("line " + line As String + ": unexpected character '" + c + "'")
+				}
+			}
+		}
+		Add("eof", "", line, i - lineStart + 1)
+	}
+}

@@ -1,0 +1,371 @@
+Use Text
+Use StringBuilder
+
+Class Json {
+	Set Kind As Public Integer = 0
+	Set BoolVal As Public Boolean = False
+	Set NumVal As Public Double = 0.0
+	Set StrVal As Public String = ""
+	Set Arr As Public List As Link As Json
+	Set Obj As Public Map As String And Link As Json
+
+	MakeNull () {
+		Set n As Json
+		n.Kind = 0
+		Return n
+	} As Static Json
+
+	MakeBool (v As Boolean) {
+		Set n As Json
+		n.Kind = 1
+		n.BoolVal = v
+		Return n
+	} As Static Json
+
+	MakeNumber (v As Double) {
+		Set n As Json
+		n.Kind = 2
+		n.NumVal = v
+		Return n
+	} As Static Json
+
+	MakeString (v As String) {
+		Set n As Json
+		n.Kind = 3
+		n.StrVal = v
+		Return n
+	} As Static Json
+
+	MakeArray () {
+		Set n As Json
+		n.Kind = 4
+		Return n
+	} As Static Json
+
+	MakeObject () {
+		Set n As Json
+		n.Kind = 5
+		Return n
+	} As Static Json
+
+	IsNull () { Return Kind == 0 } As Boolean
+	IsBool () { Return Kind == 1 } As Boolean
+	IsNumber () { Return Kind == 2 } As Boolean
+	IsString () { Return Kind == 3 } As Boolean
+	IsArray () { Return Kind == 4 } As Boolean
+	IsObject () { Return Kind == 5 } As Boolean
+
+	Get (key As String) {
+		If (Kind != 5) Return Null
+		Return Obj.Find(key)
+	} As Maybe Json
+
+	GetString (key As String, fallback As String = "") {
+		Set v As Maybe Json = Get(key)
+		If (v Is Null) Return fallback
+		Set j As Json = v As NotMaybe
+		If (j.Kind != 3) Return fallback
+		Return j.StrVal
+	} As String
+
+	GetNumber (key As String, fallback As Double = 0.0) {
+		Set v As Maybe Json = Get(key)
+		If (v Is Null) Return fallback
+		Set j As Json = v As NotMaybe
+		If (j.Kind != 2) Return fallback
+		Return j.NumVal
+	} As Double
+
+	GetInt (key As String, fallback As Integer = 0) {
+		Return GetNumber(key, fallback As Double) As Integer
+	} As Integer
+
+	GetBool (key As String, fallback As Boolean = False) {
+		Set v As Maybe Json = Get(key)
+		If (v Is Null) Return fallback
+		Set j As Json = v As NotMaybe
+		If (j.Kind != 1) Return fallback
+		Return j.BoolVal
+	} As Boolean
+
+	Put (key As String, val As Link As Json) {
+		Kind = 5
+		Obj.Put(key, val)
+	}
+
+	Push (val As Link As Json) {
+		Kind = 4
+		Arr.Add(val)
+	}
+
+	SkipWs (s As String, pos As Link As List As Integer) {
+		Set n As Integer = s.Length()
+		Set i As Integer = pos[0]
+		While (i < n) {
+			Set c As Integer = s.Code(i)
+			If (c != 32 And c != 9 And c != 10 And c != 13) Break
+			i += 1
+		}
+		pos[0] = i
+	} As Static
+
+	HexVal (c As Integer) {
+		If (c >= 48 And c <= 57) Return c - 48
+		If (c >= 65 And c <= 70) Return c - 55
+		If (c >= 97 And c <= 102) Return c - 87
+		Throw Error.Create("Json: invalid hex digit in \\u escape")
+		Return 0
+	} As Static Integer
+
+	ParseHex4 (s As String, pos As Integer) {
+		If (pos + 4 > s.Length()) Throw Error.Create("Json: truncated \\u escape")
+		Return HexVal(s.Code(pos)) * 4096 + HexVal(s.Code(pos + 1)) * 256 + HexVal(s.Code(pos + 2)) * 16 + HexVal(s.Code(pos + 3))
+	} As Static Integer
+
+	ParseRawString (s As String, pos As Link As List As Integer) {
+		Set i As Integer = pos[0]
+		Set n As Integer = s.Length()
+		If (i >= n Or s.Code(i) != 34) Throw Error.Create("Json: expected '\"' at position " + i As String)
+		i += 1
+		Set sb As StringBuilder
+		While (i < n) {
+			Set c As Integer = s.Code(i)
+			If (c == 34) {
+				pos[0] = i + 1
+				Return sb.ToText()
+			}
+			If (c < 32) Throw Error.Create("Json: unescaped control character at position " + i As String)
+			If (c == 92) {
+				i += 1
+				If (i >= n) Throw Error.Create("Json: unterminated escape")
+				Set e As Integer = s.Code(i)
+				If (e == 34) {
+					sb.Append("\"")
+				} Else If (e == 92) {
+					sb.Append("\\")
+				} Else If (e == 47) {
+					sb.Append("/")
+				} Else If (e == 98) {
+					sb.Append(Text.FromCode(8))
+				} Else If (e == 102) {
+					sb.Append(Text.FromCode(12))
+				} Else If (e == 110) {
+					sb.Append("\n")
+				} Else If (e == 114) {
+					sb.Append("\r")
+				} Else If (e == 116) {
+					sb.Append("\t")
+				} Else If (e == 117) {
+					Set u As Integer = ParseHex4(s, i + 1)
+					i += 4
+					sb.Append(Text.FromCode(u))
+				} Else {
+					Throw Error.Create("Json: invalid escape sequence")
+				}
+				i += 1
+			} Else {
+				sb.Append(Text.FromCode(c))
+				i += 1
+			}
+		}
+		Throw Error.Create("Json: unterminated string")
+		Return ""
+	} As Static String
+
+	ParseNumber (s As String, pos As Link As List As Integer) {
+		Set start As Integer = pos[0]
+		Set i As Integer = start
+		Set n As Integer = s.Length()
+		If (i < n And s.Code(i) == 45) i += 1
+		If (i >= n) Throw Error.Create("Json: expected number")
+		If (s.Code(i) == 48) {
+			i += 1
+		} Else If (s.Code(i) >= 49 And s.Code(i) <= 57) {
+			While (i < n And s.Code(i) >= 48 And s.Code(i) <= 57) i += 1
+		} Else {
+			Throw Error.Create("Json: invalid number at position " + i As String)
+		}
+		If (i < n And s.Code(i) == 46) {
+			i += 1
+			If (i >= n Or s.Code(i) < 48 Or s.Code(i) > 57) Throw Error.Create("Json: invalid fraction")
+			While (i < n And s.Code(i) >= 48 And s.Code(i) <= 57) i += 1
+		}
+		If (i < n And (s.Code(i) == 101 Or s.Code(i) == 69)) {
+			i += 1
+			If (i < n And (s.Code(i) == 43 Or s.Code(i) == 45)) i += 1
+			If (i >= n Or s.Code(i) < 48 Or s.Code(i) > 57) Throw Error.Create("Json: invalid exponent")
+			While (i < n And s.Code(i) >= 48 And s.Code(i) <= 57) i += 1
+		}
+		pos[0] = i
+		Set raw As String = s.Substring(start, i - start)
+		Return MakeNumber(raw As Double)
+	} As Static Json
+
+	ParseValue (s As String, pos As Link As List As Integer, depth As Integer) {
+		If (depth > 256) Throw Error.Create("Json: maximum nesting depth exceeded")
+		SkipWs(s, pos)
+		Set i As Integer = pos[0]
+		Set n As Integer = s.Length()
+		If (i >= n) Throw Error.Create("Json: unexpected end of input")
+		Set c As Integer = s.Code(i)
+		If (c == 34) Return MakeString(ParseRawString(s, pos))
+		If (c == 123) {
+			pos[0] = i + 1
+			Set obj As Json = MakeObject()
+			SkipWs(s, pos)
+			If (pos[0] < n And s.Code(pos[0]) == 125) {
+				pos[0] = pos[0] + 1
+				Return obj
+			}
+			While (True) {
+				SkipWs(s, pos)
+				Set key As String = ParseRawString(s, pos)
+				SkipWs(s, pos)
+				If (pos[0] >= n Or s.Code(pos[0]) != 58) Throw Error.Create("Json: expected ':'")
+				pos[0] = pos[0] + 1
+				Set val As Json = ParseValue(s, pos, depth + 1)
+				obj.Obj.Put(key, val)
+				SkipWs(s, pos)
+				If (pos[0] >= n) Throw Error.Create("Json: expected ',' or '}'")
+				Set sep As Integer = s.Code(pos[0])
+				pos[0] = pos[0] + 1
+				If (sep == 125) Return obj
+				If (sep != 44) Throw Error.Create("Json: expected ',' or '}'")
+			}
+		}
+		If (c == 91) {
+			pos[0] = i + 1
+			Set arr As Json = MakeArray()
+			SkipWs(s, pos)
+			If (pos[0] < n And s.Code(pos[0]) == 93) {
+				pos[0] = pos[0] + 1
+				Return arr
+			}
+			While (True) {
+				Set item As Json = ParseValue(s, pos, depth + 1)
+				arr.Arr.Add(item)
+				SkipWs(s, pos)
+				If (pos[0] >= n) Throw Error.Create("Json: expected ',' or ']'")
+				Set sep2 As Integer = s.Code(pos[0])
+				pos[0] = pos[0] + 1
+				If (sep2 == 93) Return arr
+				If (sep2 != 44) Throw Error.Create("Json: expected ',' or ']'")
+			}
+		}
+		If (i + 4 <= n And s.Substring(i, 4) == "true") {
+			pos[0] = i + 4
+			Return MakeBool(True)
+		}
+		If (i + 5 <= n And s.Substring(i, 5) == "false") {
+			pos[0] = i + 5
+			Return MakeBool(False)
+		}
+		If (i + 4 <= n And s.Substring(i, 4) == "null") {
+			pos[0] = i + 4
+			Return MakeNull()
+		}
+		If (c == 45 Or (c >= 48 And c <= 57)) Return ParseNumber(s, pos)
+		Throw Error.Create("Json: unexpected token at position " + i As String)
+		Return MakeNull()
+	} As Static Json
+
+	Parse (text As String) {
+		Set pos As List As Integer = [0]
+		Set root As Json = ParseValue(text, pos, 0)
+		SkipWs(text, pos)
+		If (pos[0] != text.Length()) Throw Error.Create("Json: trailing characters at position " + pos[0] As String)
+		Return root
+	} As Static Json
+
+	Hex1 (n As Integer) {
+		Return "0123456789abcdef".Get(n)
+	} As Static String
+
+	WriteEscaped (sb As Link As StringBuilder, s As String) {
+		sb.Append("\"")
+		For (i As Integer In Range(s.Length())) {
+			Set c As Integer = s.Code(i)
+			If (c == 34) {
+				sb.Append("\\\"")
+			} Else If (c == 92) {
+				sb.Append("\\\\")
+			} Else If (c == 8) {
+				sb.Append("\\b")
+			} Else If (c == 12) {
+				sb.Append("\\f")
+			} Else If (c == 10) {
+				sb.Append("\\n")
+			} Else If (c == 13) {
+				sb.Append("\\r")
+			} Else If (c == 9) {
+				sb.Append("\\t")
+			} Else If (c < 32) {
+				sb.Append("\\u00" + Hex1(c / 16) + Hex1(c % 16))
+			} Else {
+				sb.Append(Text.FromCode(c))
+			}
+		}
+		sb.Append("\"")
+	} As Static
+
+	WriteTo (sb As Link As StringBuilder, pretty As Boolean, level As Integer) {
+		If (Kind == 0) {
+			sb.Append("null")
+		} Else If (Kind == 1) {
+			If (BoolVal) { sb.Append("true") } Else { sb.Append("false") }
+		} Else If (Kind == 2) {
+			sb.Append(NumVal As String)
+		} Else If (Kind == 3) {
+			WriteEscaped(sb, StrVal)
+		} Else If (Kind == 4) {
+			If (Arr.Count() == 0) {
+				sb.Append("[]")
+				Return
+			}
+			sb.Append("[")
+			If (pretty) sb.Append("\n")
+			For (i As Integer In Range(Arr.Count())) {
+				If (i > 0) {
+					sb.Append(",")
+					If (pretty) sb.Append("\n")
+				}
+				If (pretty) sb.Append("  ".Repeat(level + 1))
+				Arr[i].WriteTo(sb, pretty, level + 1)
+			}
+			If (pretty) {
+				sb.Append("\n")
+				sb.Append("  ".Repeat(level))
+			}
+			sb.Append("]")
+		} Else If (Kind == 5) {
+			Set keys As List As String = Obj.Keys()
+			If (keys.Count() == 0) {
+				sb.Append("{}")
+				Return
+			}
+			sb.Append("{")
+			If (pretty) sb.Append("\n")
+			For (k As Integer In Range(keys.Count())) {
+				If (k > 0) {
+					sb.Append(",")
+					If (pretty) sb.Append("\n")
+				}
+				If (pretty) sb.Append("  ".Repeat(level + 1))
+				WriteEscaped(sb, keys[k])
+				If (pretty) { sb.Append(": ") } Else { sb.Append(":") }
+				Obj.Get(keys[k]).WriteTo(sb, pretty, level + 1)
+			}
+			If (pretty) {
+				sb.Append("\n")
+				sb.Append("  ".Repeat(level))
+			}
+			sb.Append("}")
+		}
+	}
+
+	Stringify (pretty As Boolean = False) {
+		Set sb As StringBuilder
+		WriteTo(sb, pretty, 0)
+		Return sb.ToText()
+	} As String
+} As Reference

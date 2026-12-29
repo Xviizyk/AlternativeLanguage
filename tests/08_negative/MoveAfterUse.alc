@@ -1,0 +1,13 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains use of moved value #
+# @tags negative,memory #
+Use Terminal
+
+Class MoveAfterUse {
+	Main () {
+		Set a As List As Integer = [1, 2]
+		Set b As List As Integer = a
+		Terminal.OutLine(a.Count() As String)
+	}
+}

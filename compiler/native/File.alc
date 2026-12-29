@@ -1,0 +1,65 @@
+Use Text
+Use Memory
+Use Unsafe
+Use AlLinux
+Use AlWindows
+Use AlDarwin
+
+Class File {
+	Exists (path As String) As Boolean
+	ReadText (path As String) As String
+	WriteText (path As String, text As String)
+	ReadBytes (path As String) As List As Integer
+	WriteBytes (path As String, bytes As List As Integer)
+	ReadPtr (path As String, outSizePtr As Long) As Long
+	WritePtr (path As String, dataPtr As Long, length As Long)
+	SetExecutable (path As String)
+	Delete (path As String)
+	Move (from As String, to As String)
+	Size (path As String) As Long
+
+	AppendText (path As String, text As String) {
+		If (System.OsName() == "Windows") {
+			AlWindows.File_AppendText(path, text)
+		} Else If (System.OsName() == "macOS") {
+			AlDarwin.File_AppendText(path, text)
+		} Else {
+			AlLinux.File_AppendText(path, text)
+		}
+	}
+
+	ReadLines (path As String) {
+		Set lines As List As String = File.ReadText(path).Split("\n")
+		If (lines.Count() > 0 And lines[lines.Count() - 1] == "") lines.RemoveAt(lines.Count() - 1)
+		Set result As List As String
+		For (l As String In lines) {
+			If (l.EndsWith("\r")) {
+				result.Add(l.Substring(0, l.Length() - 1))
+			} Else {
+				result.Add(l)
+			}
+		}
+		Return result
+	} As List As String
+
+	WriteLines (path As String, lines As Link As List As String) {
+		If (lines.Count() == 0) {
+			File.WriteText(path, "")
+		} Else {
+			File.WriteText(path, Text.Join(lines, "\n") + "\n")
+		}
+	}
+
+	Copy (from As String, to As String) {
+		Set szSlot As Long = Memory.HeapAllocZero(8L)
+		Set ptr As Long = 0L
+		Try {
+			ptr = File.ReadPtr(from, szSlot)
+			Set n As Long = Unsafe.Load64(szSlot)
+			File.WritePtr(to, ptr, n)
+		} Finally {
+			If (ptr != 0L) Memory.HeapFree(ptr)
+			Memory.HeapFree(szSlot)
+		}
+	}
+} As Static

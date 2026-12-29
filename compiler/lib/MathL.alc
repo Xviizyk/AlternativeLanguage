@@ -1,0 +1,124 @@
+Use Bits
+
+Class MathL {
+	MinValue () { Return -9223372036854775807L - 1L } As Long
+	MaxValue () { Return 9223372036854775807L } As Long
+
+	Abs (v As Long) {
+		If (v < 0L) Return 0L - v
+		Return v
+	} As Long
+
+	Min (a As Long, b As Long) {
+		If (a < b) Return a
+		Return b
+	} As Long
+
+	Max (a As Long, b As Long) {
+		If (a > b) Return a
+		Return b
+	} As Long
+
+	Clamp (min As Long, max As Long, value As Long) {
+		If (value < min) Return min
+		If (value > max) Return max
+		Return value
+	} As Long
+
+	Sign (v As Long) {
+		If (v < 0L) Return -1
+		If (v > 0L) Return 1
+		Return 0
+	} As Integer
+
+	IsEven (v As Long) { Return v % 2L == 0L } As Boolean
+	IsOdd (v As Long) { Return v % 2L != 0L } As Boolean
+
+	DivFloor (a As Long, b As Long) {
+		Set q As Long = a / b
+		Set r As Long = a % b
+		If (r != 0L And (r < 0L) != (b < 0L)) q -= 1L
+		Return q
+	} As Long
+
+	ModFloor (a As Long, b As Long) {
+		Set r As Long = a % b
+		If (r != 0L And (r < 0L) != (b < 0L)) r += b
+		Return r
+	} As Long
+
+	Wrap (value As Long, min As Long, max As Long) {
+		Set span As Long = max - min
+		If (span <= 0L) Return min
+		Return min + ModFloor(value - min, span)
+	} As Long
+
+	Pow (base As Long, exp As Long) {
+		If (exp < 0L) Throw Error.Create("MathL.Pow: negative exponent")
+		Set r As Long = 1L
+		Set b As Long = base
+		Set e As Long = exp
+		While (e > 0L) {
+			If (e % 2L == 1L) r = r * b
+			e = e / 2L
+			If (e > 0L) b = b * b
+		}
+		Return r
+	} As Long
+
+	Sqrt (v As Long) {
+		If (v < 0L) Throw Error.Create("MathL.Sqrt: negative argument")
+		If (v < 2L) Return v
+		Set lo As Long = 1L
+		Set hi As Long = v / 2L
+		Set ans As Long = 1L
+		While (lo <= hi) {
+			Set mid As Long = lo + (hi - lo) / 2L
+			If (mid <= v / mid) {
+				ans = mid
+				lo = mid + 1L
+			} Else {
+				hi = mid - 1L
+			}
+		}
+		Return ans
+	} As Long
+
+	Gcd (a As Long, b As Long) {
+		Set x As Long = Abs(a)
+		Set y As Long = Abs(b)
+		While (y != 0L) {
+			Set t As Long = x % y
+			x = y
+			y = t
+		}
+		Return x
+	} As Long
+
+	Lcm (a As Long, b As Long) {
+		If (a == 0L Or b == 0L) Return 0L
+		Return Abs((a / Gcd(a, b)) * b)
+	} As Long
+
+	IsPowerOfTwo (v As Long) {
+		Return v > 0L And Bits.And(v, v - 1L) == 0L
+	} As Boolean
+
+	NextPowerOfTwo (v As Long) {
+		If (v <= 1L) Return 1L
+		Set p As Long = 1L
+		While (p < v) p = p * 2L
+		Return p
+	} As Long
+
+	Log2 (v As Long) {
+		If (v <= 0L) Throw Error.Create("MathL.Log2: argument must be positive")
+		Set n As Integer = 0
+		Set x As Long = v
+		While (x >= 2L) {
+			x = x / 2L
+			n += 1
+		}
+		Return n
+	} As Integer
+} As Static

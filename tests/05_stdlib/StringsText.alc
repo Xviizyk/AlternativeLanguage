@@ -1,0 +1,31 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+Use Assert
+Use Text
+Use StringBuilder
+Use Bits
+
+Class StringsText {
+	Main () {
+		Set s As String = "  Hello, World  ".Trim()
+		Assert.EqS(s, "Hello, World", "trim")
+		Assert.Eq(s.Length(), 12, "length")
+		Assert.EqS(s.Substring(0, 5), "Hello", "substring len")
+		Assert.EqS(s.Substring(7), "World", "substring tail")
+		Assert.Eq(s.IndexOf("World"), 7, "indexOf")
+		Assert.Eq(s.LastIndexOf("o"), 8, "lastIndexOf")
+		Assert.True(s.Contains("lo, W"), "contains")
+		Assert.True(s.StartsWith("Hell"), "startsWith")
+		Assert.True(s.EndsWith("ld"), "endsWith")
+		Assert.EqS(s.Replace("l", "L"), "HeLLo, WorLd", "replace")
+		Assert.EqS("ab".Repeat(3), "ababab", "repeat")
+		Assert.EqS(Text.Join("a,b,c".Split(","), "-"), "a-b-c", "split+join")
+		Assert.Eq(Text.Utf8Length("é✓"), 5, "utf8 length")
+		Set sb As StringBuilder
+		sb.Append("foo").Append(":").Append("bar")
+		Assert.EqS(sb.ToText(), "foo:bar", "StringBuilder")
+		Assert.Eq(Bits.Count(255), 8, "Bits.Count")
+		Assert.Done()
+	}
+}

@@ -1,0 +1,25 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+Use Assert
+Use Animal
+Use Named
+Use Dog
+
+Class Main {
+	Main () {
+		Set d As Dog
+		d.Label = "Rex"
+		Assert.EqS(d.Info(), "Rex:woof", "abstract override")
+		Set n As Link As Named = d
+		Assert.EqS(n.Name(), "Rex", "interface call")
+		Assert.True(n IsA Dog, "IsA class")
+		Assert.True(n IsA Named, "IsA interface")
+		Set matched As String = ""
+		Match (n) {
+			When As Dog dog { matched = dog.Speak() }
+		}
+		Assert.EqS(matched, "woof", "match when as")
+		Assert.Done()
+	}
+}

@@ -1,0 +1,8 @@
+.vscode/
+.alcache/
+.alide.cfg
+__pycache__/
+dist/
+packages/
+server/
+node_modules/

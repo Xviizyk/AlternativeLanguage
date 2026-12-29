@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains too large for an Integer #
+# @tags negative #
+
+Class IntLiteralOverflow {
+	Main () {
+		Set x As Integer = 9999999999
+	}
+}

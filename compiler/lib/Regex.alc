@@ -1,0 +1,510 @@
+Use StringBuilder
+
+Class Regex {
+	Set SType As Private List As Integer
+	Set SChar As Private List As Integer
+	Set SOut As Private List As Integer
+	Set SOut2 As Private List As Integer
+	Set SClassOff As Private List As Integer
+	Set SClassLen As Private List As Integer
+	Set SClassNeg As Private List As Boolean
+	Set CData As Private List As Integer
+	Set StartState As Private Integer = 0
+	Set Pattern As Private String = ""
+	Set Pos As Private Integer = 0
+
+	AddState (kind As Integer, ch As Integer, out1 As Integer, out2 As Integer) {
+		Set id As Integer = SType.Count()
+		SType.Add(kind)
+		SChar.Add(ch)
+		SOut.Add(out1)
+		SOut2.Add(out2)
+		SClassOff.Add(0)
+		SClassLen.Add(0)
+		SClassNeg.Add(False)
+		Return id
+	} As Private Integer
+
+	Patch (patchList As Link As List As Integer, target As Integer) {
+		For (p As Integer In patchList) {
+			Set sid As Integer = p / 2
+			If (p % 2 == 0) {
+				SOut[sid] = target
+			} Else {
+				SOut2[sid] = target
+			}
+		}
+	} As Private
+
+	AppendList (dst As Link As List As Integer, src As Link As List As Integer) {
+		For (x As Integer In src) dst.Add(x)
+	} As Private
+
+	IsDigit (c As Integer) { Return c >= 48 And c <= 57 } As Private Boolean
+	IsWord (c As Integer) { Return (c >= 48 And c <= 57) Or (c >= 65 And c <= 90) Or (c >= 97 And c <= 122) Or c == 95 } As Private Boolean
+	IsSpace (c As Integer) { Return c == 32 Or c == 9 Or c == 10 Or c == 13 Or c == 11 Or c == 12 } As Private Boolean
+
+	MatchBuiltin (kind As Integer, c As Integer) {
+		If (kind == 0) Return IsDigit(c)
+		If (kind == 1) Return Not IsDigit(c)
+		If (kind == 2) Return IsWord(c)
+		If (kind == 3) Return Not IsWord(c)
+		If (kind == 4) Return IsSpace(c)
+		Return Not IsSpace(c)
+	} As Private Boolean
+
+	EscapeChar (c As Integer) {
+		If (c == 110) Return 10
+		If (c == 114) Return 13
+		If (c == 116) Return 9
+		Return c
+	} As Private Integer
+
+	ParseClass () {
+		Set neg As Boolean = False
+		If (Pos < Pattern.Length() And Pattern.Code(Pos) == 94) {
+			neg = True
+			Pos += 1
+		}
+		Set off As Integer = CData.Count()
+		Set first As Boolean = True
+		While (Pos < Pattern.Length() And (first Or Pattern.Code(Pos) != 93)) {
+			first = False
+			Set c As Integer = Pattern.Code(Pos)
+			Pos += 1
+			If (c == 92 And Pos < Pattern.Length()) {
+				Set e As Integer = Pattern.Code(Pos)
+				Pos += 1
+				If (e == 100)
+				{
+					CData.Add(2)
+					CData.Add(0)
+					CData.Add(0)
+					Continue
+				}
+				If (e == 68)
+				{
+					CData.Add(2)
+					CData.Add(1)
+					CData.Add(0)
+					Continue
+				}
+				If (e == 119)
+				{
+					CData.Add(2)
+					CData.Add(2)
+					CData.Add(0)
+					Continue
+				}
+				If (e == 87)
+				{
+					CData.Add(2)
+					CData.Add(3)
+					CData.Add(0)
+					Continue
+				}
+				If (e == 115)
+				{
+					CData.Add(2)
+					CData.Add(4)
+					CData.Add(0)
+					Continue
+				}
+				If (e == 83)
+				{
+					CData.Add(2)
+					CData.Add(5)
+					CData.Add(0)
+					Continue
+				}
+				c = EscapeChar(e)
+			}
+			If (Pos + 1 < Pattern.Length() And Pattern.Code(Pos) == 45 And Pattern.Code(Pos + 1) != 93) {
+				Pos += 1
+				Set hi As Integer = Pattern.Code(Pos)
+				Pos += 1
+				If (hi == 92 And Pos < Pattern.Length()) {
+					hi = EscapeChar(Pattern.Code(Pos))
+					Pos += 1
+				}
+				CData.Add(1)
+				CData.Add(c)
+				CData.Add(hi)
+			} Else {
+				CData.Add(0)
+				CData.Add(c)
+				CData.Add(0)
+			}
+		}
+		If (Pos >= Pattern.Length() Or Pattern.Code(Pos) != 93) Throw Error.Create("Regex: unclosed '['")
+		Pos += 1
+		Set sid As Integer = AddState(2, 0, -1, -1)
+		SClassOff[sid] = off
+		SClassLen[sid] = (CData.Count() - off) / 3
+		SClassNeg[sid] = neg
+		Return sid
+	} As Private Integer
+
+	ParseAtom (outPatches As Link As List As Integer) {
+		outPatches.Clear()
+		Set c As Integer = Pattern.Code(Pos)
+		Pos += 1
+		If (c == 40) {
+			Set inner As Integer = ParseAlt(outPatches)
+			If (Pos >= Pattern.Length() Or Pattern.Code(Pos) != 41) Throw Error.Create("Regex: unclosed '('")
+			Pos += 1
+			Return inner
+		}
+		If (c == 91) {
+			Set cid As Integer = ParseClass()
+			outPatches.Add(cid * 2)
+			Return cid
+		}
+		If (c == 46) {
+			Set aid As Integer = AddState(1, 0, -1, -1)
+			outPatches.Add(aid * 2)
+			Return aid
+		}
+		If (c == 94) {
+			Set bid As Integer = AddState(6, 0, -1, -1)
+			outPatches.Add(bid * 2)
+			Return bid
+		}
+		If (c == 36) {
+			Set eid As Integer = AddState(7, 0, -1, -1)
+			outPatches.Add(eid * 2)
+			Return eid
+		}
+		If (c == 92) {
+			If (Pos >= Pattern.Length()) Throw Error.Create("Regex: trailing '\\'")
+			Set e As Integer = Pattern.Code(Pos)
+			Pos += 1
+			Set bk As Integer = -1
+			If (e == 100) bk = 0
+			If (e == 68) bk = 1
+			If (e == 119) bk = 2
+			If (e == 87) bk = 3
+			If (e == 115) bk = 4
+			If (e == 83) bk = 5
+			If (bk >= 0) {
+				Set off As Integer = CData.Count()
+				CData.Add(2)
+				CData.Add(bk)
+				CData.Add(0)
+				Set sidB As Integer = AddState(2, 0, -1, -1)
+				SClassOff[sidB] = off
+				SClassLen[sidB] = 1
+				outPatches.Add(sidB * 2)
+				Return sidB
+			}
+			Set litId As Integer = AddState(0, EscapeChar(e), -1, -1)
+			outPatches.Add(litId * 2)
+			Return litId
+		}
+		Set cid2 As Integer = AddState(0, c, -1, -1)
+		outPatches.Add(cid2 * 2)
+		Return cid2
+	} As Private Integer
+
+	ParseRepeat (outPatches As Link As List As Integer) {
+		Set atomStart As Integer = Pos
+		Set start As Integer = ParseAtom(outPatches)
+		Set atomEnd As Integer = Pos
+		While (Pos < Pattern.Length()) {
+			Set q As Integer = Pattern.Code(Pos)
+			If (q == 63) {
+				Pos += 1
+				Set sp As Integer = AddState(3, 0, start, -1)
+				outPatches.Add(sp * 2 + 1)
+				start = sp
+			} Else If (q == 42) {
+				Pos += 1
+				Set sp2 As Integer = AddState(3, 0, start, -1)
+				Patch(outPatches, sp2)
+				outPatches.Clear()
+				outPatches.Add(sp2 * 2 + 1)
+				start = sp2
+			} Else If (q == 43) {
+				Pos += 1
+				Set sp3 As Integer = AddState(3, 0, start, -1)
+				Patch(outPatches, sp3)
+				outPatches.Clear()
+				outPatches.Add(sp3 * 2 + 1)
+			} Else If (q == 123) {
+				Set qSave As Integer = Pos
+				Pos += 1
+				Set minStr As String = ""
+				While (Pos < Pattern.Length() And IsDigit(Pattern.Code(Pos))) {
+					minStr = minStr + Pattern.Get(Pos)
+					Pos += 1
+				}
+				If (minStr == "") {
+					Pos = qSave
+					Break
+				}
+				Set hasComma As Boolean = False
+				Set maxStr As String = minStr
+				If (Pos < Pattern.Length() And Pattern.Code(Pos) == 44) {
+					hasComma = True
+					Pos += 1
+					maxStr = ""
+					While (Pos < Pattern.Length() And IsDigit(Pattern.Code(Pos))) {
+						maxStr = maxStr + Pattern.Get(Pos)
+						Pos += 1
+					}
+				}
+				If (Pos >= Pattern.Length() Or Pattern.Code(Pos) != 125) {
+					Pos = qSave
+					Break
+				}
+				Pos += 1
+				Set afterQ As Integer = Pos
+				Set lo As Integer = minStr As Integer
+				Set hi As Integer = -1
+				If (maxStr != "") hi = maxStr As Integer
+				If (hi >= 0 And hi < lo) Throw Error.Create("Regex: invalid quantifier range")
+				Set curStart As Integer = -1
+				Set curOut As List As Integer
+				Set rep As Integer = 0
+				If (lo == 0) {
+					Set jmp0 As Integer = AddState(4, 0, -1, -1)
+					curStart = jmp0
+					curOut.Add(jmp0 * 2)
+				} Else {
+					curStart = start
+					AppendList(curOut, outPatches)
+					rep = 1
+					While (rep < lo) {
+						Pos = atomStart
+						Set np As List As Integer
+						Set ns As Integer = ParseAtom(np)
+						Patch(curOut, ns)
+						curOut.Clear()
+						AppendList(curOut, np)
+						rep += 1
+					}
+				}
+				If (hi < 0) {
+					Pos = atomStart
+					Set lp As List As Integer
+					Set ls As Integer = ParseAtom(lp)
+					Set spL As Integer = AddState(3, 0, ls, -1)
+					Patch(lp, spL)
+					Patch(curOut, spL)
+					curOut.Clear()
+					curOut.Add(spL * 2 + 1)
+				} Else {
+					Set optCnt As Integer = hi - lo
+					For (oi As Integer In Range(optCnt)) {
+						Pos = atomStart
+						Set op As List As Integer
+						Set os As Integer = ParseAtom(op)
+						Set spO As Integer = AddState(3, 0, os, -1)
+						Patch(curOut, spO)
+						curOut.Clear()
+						AppendList(curOut, op)
+						curOut.Add(spO * 2 + 1)
+					}
+				}
+				Pos = afterQ
+				start = curStart
+				outPatches.Clear()
+				AppendList(outPatches, curOut)
+				Break
+			} Else {
+				Break
+			}
+		}
+		Return start
+	} As Private Integer
+
+	ParseConcat (outPatches As Link As List As Integer) {
+		outPatches.Clear()
+		Set start As Integer = -1
+		While (Pos < Pattern.Length()) {
+			Set c As Integer = Pattern.Code(Pos)
+			If (c == 124 Or c == 41) Break
+			Set np As List As Integer
+			Set ns As Integer = ParseRepeat(np)
+			If (start < 0) {
+				start = ns
+			} Else {
+				Patch(outPatches, ns)
+			}
+			outPatches.Clear()
+			AppendList(outPatches, np)
+		}
+		If (start < 0) {
+			Set emp As Integer = AddState(4, 0, -1, -1)
+			outPatches.Add(emp * 2)
+			Return emp
+		}
+		Return start
+	} As Private Integer
+
+	ParseAlt (outPatches As Link As List As Integer) {
+		Set left As Integer = ParseConcat(outPatches)
+		While (Pos < Pattern.Length() And Pattern.Code(Pos) == 124) {
+			Pos += 1
+			Set rp As List As Integer
+			Set right As Integer = ParseConcat(rp)
+			Set sp As Integer = AddState(3, 0, left, right)
+			AppendList(outPatches, rp)
+			left = sp
+		}
+		Return left
+	} As Private Integer
+
+	Compile (pattern As String) {
+		SType.Clear()
+		SChar.Clear()
+		SOut.Clear()
+		SOut2.Clear()
+		SClassOff.Clear()
+		SClassLen.Clear()
+		SClassNeg.Clear()
+		CData.Clear()
+		Pattern = pattern
+		Pos = 0
+		Set patches As List As Integer
+		StartState = ParseAlt(patches)
+		If (Pos != Pattern.Length()) Throw Error.Create("Regex: unexpected ')'")
+		Set matchId As Integer = AddState(5, 0, -1, -1)
+		Patch(patches, matchId)
+	}
+
+	AddEps (sid As Integer, text As String, idx As Integer, dst As Link As List As Integer, seen As Link As List As Integer, gen As Integer) {
+		If (sid < 0 Or seen[sid] == gen) Return
+		seen[sid] = gen
+		Set k As Integer = SType[sid]
+		If (k == 3) {
+			AddEps(SOut[sid], text, idx, dst, seen, gen)
+			AddEps(SOut2[sid], text, idx, dst, seen, gen)
+		} Else If (k == 4) {
+			AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else If (k == 6) {
+			If (idx == 0 Or text.Code(idx - 1) == 10) AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else If (k == 7) {
+			If (idx == text.Length() Or text.Code(idx) == 10) AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else {
+			dst.Add(sid)
+		}
+	} As Private
+
+	MatchClassState (sid As Integer, ch As Integer) {
+		Set off As Integer = SClassOff[sid]
+		Set cnt As Integer = SClassLen[sid]
+		Set hit As Boolean = False
+		For (i As Integer In Range(cnt)) {
+			Set k As Integer = CData[off + i * 3]
+			Set a As Integer = CData[off + i * 3 + 1]
+			Set b As Integer = CData[off + i * 3 + 2]
+			If (k == 0 And ch == a) {
+				hit = True
+				Break
+			}
+			If (k == 1 And ch >= a And ch <= b) {
+				hit = True
+				Break
+			}
+			If (k == 2 And MatchBuiltin(a, ch)) {
+				hit = True
+				Break
+			}
+		}
+		If (SClassNeg[sid]) Return Not hit
+		Return hit
+	} As Private Boolean
+
+	MatchFrom (text As String, startIdx As Integer) {
+		Set nStates As Integer = SType.Count()
+		If (nStates == 0) Return -1
+		Set seen As List As Integer
+		For (si As Integer In Range(nStates)) seen.Add(0)
+		Set curr As List As Integer
+		Set nxt As List As Integer
+		Set gen As Integer = 1
+		AddEps(StartState, text, startIdx, curr, seen, gen)
+		Set bestEnd As Integer = -1
+		Set idx As Integer = startIdx
+		Set n As Integer = text.Length()
+		While (True) {
+			For (s As Integer In curr) {
+				If (SType[s] == 5) bestEnd = idx
+			}
+			If (idx >= n Or curr.Count() == 0) Break
+			Set ch As Integer = text.Code(idx)
+			nxt.Clear()
+			gen += 1
+			For (s2 As Integer In curr) {
+				Set k As Integer = SType[s2]
+				If (k == 0 And SChar[s2] == ch) {
+					AddEps(SOut[s2], text, idx + 1, nxt, seen, gen)
+				} Else If (k == 1 And ch != 10) {
+					AddEps(SOut[s2], text, idx + 1, nxt, seen, gen)
+				} Else If (k == 2 And MatchClassState(s2, ch)) {
+					AddEps(SOut[s2], text, idx + 1, nxt, seen, gen)
+				}
+			}
+			curr.Clear()
+			AppendList(curr, nxt)
+			idx += 1
+		}
+		Return bestEnd
+	} As Private Integer
+
+	Find (text As String, fromPos As Integer = 0) {
+		Set i As Integer = fromPos
+		Set n As Integer = text.Length()
+		While (i <= n) {
+			Set endPos As Integer = MatchFrom(text, i)
+			If (endPos >= 0) Return [i, endPos - i]
+			i += 1
+		}
+		Return [-1, 0]
+	} As List As Integer
+
+	IsMatch (text As String) {
+		Set r As List As Integer = Find(text, 0)
+		Return r[0] >= 0
+	} As Boolean
+
+	FindAll (text As String) {
+		Set out As List As String
+		Set i As Integer = 0
+		Set n As Integer = text.Length()
+		While (i <= n) {
+			Set r As List As Integer = Find(text, i)
+			If (r[0] < 0) Break
+			out.Add(text.Substring(r[0], r[1]))
+			If (r[1] == 0) {
+				i = r[0] + 1
+			} Else {
+				i = r[0] + r[1]
+			}
+		}
+		Return out
+	} As List As String
+
+	Replace (text As String, replacement As String) {
+		Set sb As StringBuilder
+		Set i As Integer = 0
+		Set n As Integer = text.Length()
+		While (i <= n) {
+			Set r As List As Integer = Find(text, i)
+			If (r[0] < 0) {
+				If (i < n) sb.Append(text.Substring(i, n - i))
+				Break
+			}
+			If (r[0] > i) sb.Append(text.Substring(i, r[0] - i))
+			sb.Append(replacement)
+			If (r[1] == 0) {
+				If (r[0] < n) sb.Append(text.Get(r[0]))
+				i = r[0] + 1
+			} Else {
+				i = r[0] + r[1]
+			}
+		}
+		Return sb.ToText()
+	} As String
+} As Reference

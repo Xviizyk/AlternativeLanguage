@@ -1,0 +1,4 @@
+Class Pair Of A And B {
+	Set First As Public A
+	Set Second As Public B
+}

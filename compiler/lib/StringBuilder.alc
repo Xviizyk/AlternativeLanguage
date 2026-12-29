@@ -1,0 +1,32 @@
+Use Text
+
+Class StringBuilder {
+	Set Parts As List As String
+	Set Total As Integer = 0
+
+	Append (text As String) {
+		Parts.Add(text)
+		Total += text.Length()
+		Return This
+	} As Link As StringBuilder
+
+	AppendLine (text As String) {
+		Parts.Add(text)
+		Parts.Add("\n")
+		Total += text.Length() + 1
+		Return This
+	} As Link As StringBuilder
+
+	Length () {
+		Return Total
+	} As Integer
+
+	Clear () {
+		Parts.Clear()
+		Total = 0
+	}
+
+	ToText () {
+		Return Text.Join(Parts, "")
+	} As String
+} As Reference

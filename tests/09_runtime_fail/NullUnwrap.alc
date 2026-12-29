@@ -1,0 +1,12 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains Value is Null #
+# @tags runtime_fail #
+
+Class NullUnwrap {
+	Main () {
+		Set m As Maybe Integer = Null
+		Set x As Integer = m As NotMaybe
+	}
+}

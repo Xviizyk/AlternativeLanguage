@@ -1,0 +1,1834 @@
+Use Unsafe
+Use Bits
+Use Memory
+Use AlLinux
+Use AlWindows
+Use AlDarwin
+
+Class AlRuntime {
+	Copy (from As Long, to As Long, bytes As Long) {
+		Set end As Long = from + bytes
+		If (from % 8L == 0L And to % 8L == 0L) {
+			While (from + 8L <= end) {
+				Unsafe.Store64(to, Unsafe.Load64(from))
+				from += 8L
+				to += 8L
+			}
+		}
+		While (from < end) {
+			Unsafe.Store16(to, Unsafe.Load16(from))
+			from += 2L
+			to += 2L
+		}
+	}
+
+	NewString (length As Long) {
+		Set p As Long = Unsafe.Alloc(8L + 2L * length)
+		Unsafe.Store64(p, length)
+		Return p
+	} As Long
+
+	IndexError (index As Long, limit As Long) {
+		Throw Error.Create("Index " + index As String + " is out of range (valid: 0 to " + (limit - 1L) As String + ")")
+	}
+
+	str_index_of (s As String, t As String, start As Integer) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set q As Long = Unsafe.AddressOf(t)
+		Set n As Long = Unsafe.Load64(p)
+		Set m As Long = Unsafe.Load64(q)
+		Set i As Long = start
+		If (i < 0L Or i > n) IndexError(i, n + 1L)
+		While (i + m <= n) {
+			Set at As Long = p + 8L + 2L * i
+			Set j As Long = 0L
+			While (j < m) {
+				If (Unsafe.Load16(at + 2L * j) != Unsafe.Load16(q + 8L + 2L * j)) Break
+				j += 1L
+			}
+			If (j == m) Return i As Integer
+			i += 1L
+		}
+		Return -1
+	} As Integer
+
+	str_code (s As String, i As Integer) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set at As Long = i
+		If (at < 0L Or at >= n) IndexError(at, n)
+		Return Unsafe.Load16(p + 8L + 2L * at) As Integer
+	} As Integer
+
+	Text_FromCode (code As Integer) {
+		Set r As Long = NewString(1L)
+		Unsafe.Store16(r + 8L, code)
+		Return Unsafe.AsString(r)
+	} As String
+
+	str_char (s As String, i As Integer) {
+		Return Text_FromCode(str_code(s, i))
+	} As String
+
+	str_from_bool (value As Boolean) {
+		If (value) Return "True"
+		Return "False"
+	} As String
+
+	str_from_i64 (value As Long) {
+		Set rest As Long = value
+		If (value > 0L) rest = 0L - value
+		Set length As Long = 1L
+		Set probe As Long = rest / 10L
+		While (probe != 0L) {
+			length += 1L
+			probe = probe / 10L
+		}
+		If (value < 0L) length += 1L
+		Set r As Long = NewString(length)
+		Set at As Long = r + 8L + 2L * length
+		Set more As Boolean = True
+		While (more) {
+			at -= 2L
+			Unsafe.Store16(at, 48L - rest % 10L)
+			rest = rest / 10L
+			more = rest != 0L
+		}
+		If (value < 0L) Unsafe.Store16(at - 2L, 45L)
+		Return Unsafe.AsString(r)
+	} As String
+
+	list_new () {
+		Return Unsafe.Alloc(24L)
+	} As Long
+
+	list_clear (list As Long) {
+		Set count As Long = Unsafe.Load64(list)
+		Set items As Long = Unsafe.Load64(list + 16L)
+		If (items != 0L) {
+			Set i As Long = 0L
+			While (i < count) {
+				Unsafe.Store64(items + 8L * i, 0L)
+				i += 1L
+			}
+		}
+		Unsafe.Store64(list, 0L)
+	}
+
+	list_add (list As Long, value As Long) {
+		Set count As Long = Unsafe.Load64(list)
+		Set capacity As Long = Unsafe.Load64(list + 8L)
+		Set items As Long = Unsafe.Load64(list + 16L)
+		If (count == capacity) {
+			Set oldItems As Long = items
+			capacity = capacity * 2L
+			If (capacity == 0L) capacity = 4L
+			Set bigger As Long = Unsafe.Alloc(capacity * 8L)
+			Copy(oldItems, bigger, count * 8L)
+			items = bigger
+			Unsafe.Store64(list + 16L, items)
+			Unsafe.Store64(list + 8L, capacity)
+			If (oldItems != 0L) Memory.Free(oldItems)
+		}
+		Unsafe.Store64(items + 8L * count, value)
+		Unsafe.Store64(list, count + 1L)
+	}
+
+	ItemAt (list As Long, index As Long) {
+		Set count As Long = Unsafe.Load64(list)
+		If (index < 0L Or index >= count) IndexError(index, count)
+		Return Unsafe.Load64(list + 16L) + 8L * index
+	} As Long
+
+	list_get (list As Long, index As Long) {
+		Set count As Long = Unsafe.Load64(list)
+		If (index < 0L Or index >= count) IndexError(index, count)
+		Return Unsafe.Load64(Unsafe.Load64(list + 16L) + 8L * index)
+	} As Long
+
+	list_set (list As Long, index As Long, value As Long) {
+		Unsafe.Store64(ItemAt(list, index), value)
+	}
+
+	list_insert (list As Long, index As Long, value As Long) {
+		Set count As Long = Unsafe.Load64(list)
+		If (index < 0L Or index > count) IndexError(index, count + 1L)
+		list_add(list, 0L)
+		Set first As Long = ItemAt(list, index)
+		Set at As Long = first + 8L * (count - index)
+		While (at > first) {
+			Unsafe.Store64(at, Unsafe.Load64(at - 8L))
+			at -= 8L
+		}
+		Unsafe.Store64(first, value)
+	}
+
+	list_remove_at (list As Long, index As Long) {
+		Set at As Long = ItemAt(list, index)
+		Set count As Long = Unsafe.Load64(list)
+		Set end As Long = at + 8L * (count - index - 1L)
+		While (at < end) {
+			Unsafe.Store64(at, Unsafe.Load64(at + 8L))
+			at += 8L
+		}
+		Unsafe.Store64(end, 0L)
+		Unsafe.Store64(list, count - 1L)
+	}
+
+	map_new (kind As Long) {
+		Set m As Long = Unsafe.Alloc(56L)
+		Unsafe.Store64(m + 16L, kind)
+		Return m
+	} As Long
+
+	Set HashSeed As Private Long = 2166136261L
+	Set HashSeedReady As Private Boolean = False
+
+	InitHashSeed () {
+		If (HashSeedReady) Return
+		HashSeedReady = True
+		Set s As Long = 2166136261L
+		If (System.OsName() == "Windows") {
+			s = Bits.Xor(s, AlWindows.RandomSeed())
+		} Else If (System.OsName() == "macOS") {
+			s = Bits.Xor(s, AlDarwin.RandomSeed())
+		} Else {
+			s = Bits.Xor(s, AlLinux.RandomSeed())
+		}
+		s = Bits.And(s, 4294967295L)
+		If (s == 0L) s = 2166136261L
+		HashSeed = s
+	}
+
+	Hash (m As Long, key As Long) {
+		If (Unsafe.Load64(m + 16L) != 1L) {
+			Set rest As Long = key % 1000000007L
+			If (rest < 0L) rest += 1000000007L
+			Return rest * 40503L % 1000000007L
+		}
+		Set p As Long = key + 8L
+		Set end As Long = p + 2L * Unsafe.Load64(key)
+		If (Not HashSeedReady) InitHashSeed()
+		Set h As Long = HashSeed
+		While (p < end) {
+			h = Bits.And(Bits.Xor(h, Unsafe.Load16(p)) * 16777619L, 4294967295L)
+			p += 2L
+		}
+		Return Bits.And(h, 2147483647L)
+	} As Long
+
+	SameKey (m As Long, a As Long, b As Long) {
+		If (a == b) Return True
+		If (Unsafe.Load64(m + 16L) != 1L) Return False
+		Return str_eq(Unsafe.AsString(a), Unsafe.AsString(b))
+	} As Boolean
+
+	MapEntry (m As Long, key As Long) {
+		Set size As Long = Unsafe.Load64(m + 48L)
+		If (size == 0L) Return -1L
+		Set index As Long = Unsafe.Load64(m + 40L)
+		Set keys As Long = Unsafe.Load64(m + 24L)
+		Set h As Long = Hash(m, key) % size
+		While (True) {
+			Set e As Long = Unsafe.Load64(index + 8L * h) - 1L
+			If (e < 0L) Break
+			If (SameKey(m, Unsafe.Load64(keys + 8L * e), key)) Return e
+			h = (h + 1L) % size
+		}
+		Return -1L
+	} As Long
+
+	MapIndex (m As Long, e As Long) {
+		Set size As Long = Unsafe.Load64(m + 48L)
+		Set index As Long = Unsafe.Load64(m + 40L)
+		Set h As Long = Hash(m, Unsafe.Load64(Unsafe.Load64(m + 24L) + 8L * e)) % size
+		While (Unsafe.Load64(index + 8L * h) != 0L) h = (h + 1L) % size
+		Unsafe.Store64(index + 8L * h, e + 1L)
+	}
+
+	map_put (m As Long, key As Long, value As Long) {
+		Set e As Long = MapEntry(m, key)
+		If (e >= 0L) {
+			Unsafe.Store64(Unsafe.Load64(m + 32L) + 8L * e, value)
+			Return
+		}
+		Set count As Long = Unsafe.Load64(m)
+		Set capacity As Long = Unsafe.Load64(m + 8L)
+		If (count == capacity) {
+			Set oldKeys As Long = Unsafe.Load64(m + 24L)
+			Set oldValues As Long = Unsafe.Load64(m + 32L)
+			Set oldIndex As Long = Unsafe.Load64(m + 40L)
+			capacity = capacity * 2L
+			If (capacity == 0L) capacity = 8L
+			Set keys As Long = Unsafe.Alloc(8L * capacity)
+			Set values As Long = Unsafe.Alloc(8L * capacity)
+			Copy(oldKeys, keys, 8L * count)
+			Copy(oldValues, values, 8L * count)
+			Unsafe.Store64(m + 8L, capacity)
+			Unsafe.Store64(m + 24L, keys)
+			Unsafe.Store64(m + 32L, values)
+			Unsafe.Store64(m + 48L, 2L * capacity)
+			Unsafe.Store64(m + 40L, Unsafe.Alloc(16L * capacity))
+			Set i As Long = 0L
+			While (i < count) {
+				MapIndex(m, i)
+				i += 1L
+			}
+			If (oldKeys != 0L) Memory.Free(oldKeys)
+			If (oldValues != 0L) Memory.Free(oldValues)
+			If (oldIndex != 0L) Memory.Free(oldIndex)
+		}
+		Unsafe.Store64(Unsafe.Load64(m + 24L) + 8L * count, key)
+		Unsafe.Store64(Unsafe.Load64(m + 32L) + 8L * count, value)
+		MapIndex(m, count)
+		Unsafe.Store64(m, count + 1L)
+	}
+
+	map_get (m As Long, key As Long) {
+		Set e As Long = MapEntry(m, key)
+		If (e < 0L) Throw Error.Create("Key not found")
+		Return Unsafe.Load64(Unsafe.Load64(m + 32L) + 8L * e)
+	} As Long
+
+	map_find (m As Long, key As Long) {
+		Set e As Long = MapEntry(m, key)
+		If (e < 0L) Return 0L
+		Return Unsafe.Load64(Unsafe.Load64(m + 32L) + 8L * e)
+	} As Long
+
+	map_has (m As Long, key As Long) {
+		Return MapEntry(m, key) >= 0L
+	} As Boolean
+
+	ClearIndex (m As Long) {
+		Set index As Long = Unsafe.Load64(m + 40L)
+		Set end As Long = index + 8L * Unsafe.Load64(m + 48L)
+		While (index < end) {
+			Unsafe.Store64(index, 0L)
+			index += 8L
+		}
+	}
+
+	map_clear (m As Long) {
+		Set count As Long = Unsafe.Load64(m)
+		Set keys As Long = Unsafe.Load64(m + 24L)
+		Set values As Long = Unsafe.Load64(m + 32L)
+		Set i As Long = 0L
+		While (i < count) {
+			If (keys != 0L) Unsafe.Store64(keys + 8L * i, 0L)
+			If (values != 0L) Unsafe.Store64(values + 8L * i, 0L)
+			i += 1L
+		}
+		Unsafe.Store64(m, 0L)
+		ClearIndex(m)
+	}
+
+	map_remove (m As Long, key As Long) {
+		Set e As Long = MapEntry(m, key)
+		If (e < 0L) Return False
+		Set count As Long = Unsafe.Load64(m) - 1L
+		Set keys As Long = Unsafe.Load64(m + 24L)
+		Set values As Long = Unsafe.Load64(m + 32L)
+		Set i As Long = e
+		While (i < count) {
+			Unsafe.Store64(keys + 8L * i, Unsafe.Load64(keys + 8L * i + 8L))
+			Unsafe.Store64(values + 8L * i, Unsafe.Load64(values + 8L * i + 8L))
+			i += 1L
+		}
+		Unsafe.Store64(keys + 8L * count, 0L)
+		Unsafe.Store64(values + 8L * count, 0L)
+		Unsafe.Store64(m, count)
+		ClearIndex(m)
+		i = 0L
+		While (i < count) {
+			MapIndex(m, i)
+			i += 1L
+		}
+		Return True
+	} As Boolean
+
+	map_keys (m As Long) {
+		Set result As Long = list_new()
+		Set keys As Long = Unsafe.Load64(m + 24L)
+		Set i As Long = 0L
+		While (i < Unsafe.Load64(m)) {
+			list_add(result, Unsafe.Load64(keys + 8L * i))
+			i += 1L
+		}
+		Return result
+	} As Long
+
+	map_copy (m As Long) {
+		If (m == 0L) Return 0L
+		Set result As Long = map_new(Unsafe.Load64(m + 16L))
+		Set keys As Long = Unsafe.Load64(m + 24L)
+		Set values As Long = Unsafe.Load64(m + 32L)
+		Set i As Long = 0L
+		While (i < Unsafe.Load64(m)) {
+			map_put(result, Unsafe.Load64(keys + 8L * i), Unsafe.Load64(values + 8L * i))
+			i += 1L
+		}
+		Return result
+	} As Long
+
+	Text_Join (parts As Long, separator As String) {
+		Set count As Long = Unsafe.Load64(parts)
+		Set items As Long = Unsafe.Load64(parts + 16L)
+		Set sep As Long = Unsafe.AddressOf(separator)
+		Set sepLength As Long = Unsafe.Load64(sep)
+		Set total As Long = 0L
+		Set i As Long = 0L
+		While (i < count) {
+			total += Unsafe.Load64(Unsafe.Load64(items + 8L * i))
+			i += 1L
+		}
+		If (count > 1L) total += sepLength * (count - 1L)
+		Set r As Long = NewString(total)
+		Set to As Long = r + 8L
+		i = 0L
+		While (i < count) {
+			If (i > 0L) {
+				Copy(sep + 8L, to, 2L * sepLength)
+				to += 2L * sepLength
+			}
+			Set part As Long = Unsafe.Load64(items + 8L * i)
+			Copy(part + 8L, to, 2L * Unsafe.Load64(part))
+			to += 2L * Unsafe.Load64(part)
+			i += 1L
+		}
+		Return Unsafe.AsString(r)
+	} As String
+
+	str_concat (a As String, b As String) {
+		Set p As Long = Unsafe.AddressOf(a)
+		Set q As Long = Unsafe.AddressOf(b)
+		Set na As Long = Unsafe.Load64(p)
+		Set nb As Long = Unsafe.Load64(q)
+		Set r As Long = NewString(na + nb)
+		Copy(p + 8L, r + 8L, 2L * na)
+		Copy(q + 8L, r + 8L + 2L * na, 2L * nb)
+		Return Unsafe.AsString(r)
+	} As String
+
+	str_substring (s As String, start As Integer, length As Integer) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set from As Long = start
+		Set count As Long = length
+		If (from < 0L Or from > n) IndexError(from, n + 1L)
+		If (count < 0L Or from + count > n) Throw Error.Create("Substring is out of range")
+		Set r As Long = NewString(count)
+		Copy(p + 8L + 2L * from, r + 8L, 2L * count)
+		Return Unsafe.AsString(r)
+	} As String
+
+	str_eq (a As String, b As String) {
+		Set p As Long = Unsafe.AddressOf(a)
+		Set q As Long = Unsafe.AddressOf(b)
+		If (p == q) Return True
+		Set n As Long = Unsafe.Load64(p)
+		If (n != Unsafe.Load64(q)) Return False
+		Set end As Long = p + 8L + n * 2L
+		p += 8L
+		q += 8L
+		While (p + 8L <= end) {
+			If (Unsafe.Load64(p) != Unsafe.Load64(q)) Return False
+			p += 8L
+			q += 8L
+		}
+		While (p < end) {
+			If (Unsafe.Load16(p) != Unsafe.Load16(q)) Return False
+			p += 2L
+			q += 2L
+		}
+		Return True
+	} As Boolean
+
+	str_cmp (a As String, b As String) {
+		Set p As Long = Unsafe.AddressOf(a)
+		Set q As Long = Unsafe.AddressOf(b)
+		Set na As Long = Unsafe.Load64(p)
+		Set nb As Long = Unsafe.Load64(q)
+		Set n As Long = na
+		If (nb < n) n = nb
+		Set end As Long = p + 8L + n * 2L
+		p += 8L
+		q += 8L
+		While (p < end) {
+			Set x As Long = Unsafe.Load16(p)
+			Set y As Long = Unsafe.Load16(q)
+			If (x < y) Return -1
+			If (x > y) Return 1
+			p += 2L
+			q += 2L
+		}
+		If (na < nb) Return -1
+		If (na > nb) Return 1
+		Return 0
+	} As Integer
+
+	NaN () { Return Unsafe.AsDouble(9221120237041090560L) } As Double
+	Infinity () { Return Unsafe.AsDouble(9218868437227405312L) } As Double
+	Negate (x As Double) { Return x * -1.0 } As Double
+
+	fail (code As Long) {
+		If (code == 1L) Throw Error.Create("Arithmetic overflow")
+		If (code == 2L) Throw Error.Create("Division by zero")
+		If (code == 3L) Throw Error.Create("Value is Null: cannot unwrap with 'As NotMaybe'")
+		If (code == 4L) Throw Error.Create("Key not found")
+		Throw Error.Create("Runtime error")
+	}
+
+	Math_Sqrt_D (x As Double) {
+		Return Unsafe.Sqrt(x)
+	} As Double
+
+	ArchitectureName () {
+		Set arch As Long = Unsafe.Arch()
+		If (arch == 0L) Return "x64"
+		If (arch == 1L) Return "x86"
+		If (arch == 2L) Return "arm64"
+		If (arch == 3L) Return "arm"
+		Return "riscv64"
+	} As String
+
+	Math_Floor_D (x As Double) {
+		If (x != x Or x >= 4500000000000000.0 Or x <= -4500000000000000.0) Return x
+		Set t As Double = (x As Long) As Double
+		If (t > x) Return t - 1.0
+		Return t
+	} As Double
+
+	Math_Ceil_D (x As Double) {
+		Set f As Double = Math_Floor_D(x)
+		If (f < x) Return f + 1.0
+		Return f
+	} As Double
+
+	Math_Truncate_D (x As Double) {
+		If (x < 0.0) Return Negate(Math_Floor_D(Negate(x)))
+		Return Math_Floor_D(x)
+	} As Double
+
+	Math_Round_D (x As Double) {
+		Set f As Double = Math_Floor_D(x)
+		Set d As Double = x - f
+		If (d < 0.5) Return f
+		If (d > 0.5) Return f + 1.0
+		If (Math_Floor_D(f / 2.0) * 2.0 == f) Return f
+		Return f + 1.0
+	} As Double
+
+	SinCos (x As Double, wantCos As Boolean) {
+		If (x != x Or x > 1000000000000000.0 Or x < -1000000000000000.0) Return NaN()
+		Set q As Double = Math_Floor_D(x * Unsafe.AsDouble(4603909380684499075L) + 0.5)
+		Set r As Double = x - q * Unsafe.AsDouble(4609753056924675352L) - q * Unsafe.AsDouble(4364452196894661639L)
+		Set quad As Long = ((q As Long) % 4L + 4L) % 4L
+		Set odd As Boolean = quad % 2L == 1L
+		Set cosine As Boolean = odd
+		Set negate As Boolean = quad >= 2L
+		If (wantCos) {
+			cosine = Not odd
+			negate = quad == 1L Or quad == 2L
+		}
+		Set r2 As Double = r * r
+		Set minus As Double = Negate(r2)
+		Set term As Double = 1.0
+		Set k2 As Long = 0L
+		If (Not cosine) {
+			term = r
+			k2 = 1L
+		}
+		Set sum As Double = term
+		For (k As Integer In Range(1, 11)) {
+			term = term * (minus / (((k2 + 1L) * (k2 + 2L)) As Double))
+			sum = sum + term
+			k2 += 2L
+		}
+		If (negate) Return Negate(sum)
+		Return sum
+	} As Double
+
+	Math_Sin_D (x As Double) { Return SinCos(x, False) } As Double
+	Math_Cos_D (x As Double) { Return SinCos(x, True) } As Double
+	Math_Tan_D (x As Double) { Return SinCos(x, False) / SinCos(x, True) } As Double
+
+	Math_Exp_D (x As Double) {
+		If (x != x) Return x
+		If (x > Unsafe.AsDouble(4649454506724284170L)) Return Infinity()
+		If (x < Unsafe.AsDouble(-4573605972515645030L)) Return 0.0
+		Set k As Double = Math_Floor_D(x / Unsafe.AsDouble(4604418534313441775L) + 0.5)
+		Set r As Double = x - k * Unsafe.AsDouble(4604418534311723008L) - k * Unsafe.AsDouble(4461442080421002358L)
+		Set term As Double = 1.0
+		Set sum As Double = 1.0
+		For (i As Integer In Range(1, 17)) {
+			term = term * (r / (i As Double))
+			sum = sum + term
+		}
+		Set ki As Long = k As Long
+		While (ki > 1000L) {
+			sum = sum * Unsafe.AsDouble(2023L * 4503599627370496L)
+			ki -= 1000L
+		}
+		While (ki < -1000L) {
+			sum = sum * Unsafe.AsDouble(23L * 4503599627370496L)
+			ki += 1000L
+		}
+		Return sum * Unsafe.AsDouble((1023L + ki) * 4503599627370496L)
+	} As Double
+
+	Math_Log_D (x As Double) {
+		If (x != x Or x < 0.0) Return NaN()
+		If (x == 0.0) Return Negate(Infinity())
+		If (x == Infinity()) Return x
+		Set bits As Long = Unsafe.DoubleBits(x)
+		Set e As Long = bits / 4503599627370496L
+		If (e == 0L) {
+			bits = Unsafe.DoubleBits(x * Unsafe.AsDouble(4850376798678024192L))
+			e = bits / 4503599627370496L - 54L
+		}
+		e -= 1023L
+		Set m As Double = Unsafe.AsDouble(bits % 4503599627370496L + 1023L * 4503599627370496L)
+		If (m > Unsafe.AsDouble(4609047870845172685L)) {
+			m = m / 2.0
+			e += 1L
+		}
+		Set f As Double = (m - 1.0) / (m + 1.0)
+		Set f2 As Double = f * f
+		Set term As Double = f
+		Set sum As Double = f
+		Set k As Long = 3L
+		While (k <= 31L) {
+			term = term * f2
+			sum = sum + term / (k As Double)
+			k += 2L
+		}
+		Set n As Double = e As Double
+		Return n * Unsafe.AsDouble(4604418534311723008L) + (n * Unsafe.AsDouble(4461442080421002358L) + 2.0 * sum)
+	} As Double
+
+	Math_Log10_D (x As Double) {
+		Set r As Double = Math_Log_D(x) / Unsafe.AsDouble(4612367379483415830L)
+		Set n As Double = Math_Floor_D(r + 0.5)
+		If (n - r < Unsafe.AsDouble(4472406533629990549L) And r - n < Unsafe.AsDouble(4472406533629990549L)) {
+			If (Math_Pow_D(10.0, n) == x) Return n
+		}
+		Return r
+	} As Double
+
+	Math_Atan_D (value As Double) {
+		Set x As Double = value
+		If (x != x) Return x
+		Set negative As Boolean = x < 0.0
+		If (negative) x = Negate(x)
+		Set inverse As Boolean = x > 1.0
+		If (inverse) x = 1.0 / x
+		For (i As Integer In Range(2)) x = x / (1.0 + Math.Sqrt(1.0 + x * x))
+		Set minus As Double = Negate(x * x)
+		Set term As Double = x
+		Set sum As Double = x
+		Set k As Long = 3L
+		While (k <= 27L) {
+			term = term * minus
+			sum = sum + term / (k As Double)
+			k += 2L
+		}
+		sum = sum * 4.0
+		If (inverse) sum = Unsafe.AsDouble(4609753056924675352L) - sum
+		If (negative) Return Negate(sum)
+		Return sum
+	} As Double
+
+	Math_Atan2_D (y As Double, x As Double) {
+		If (x != x Or y != y) Return NaN()
+		If (x > 0.0) Return Math_Atan_D(y / x)
+		If (x < 0.0) {
+			If (y >= 0.0) Return Math_Atan_D(y / x) + Unsafe.AsDouble(4614256656552045848L)
+			Return Math_Atan_D(y / x) - Unsafe.AsDouble(4614256656552045848L)
+		}
+		If (y > 0.0) Return Unsafe.AsDouble(4609753056924675352L)
+		If (y < 0.0) Return Negate(Unsafe.AsDouble(4609753056924675352L))
+		Return 0.0
+	} As Double
+
+	Math_Asin_D (x As Double) {
+		If (x > 1.0 Or x < -1.0) Return NaN()
+		Return Math_Atan2_D(x, Math.Sqrt(1.0 - x * x))
+	} As Double
+
+	Math_Acos_D (x As Double) {
+		If (x > 1.0 Or x < -1.0) Return NaN()
+		Return Math_Atan2_D(Math.Sqrt(1.0 - x * x), x)
+	} As Double
+
+	Math_Pow_D (x As Double, y As Double) {
+		If (y == 0.0) Return 1.0
+		If (x != x Or y != y) Return NaN()
+		If (Math_Floor_D(y) == y And y >= -2048.0 And y <= 2048.0) {
+			Set n As Long = y As Long
+			Set inverse As Boolean = n < 0L
+			If (inverse) n = 0L - n
+			Set r As Double = 1.0
+			Set b As Double = x
+			While (n > 0L) {
+				If (n % 2L == 1L) r = r * b
+				b = b * b
+				n = n / 2L
+			}
+			If (inverse) Return 1.0 / r
+			Return r
+		}
+		If (x < 0.0) Return NaN()
+		If (x == 0.0) {
+			If (y > 0.0) Return 0.0
+			Return Infinity()
+		}
+		If (y == 0.5) Return Math.Sqrt(x)
+		If (y == -0.5) Return 1.0 / Math.Sqrt(x)
+		Return Math_Exp_D(y * Math_Log_D(x))
+	} As Double
+
+
+
+	PowerOfTen (n As Long) {
+		Set v As Double = 1L As Double
+		Set ten As Double = 10L As Double
+		For (i As Integer In Range(n As Integer)) v = v * ten
+		Return v
+	} As Double
+
+	Parse (s As String, ok As Long) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		p += 8L
+		Set i As Long = 0L
+		Set zero As Double = 0L As Double
+		Unsafe.Store64(ok, 0L)
+		Set negative As Boolean = False
+		If (i < n) {
+			Set sign As Long = Unsafe.Load16(p)
+			If (sign == 45L Or sign == 43L) {
+				negative = sign == 45L
+				i += 1L
+			}
+		}
+		Set high As Long = 0L
+		Set last As Long = -1L
+		Set digits As Long = 0L
+		Set exp10 As Long = 0L
+		Set any As Boolean = False
+		Set point As Boolean = False
+		While (i < n) {
+			Set c As Long = Unsafe.Load16(p + 2L * i)
+			If (c == 46L And Not point) {
+				point = True
+				i += 1L
+				Continue
+			}
+			If (c < 48L Or c > 57L) Break
+			any = True
+			If (digits < 19L) {
+				If (digits < 18L) high = high * 10L + (c - 48L)
+				If (digits == 18L) last = c - 48L
+				If (high != 0L) digits += 1L
+				If (point) exp10 -= 1L
+			} Else If (Not point) {
+				exp10 += 1L
+			}
+			i += 1L
+		}
+		If (Not any) Return zero
+		If (i < n) {
+			Set e As Long = Unsafe.Load16(p + 2L * i)
+			If (e == 101L Or e == 69L) {
+				i += 1L
+				Set down As Boolean = False
+				Set value As Long = 0L
+				Set seen As Boolean = False
+				If (i < n) {
+					Set sign As Long = Unsafe.Load16(p + 2L * i)
+					If (sign == 45L Or sign == 43L) {
+						down = sign == 45L
+						i += 1L
+					}
+				}
+				While (i < n) {
+					Set c As Long = Unsafe.Load16(p + 2L * i)
+					If (c < 48L Or c > 57L) Break
+					seen = True
+					If (value < 100000L) value = value * 10L + (c - 48L)
+					i += 1L
+				}
+				If (Not seen) Return zero
+				If (down) exp10 -= value
+				If (Not down) exp10 += value
+			}
+		}
+		If (i != n) Return zero
+		Set v As Double = high As Double
+		If (last >= 0L) {
+			If (high < 922337203685477580L Or (high == 922337203685477580L And last <= 7L)) {
+				v = (high * 10L + last) As Double
+			} Else {
+				Set half As Long = high * 5L + last / 2L
+				If (last % 2L == 1L And half % 2L == 0L) half += 1L
+				v = (half As Double) * (2L As Double)
+			}
+		}
+		If (high != 0L) {
+			Set huge As Double = Unsafe.AsDouble(4936209963552724370L)
+			If (exp10 >= 0L) {
+				While (exp10 > 22L) {
+					v = v * huge
+					exp10 -= 22L
+					If (v > Unsafe.AsDouble(9214871658872686752L)) {
+						v = Infinity()
+						exp10 = 0L
+					}
+				}
+				v = v * PowerOfTen(exp10)
+			} Else {
+				While (exp10 < -22L) {
+					v = v / huge
+					exp10 += 22L
+					If (v < Unsafe.AsDouble(118622047889322841L)) Break
+				}
+				If (exp10 < -22L) {
+					v = 0L As Double
+				} Else If (exp10 < 0L) {
+					v = v / PowerOfTen(0L - exp10)
+				}
+			}
+		}
+		Unsafe.Store64(ok, 1L)
+		If (negative) {
+			Set bits As Long = Unsafe.DoubleBits(v)
+			If (bits < 0L) Return Unsafe.AsDouble(bits + 9223372036854775807L + 1L)
+			Return Unsafe.AsDouble(bits - 9223372036854775807L - 1L)
+		}
+		Return v
+	} As Double
+
+	Set ParseOkBuf As Private Long = 0L
+
+	f_parse (s As String) {
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlRuntime.ParseOkBuf == 0L) AlRuntime.ParseOkBuf = Unsafe.Alloc(8L)
+		Set v As Double = Parse(s, AlRuntime.ParseOkBuf)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return v
+	} As Double
+
+	f_parse32 (s As String) {
+		Set v As Float = f_parse(s) As Float
+		Return v As Double
+	} As Double
+
+	str_to_f64 (s As String) {
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlRuntime.ParseOkBuf == 0L) AlRuntime.ParseOkBuf = Unsafe.Alloc(8L)
+		Set ok As Long = AlRuntime.ParseOkBuf
+		Set v As Double = Parse(s, ok)
+		Set good As Long = Unsafe.Load64(ok)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		If (good == 0L) Throw Error.Create("Cannot convert '" + s + "' to a number")
+		Return v
+	} As Double
+
+	str_to_f32 (s As String) {
+		Set v As Float = str_to_f64(s) As Float
+		Return v As Double
+	} As Double
+
+	Set Work As Private Long = 0L
+
+	BigCopy (to As Long, from As Long) {
+		Copy(from, to, 8L + 8L * Unsafe.Load64(from))
+	}
+
+	BigSet (a As Long, v As Long) {
+		Set n As Long = 0L
+		While (v > 0L) {
+			n += 1L
+			Unsafe.Store64(a + 8L * n, v % 4294967296L)
+			v = v / 4294967296L
+		}
+		Unsafe.Store64(a, n)
+	}
+
+	BigTimes (a As Long, m As Long) {
+		Set n As Long = Unsafe.Load64(a)
+		Set carry As Long = 0L
+		Set at As Long = a + 8L
+		For (i As Integer In Range(n As Integer)) {
+			Set t As Long = Unsafe.Load64(at) * m + carry
+			Unsafe.Store64(at, t)
+			carry = Unsafe.Load32(at + 4L)
+			Unsafe.Store32(at + 4L, 0L)
+			at += 8L
+		}
+		If (carry != 0L) {
+			Unsafe.Store64(at, carry)
+			Unsafe.Store64(a, n + 1L)
+		}
+	}
+
+	BigShift (a As Long, bits As Long) {
+		If (Unsafe.Load64(a) == 0L) Return
+		Set limbs As Long = 0L
+		Set rest As Long = bits
+		While (rest >= 32L) {
+			limbs += 1L
+			rest -= 32L
+		}
+		Set factor As Long = 1L
+		For (i As Integer In Range(rest As Integer)) factor += factor
+		BigTimes(a, factor)
+		If (limbs > 0L) {
+			Set i As Long = Unsafe.Load64(a)
+			While (i >= 1L) {
+				Unsafe.Store64(a + 8L * (i + limbs), Unsafe.Load64(a + 8L * i))
+				i -= 1L
+			}
+			i = 1L
+			While (i <= limbs) {
+				Unsafe.Store64(a + 8L * i, 0L)
+				i += 1L
+			}
+			Unsafe.Store64(a, Unsafe.Load64(a) + limbs)
+		}
+	}
+
+	BigCompare (a As Long, b As Long) {
+		Set n As Long = Unsafe.Load64(a)
+		Set m As Long = Unsafe.Load64(b)
+		If (n > m) Return 1
+		If (n < m) Return -1
+		While (n >= 1L) {
+			Set x As Long = Unsafe.Load64(a + 8L * n)
+			Set y As Long = Unsafe.Load64(b + 8L * n)
+			If (x > y) Return 1
+			If (x < y) Return -1
+			n -= 1L
+		}
+		Return 0
+	} As Integer
+
+	BigAdd (a As Long, b As Long) {
+		Set na As Long = Unsafe.Load64(a)
+		Set nb As Long = Unsafe.Load64(b)
+		Set n As Long = na
+		If (nb > n) n = nb
+		Set carry As Long = 0L
+		Set i As Long = 1L
+		While (i <= n) {
+			Set t As Long = carry
+			If (i <= na) t += Unsafe.Load64(a + 8L * i)
+			If (i <= nb) t += Unsafe.Load64(b + 8L * i)
+			Unsafe.Store64(a + 8L * i, t)
+			carry = Unsafe.Load32(a + 8L * i + 4L)
+			Unsafe.Store32(a + 8L * i + 4L, 0L)
+			i += 1L
+		}
+		If (carry != 0L) {
+			n += 1L
+			Unsafe.Store64(a + 8L * n, carry)
+		}
+		Unsafe.Store64(a, n)
+	}
+
+	BigSubtract (a As Long, b As Long) {
+		Set n As Long = Unsafe.Load64(a)
+		Set nb As Long = Unsafe.Load64(b)
+		Set borrow As Long = 0L
+		Set i As Long = 1L
+		While (i <= n) {
+			Set t As Long = Unsafe.Load64(a + 8L * i) - borrow
+			If (i <= nb) t -= Unsafe.Load64(b + 8L * i)
+			borrow = 0L
+			If (t < 0L) {
+				t += 4294967296L
+				borrow = 1L
+			}
+			Unsafe.Store64(a + 8L * i, t)
+			i += 1L
+		}
+		While (n > 0L) {
+			If (Unsafe.Load64(a + 8L * n) != 0L) Break
+			n -= 1L
+		}
+		Unsafe.Store64(a, n)
+	}
+
+	Dragon (f As Long, e As Long, p As Long, emin As Long, out As Long, kout As Long) {
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (AlRuntime.Work == 0L) AlRuntime.Work = Unsafe.Alloc(6L * 512L)
+		Set r As Long = AlRuntime.Work
+		Set s As Long = r + 512L
+		Set mp As Long = s + 512L
+		Set mm As Long = mp + 512L
+		Set t As Long = mm + 512L
+		Set r2 As Long = t + 512L
+		Set even As Boolean = f % 2L == 0L
+		Set hidden As Long = 1L
+		For (i As Integer In Range((p - 1L) As Integer)) hidden = hidden * 2L
+		BigSet(r, f)
+		If (e >= 0L) {
+			If (f != hidden) {
+				BigShift(r, e + 1L)
+				BigSet(s, 2L)
+				BigSet(mp, 1L)
+				BigShift(mp, e)
+				BigCopy(mm, mp)
+			} Else {
+				BigShift(r, e + 2L)
+				BigSet(s, 4L)
+				BigSet(mp, 1L)
+				BigShift(mp, e + 1L)
+				BigSet(mm, 1L)
+				BigShift(mm, e)
+			}
+		} Else {
+			If (e == emin Or f != hidden) {
+				BigShift(r, 1L)
+				BigSet(s, 1L)
+				BigShift(s, 1L - e)
+				BigSet(mp, 1L)
+				BigSet(mm, 1L)
+			} Else {
+				BigShift(r, 2L)
+				BigSet(s, 1L)
+				BigShift(s, 2L - e)
+				BigSet(mp, 2L)
+				BigSet(mm, 1L)
+			}
+		}
+		Set length As Long = 0L
+		Set power As Long = 1L
+		While (power <= f) {
+			length += 1L
+			power += power
+		}
+		Set y As Double = ((e + length - 1L) As Double) * Unsafe.AsDouble(4599094494223104510L) - Unsafe.AsDouble(4472406533629990549L)
+		Set k As Long = y As Long
+		If ((k As Double) < y) k += 1L
+		If (k >= 0L) {
+			For (i As Integer In Range(k As Integer)) BigTimes(s, 10L)
+		} Else {
+			For (i As Integer In Range((0L - k) As Integer)) {
+				BigTimes(r, 10L)
+				BigTimes(mp, 10L)
+				BigTimes(mm, 10L)
+			}
+		}
+		BigCopy(t, r)
+		BigAdd(t, mp)
+		Set c As Integer = BigCompare(t, s)
+		If (c > 0 Or (even And c == 0)) {
+			k += 1L
+		} Else {
+			BigTimes(r, 10L)
+			BigTimes(mp, 10L)
+			BigTimes(mm, 10L)
+		}
+		Set n As Long = 0L
+		While (True) {
+			Set d As Long = 0L
+			While (BigCompare(r, s) >= 0) {
+				BigSubtract(r, s)
+				d += 1L
+			}
+			Set c1 As Integer = BigCompare(r, mm)
+			Set low As Boolean = c1 < 0 Or (even And c1 == 0)
+			BigCopy(t, r)
+			BigAdd(t, mp)
+			Set c2 As Integer = BigCompare(t, s)
+			Set up As Boolean = c2 > 0 Or (even And c2 == 0)
+			If (Not low And Not up And n < 24L) {
+				Unsafe.Store16(out + 2L * n, 48L + d)
+				n += 1L
+				BigTimes(r, 10L)
+				BigTimes(mp, 10L)
+				BigTimes(mm, 10L)
+				Continue
+			}
+			If (up And Not low) d += 1L
+			If (low == up) {
+				BigCopy(r2, r)
+				BigShift(r2, 1L)
+				If (BigCompare(r2, s) >= 0) d += 1L
+			}
+			Unsafe.Store16(out + 2L * n, 48L + d)
+			n += 1L
+			Break
+		}
+		Unsafe.Store64(kout, k)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Return n
+	} As Long
+
+	Append (at As Long, c As Long) {
+		Unsafe.Store16(at, c)
+		Return at + 2L
+	} As Long
+
+	FormatFloat (value As Double, single As Boolean) {
+		Set bits As Long = Unsafe.DoubleBits(value)
+		Set negative As Boolean = bits < 0L
+		If (negative) bits = bits + 9223372036854775807L + 1L
+		Set two52 As Long = 4503599627370496L
+		Set ex As Long = bits / two52
+		Set f As Long = bits % two52
+		If (ex == 2047L) {
+			If (f != 0L) Return "NaN"
+			If (negative) Return "-Infinity"
+			Return "Infinity"
+		}
+		If (ex != 0L) f += two52
+		Set e As Long = ex - 1075L
+		If (ex == 0L) e = -1074L
+		Set p As Long = 53L
+		Set emin As Long = -1074L
+		If (single And f != 0L) {
+			p = 24L
+			emin = -149L
+			Set drop As Long = 29L
+			If (e + 29L < -149L) drop = -149L - e
+			For (i As Integer In Range(drop As Integer)) f = f / 2L
+			e += drop
+		}
+		Set buffer As Long = Unsafe.Alloc(8L + 128L)
+		Set start As Long = buffer + 8L
+		Set to As Long = start
+		If (negative) to = Append(to, 45L)
+		If (f == 0L) {
+			to = Append(to, 48L)
+		} Else {
+			Set digits As Long = Unsafe.Alloc(64L)
+			Set kout As Long = Unsafe.Alloc(8L)
+			Set n As Long = Dragon(f, e, p, emin, digits, kout)
+			Set sci As Long = Unsafe.Load64(kout) - 1L
+			Set i As Long = 0L
+			If (sci >= 15L Or sci < -4L) {
+				to = Append(to, Unsafe.Load16(digits))
+				If (n > 1L) to = Append(to, 46L)
+				i = 1L
+				While (i < n) {
+					to = Append(to, Unsafe.Load16(digits + 2L * i))
+					i += 1L
+				}
+				to = Append(to, 69L)
+				Set a As Long = sci
+				If (sci < 0L) {
+					to = Append(to, 45L)
+					a = 0L - sci
+				} Else {
+					to = Append(to, 43L)
+				}
+				If (a >= 100L) to = Append(to, 48L + a / 100L)
+				to = Append(to, 48L + a / 10L % 10L)
+				to = Append(to, 48L + a % 10L)
+			} Else If (sci >= 0L) {
+				While (i <= sci) {
+					Set c As Long = 48L
+					If (i < n) c = Unsafe.Load16(digits + 2L * i)
+					to = Append(to, c)
+					i += 1L
+				}
+				If (n > sci + 1L) {
+					to = Append(to, 46L)
+					While (i < n) {
+						to = Append(to, Unsafe.Load16(digits + 2L * i))
+						i += 1L
+					}
+				}
+			} Else {
+				to = Append(to, 48L)
+				to = Append(to, 46L)
+				While (i < 0L - sci - 1L) {
+					to = Append(to, 48L)
+					i += 1L
+				}
+				i = 0L
+				While (i < n) {
+					to = Append(to, Unsafe.Load16(digits + 2L * i))
+					i += 1L
+				}
+			}
+		}
+		Unsafe.Store64(buffer, (to - start) / 2L)
+		Return Unsafe.AsString(buffer)
+	} As String
+
+	str_from_f64 (value As Double) {
+		Return FormatFloat(value, False)
+	} As String
+
+	str_from_f32 (value As Double) {
+		Set v As Float = value As Float
+		Return FormatFloat(v As Double, True)
+	} As String
+
+
+	PutCode (to As Long, c As Long) {
+		If (c < 128L) {
+			Unsafe.Store8(to, c)
+			Return to + 1L
+		}
+		If (c < 2048L) {
+			Unsafe.Store8(to, 192L + c / 64L)
+			Unsafe.Store8(to + 1L, 128L + c % 64L)
+			Return to + 2L
+		}
+		If (c < 65536L) {
+			Unsafe.Store8(to, 224L + c / 4096L)
+			Unsafe.Store8(to + 1L, 128L + c / 64L % 64L)
+			Unsafe.Store8(to + 2L, 128L + c % 64L)
+			Return to + 3L
+		}
+		Unsafe.Store8(to, 240L + c / 262144L)
+		Unsafe.Store8(to + 1L, 128L + c / 4096L % 64L)
+		Unsafe.Store8(to + 2L, 128L + c / 64L % 64L)
+		Unsafe.Store8(to + 3L, 128L + c % 64L)
+		Return to + 4L
+	} As Long
+
+	FromUtf8 (bytes As Long, n As Long) {
+		Set r As Long = 0L
+		For (pass As Integer In Range(2)) {
+			Set units As Long = 0L
+			Set i As Long = 0L
+			While (i < n) {
+				Set c As Long = Unsafe.Load8(bytes + i)
+				Set extra As Long = 0L
+				Set minCp As Long = 0L
+				If (c >= 194L And c < 224L) {
+					c = c % 32L
+					extra = 1L
+					minCp = 128L
+				} Else If (c >= 224L And c < 240L) {
+					c = c % 16L
+					extra = 2L
+					minCp = 2048L
+				} Else If (c >= 240L And c < 245L) {
+					c = c % 8L
+					extra = 3L
+					minCp = 65536L
+				} Else If (c >= 128L) {
+					c = 65533L
+				}
+				i += 1L
+				Set badUtf8 As Boolean = False
+				While (extra > 0L) {
+					Set next As Long = 0L
+					If (i < n) next = Unsafe.Load8(bytes + i)
+					If (next < 128L Or next >= 192L) {
+						badUtf8 = True
+						Break
+					}
+					c = c * 64L + next % 64L
+					i += 1L
+					extra -= 1L
+				}
+				If (badUtf8 Or c < minCp Or c > 1114111L Or (c >= 55296L And c <= 57343L)) c = 65533L
+				If (c >= 65536L) {
+					c -= 65536L
+					If (pass == 1) {
+						Unsafe.Store16(r + 8L + 2L * units, 55296L + c / 1024L)
+						Unsafe.Store16(r + 10L + 2L * units, 56320L + c % 1024L)
+					}
+					units += 2L
+				} Else {
+					If (pass == 1) Unsafe.Store16(r + 8L + 2L * units, c)
+					units += 1L
+				}
+			}
+			If (pass == 0) {
+				r = Unsafe.Alloc(8L + 2L * units)
+				Unsafe.Store64(r, units)
+			}
+		}
+		Return Unsafe.AsString(r)
+	} As String
+
+	Text_Utf8Length (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set end As Long = p + 8L + 2L * Unsafe.Load64(p)
+		p += 8L
+		Set total As Long = 0L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					p += 2L
+					total += 4L
+					Continue
+				}
+				total += 3L
+				Continue
+			}
+			If (c < 128L) {
+				total += 1L
+			} Else If (c < 2048L) {
+				total += 2L
+			} Else {
+				total += 3L
+			}
+		}
+		Return total As Integer
+	} As Integer
+
+	Bits_Count (a As Integer) {
+		Set v As Long = Bits.And(a As Long, 4294967295L)
+		Set c As Integer = 0
+		While (v != 0L) {
+			c += Bits.And(v, 1L) As Integer
+			v = Bits.ShiftRight(v, 1)
+		}
+		Return c
+	} As Integer
+
+	PrintTrace () {
+		Set arch As Long = Unsafe.Arch()
+		If (arch != 0L And arch != 2L) Return
+		Set fpAddr As Long = Unsafe.LastFpAddr()
+		Set tab As Long = Unsafe.FnTableAddr()
+		If (fpAddr == 0L Or tab == 0L) Return
+		Set fp As Long = Unsafe.Load64(fpAddr)
+		Set depth As Integer = 0
+		Set prevFp As Long = 0L
+		While (fp != 0L And depth < 32) {
+			If (prevFp != 0L And (fp <= prevFp Or fp - prevFp > 67108864L)) Break
+			Set retAddr As Long = Unsafe.Load64(fp + 8L)
+			If (retAddr == 0L) Break
+			Set bestAddr As Long = 0L
+			Set bestName As Long = 0L
+			Set ti As Long = 0L
+			While (True) {
+				Set fa As Long = Unsafe.Load64(tab + ti * 16L)
+				If (fa == 0L) Break
+				If (fa <= retAddr And fa > bestAddr) {
+					bestAddr = fa
+					bestName = Unsafe.Load64(tab + ti * 16L + 8L)
+				}
+				ti += 1L
+			}
+			If (bestName != 0L And retAddr - bestAddr < 1048576L) {
+				Terminal.ErrLine("  at " + Unsafe.AsString(bestName))
+			}
+			prevFp = fp
+			fp = Unsafe.Load64(fp)
+			depth += 1
+		}
+	}
+
+	unhandled (obj As Long) {
+		Set msgAddr As Long = Unsafe.Load64(obj + 8L)
+		Terminal.Err("Unhandled error: ")
+		If (msgAddr != 0L) {
+			Terminal.ErrLine(Unsafe.AsString(msgAddr))
+		} Else {
+			Terminal.ErrLine("")
+		}
+		PrintTrace()
+		System.Exit(1)
+	}
+
+	shl64 (a As Long, n As Long) {
+		Set k As Integer = Bits.And(n, 63L) As Integer
+		Set v As Long = a
+		Set signBit As Long = -9223372036854775807L - 1L
+		Set bit62 As Long = 4611686018427387904L
+		Set mask62 As Long = 4611686018427387903L
+		While (k > 0) {
+			Set nextSign As Long = 0L
+			If (Bits.And(v, bit62) != 0L) nextSign = signBit
+			Set low62 As Long = Bits.And(v, mask62)
+			v = Bits.Or(low62 + low62, nextSign)
+			k -= 1
+		}
+		Return v
+	} As Long
+
+	shr64 (a As Long, n As Long) {
+		Set k As Integer = Bits.And(n, 63L) As Integer
+		If (k == 0) Return a
+		Set signBit As Long = -9223372036854775807L - 1L
+		Set bit62 As Long = 4611686018427387904L
+		Set src As Long = 1L
+		For (i As Integer In Range(k)) {
+			If (Bits.And(src, bit62) != 0L) {
+				src = signBit
+			} Else {
+				src = src + src
+			}
+		}
+		Set dst As Long = 1L
+		Set res As Long = 0L
+		For (i As Integer In Range(k, 64)) {
+			If (Bits.And(a, src) != 0L) res = Bits.Or(res, dst)
+			If (i < 63) {
+				If (Bits.And(src, bit62) != 0L) {
+					src = signBit
+				} Else {
+					src = src + src
+				}
+				dst = dst + dst
+			}
+		}
+		Return res
+	} As Long
+
+	sar64 (a As Long, n As Long) {
+		Set k As Integer = Bits.And(n, 63L) As Integer
+		If (k == 0) Return a
+		Set res As Long = shr64(a, k As Long)
+		If (a < 0L) {
+			Set fill As Long = -1L
+			For (i As Integer In Range(64 - k)) fill = fill + fill
+			res = Bits.Or(res, fill)
+		}
+		Return res
+	} As Long
+
+	mul_checked (a As Long, b As Long) {
+		If (a == 0L Or b == 0L) Return 0L
+		Set minLong As Long = -9223372036854775807L - 1L
+		If (a == minLong) {
+			If (b == 1L) Return minLong
+			fail(1L)
+		}
+		If (b == minLong) {
+			If (a == 1L) Return minLong
+			fail(1L)
+		}
+		Set neg As Boolean = (a < 0L) != (b < 0L)
+		Set ua As Long = a
+		If (ua < 0L) ua = 0L - ua
+		Set ub As Long = b
+		If (ub < 0L) ub = 0L - ub
+		If (ua >= 4294967296L And ub >= 4294967296L) fail(1L)
+		If (ub > ua) {
+			Set tmp As Long = ua
+			ua = ub
+			ub = tmp
+		}
+		Set maxPos As Long = 9223372036854775807L
+		Set res As Long = 0L
+		While (ub > 0L) {
+			If (Bits.And(ub, 1L) != 0L) {
+				If (ua > maxPos - res) {
+					If (neg And ua - 1L == maxPos - res) Return minLong
+					fail(1L)
+				}
+				res += ua
+			}
+			ub = shr64(ub, 1L)
+			If (ub != 0L) {
+				If (ua >= 4611686018427387904L) {
+					If (neg And ub == 1L And ua == 4611686018427387904L And res == 0L) Return minLong
+					fail(1L)
+				}
+				ua = ua + ua
+			}
+		}
+		If (neg) Return 0L - res
+		Return res
+	} As Long
+
+	DivModPos (ua As Long, ub As Long, wantMod As Boolean) {
+		If (ua < ub) {
+			If (wantMod) Return ua
+			Return 0L
+		}
+		Set q As Long = 0L
+		Set r As Long = 0L
+		Set bit62 As Long = 4611686018427387904L
+		Set probe As Long = bit62
+		Set i As Integer = 62
+		While (i > 0 And Bits.And(ua, probe) == 0L) {
+			probe = shr64(probe, 1L)
+			i -= 1
+		}
+		While (i >= 0) {
+			Set inBit As Long = 0L
+			If (Bits.And(ua, probe) != 0L) inBit = 1L
+			If (r >= bit62) {
+				r = (r - ub) + r + inBit
+				q = Bits.Or(q, probe)
+			} Else {
+				r = r + r + inBit
+				If (r >= ub) {
+					r -= ub
+					q = Bits.Or(q, probe)
+				}
+			}
+			probe = shr64(probe, 1L)
+			i -= 1
+		}
+		If (wantMod) Return r
+		Return q
+	} As Long
+
+	DivMod (a As Long, b As Long, wantMod As Boolean) {
+		If (b == 0L) fail(2L)
+		If (b == 1L) {
+			If (wantMod) Return 0L
+			Return a
+		}
+		Set minLong As Long = -9223372036854775807L - 1L
+		If (b == -1L) {
+			If (wantMod) Return 0L
+			If (a == minLong) fail(1L)
+			Return 0L - a
+		}
+		If (b == minLong) {
+			If (a == minLong) {
+				If (wantMod) Return 0L
+				Return 1L
+			}
+			If (wantMod) Return a
+			Return 0L
+		}
+		Set ub As Long = b
+		If (ub < 0L) ub = 0L - ub
+		Set negA As Boolean = a < 0L
+		Set negQ As Boolean = negA != (b < 0L)
+		Set q As Long = 0L
+		Set r As Long = 0L
+		If (a == minLong) {
+			Set t As Long = 9223372036854775807L - ub + 1L
+			q = DivModPos(t, ub, False) + 1L
+			r = DivModPos(t, ub, True)
+		} Else {
+			Set ua As Long = a
+			If (negA) ua = 0L - ua
+			q = DivModPos(ua, ub, False)
+			r = DivModPos(ua, ub, True)
+		}
+		If (wantMod) {
+			If (negA) Return 0L - r
+			Return r
+		}
+		If (negQ) Return 0L - q
+		Return q
+	} As Long
+
+	div_checked (a As Long, b As Long) {
+		Return DivMod(a, b, False)
+	} As Long
+
+	mod_checked (a As Long, b As Long) {
+		Return DivMod(a, b, True)
+	} As Long
+
+	l2d (a As Long) {
+		If (a == 0L) Return 0L
+		Set minLong As Long = -9223372036854775807L - 1L
+		If (a == minLong) Return -4332462841530417152L
+		Set neg As Boolean = a < 0L
+		Set u As Long = a
+		If (neg) u = 0L - u
+		Set e As Long = 62L
+		Set bit As Long = 4611686018427387904L
+		While (Bits.And(u, bit) == 0L) {
+			bit = shr64(bit, 1L)
+			e -= 1L
+		}
+		Set mant As Long = 0L
+		If (e <= 52L) {
+			mant = shl64(u, 52L - e)
+		} Else {
+			Set shift As Long = e - 52L
+			mant = shr64(u, shift)
+			Set half As Long = shl64(1L, shift - 1L)
+			Set rem As Long = Bits.And(u, shl64(1L, shift) - 1L)
+			If (rem > half Or (rem == half And Bits.And(mant, 1L) != 0L)) {
+				mant += 1L
+				If (mant == 9007199254740992L) {
+					mant = 4503599627370496L
+					e += 1L
+				}
+			}
+		}
+		mant = Bits.And(mant, 4503599627370495L)
+		Set bits As Long = Bits.Or(shl64(1023L + e, 52L), mant)
+		If (neg) bits = Bits.Or(bits, minLong)
+		Return bits
+	} As Long
+
+	d2l (a As Long) {
+		Set minLong As Long = -9223372036854775807L - 1L
+		Set absBits As Long = Bits.And(a, 9223372036854775807L)
+		Set ex As Long = shr64(absBits, 52L)
+		Set e As Long = ex - 1023L
+		If (e < 0L) Return 0L
+		If (e >= 63L) Return minLong
+		Set frac As Long = Bits.And(absBits, 4503599627370495L)
+		Set mant As Long = Bits.Or(frac, 4503599627370496L)
+		Set v As Long = 0L
+		If (e >= 52L) {
+			v = shl64(mant, e - 52L)
+		} Else {
+			v = shr64(mant, 52L - e)
+		}
+		If (a < 0L) Return 0L - v
+		Return v
+	} As Long
+
+	CStrLen (p As Long) {
+		Set n As Long = 0L
+		While (Unsafe.Load8(p + n) != 0L) n += 1L
+		Return n
+	} As Long
+
+	ToUtf8 (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set end As Long = p + 8L + 2L * n
+		Set buf As Long = Unsafe.Alloc(3L * n + 1L)
+		Set to As Long = buf
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = PutCode(to, c)
+		}
+		Return buf
+	} As Long
+
+	Float32To64 (raw As Long) {
+		Set b As Long = Bits.And(raw, 4294967295L)
+		Set minLong As Long = -9223372036854775807L - 1L
+		Set sign As Long = 0L
+		If (b >= 2147483648L) sign = minLong
+		Set exp32 As Long = Bits.And(Bits.ShiftRight(b, 23), 255L)
+		Set frac32 As Long = Bits.And(b, 8388607L)
+		If (exp32 == 0L) {
+			If (frac32 == 0L) Return sign
+			Set e As Long = -126L
+			While (Bits.And(frac32, 8388608L) == 0L) {
+				frac32 = frac32 + frac32
+				e -= 1L
+			}
+			frac32 = Bits.And(frac32, 8388607L)
+			Return Bits.Or(sign, Bits.Or(Bits.ShiftLeft(e + 1023L, 52), Bits.ShiftLeft(frac32, 29)))
+		}
+		If (exp32 == 255L) Return Bits.Or(sign, Bits.Or(Bits.ShiftLeft(2047L, 52), Bits.ShiftLeft(frac32, 29)))
+		Return Bits.Or(sign, Bits.Or(Bits.ShiftLeft(exp32 + 896L, 52), Bits.ShiftLeft(frac32, 29)))
+	} As Long
+
+	Float64To32 (r As Long) {
+		Set rounded As Float = Unsafe.AsDouble(r) As Float
+		Set b As Long = Unsafe.DoubleBits(rounded As Double)
+		Set sign32 As Long = 0L
+		If (b < 0L) sign32 = 2147483648L
+		Set abs64 As Long = Bits.And(b, 9223372036854775807L)
+		Set exp64 As Long = Bits.ShiftRight(abs64, 52)
+		Set frac64 As Long = Bits.And(abs64, 4503599627370495L)
+		If (exp64 == 0L) Return sign32
+		If (exp64 == 2047L) {
+			Set f As Long = Bits.ShiftRight(frac64, 29)
+			If (frac64 != 0L And f == 0L) f = 1L
+			Return Bits.Or(sign32, Bits.Or(2139095040L, f))
+		}
+		Set e As Long = exp64 - 1023L
+		If (e < -126L) {
+			If (e < -149L) Return sign32
+			Set m As Long = Bits.Or(frac64, 4503599627370496L)
+			Return Bits.Or(sign32, Bits.ShiftRight(m, (-97L - e) As Integer))
+		}
+		Return Bits.Or(sign32, Bits.Or(Bits.ShiftLeft(e + 127L, 23), Bits.ShiftRight(frac64, 29)))
+	} As Long
+
+	PtrAt (addr As Long) {
+		If (Unsafe.Arch() == 1L Or Unsafe.Arch() == 3L) Return Unsafe.Load32(addr)
+		Return Unsafe.Load64(addr)
+	} As Long
+
+	export_entry (d As Long, regs As Long, stk As Long) {
+		Set fn As Long = PtrAt(d)
+		Set sig As Long = PtrAt(d + 8L)
+		If (sig == 0L) {
+			Set unused As Long = Unsafe.CallAl(fn, 0L, 0L)
+			Return
+		}
+		Set arch As Long = Unsafe.Arch()
+		Set shared As Boolean = Unsafe.Load64(regs + 152L) != 0L
+		Set nint As Integer = 0
+		Set nfp As Integer = 0
+		If (arch == 0L) {
+			If (shared) {
+				nint = 4
+				nfp = 4
+			} Else {
+				nint = 6
+				nfp = 8
+			}
+		} Else If (arch == 2L Or arch == 4L) {
+			nint = 8
+			nfp = 8
+		}
+		Set ret As Long = Unsafe.Load8(sig)
+		Set p As Long = sig + 2L
+		Set words As Long = Unsafe.Alloc(128L)
+		Set n As Integer = 0
+		Set ni As Integer = 0
+		Set nf As Integer = 0
+		Set ns As Long = 0L
+		Set ncrn As Integer = 0
+		Set vfpMask As Integer = 0
+		Set vfpStack As Boolean = False
+		Set nsaa As Long = 0L
+		While (n < 16) {
+			Set k As Long = Unsafe.Load8(p)
+			If (k == 0L) Break
+			Set fp As Boolean = k == 102L Or k == 100L
+			Set raw As Long = 0L
+			If (arch == 3L) {
+				If (k == 102L) {
+					Set fs As Integer = 0
+					While (fs < 16 And Bits.And(vfpMask, Bits.ShiftLeft(1, fs)) != 0) fs += 1
+					If (Not vfpStack And fs < 16) {
+						vfpMask = Bits.Or(vfpMask, Bits.ShiftLeft(1, fs))
+						raw = Unsafe.Load32(regs + 64L + 4L * fs)
+					} Else {
+						vfpStack = True
+						raw = Unsafe.Load32(stk + nsaa)
+						nsaa += 4L
+					}
+				} Else If (k == 100L) {
+					Set fd As Integer = 0
+					While (fd < 16 And Bits.And(vfpMask, Bits.ShiftLeft(3, fd)) != 0) fd += 2
+					If (Not vfpStack And fd < 16) {
+						vfpMask = Bits.Or(vfpMask, Bits.ShiftLeft(3, fd))
+						raw = Unsafe.Load64(regs + 64L + 4L * fd)
+					} Else {
+						vfpStack = True
+						If (nsaa % 8L != 0L) nsaa += 4L
+						raw = Unsafe.Load64(stk + nsaa)
+						nsaa += 8L
+					}
+				} Else If (k == 108L) {
+					If (ncrn % 2 != 0) ncrn += 1
+					If (ncrn <= 2) {
+						Set pair As Long = Unsafe.Alloc(8L)
+						Unsafe.Store32(pair, Unsafe.Load32(regs + 8L * ncrn))
+						Unsafe.Store32(pair + 4L, Unsafe.Load32(regs + 8L * (ncrn + 1)))
+						raw = Unsafe.Load64(pair)
+						ncrn += 2
+					} Else {
+						ncrn = 4
+						If (nsaa % 8L != 0L) nsaa += 4L
+						raw = Unsafe.Load64(stk + nsaa)
+						nsaa += 8L
+					}
+				} Else {
+					If (ncrn < 4) {
+						raw = Unsafe.Load32(regs + 8L * ncrn)
+						ncrn += 1
+					} Else {
+						raw = Unsafe.Load32(stk + nsaa)
+						nsaa += 4L
+					}
+				}
+			} Else If (shared) {
+				If (n < nint) {
+					If (fp) {
+						raw = Unsafe.Load64(regs + 64L + 8L * n)
+					} Else {
+						raw = Unsafe.Load64(regs + 8L * n)
+					}
+				} Else {
+					raw = Unsafe.Load64(stk + ns)
+					ns += 8L
+				}
+			} Else {
+				If (Not fp And ni < nint) {
+					raw = Unsafe.Load64(regs + 8L * ni)
+					ni += 1
+				} Else If (fp And nf < nfp) {
+					raw = Unsafe.Load64(regs + 64L + 8L * nf)
+					nf += 1
+				} Else If (arch == 1L) {
+					If (k == 108L Or k == 100L) {
+						raw = Unsafe.Load64(stk + ns)
+						ns += 8L
+					} Else {
+						raw = Unsafe.Load32(stk + ns)
+						ns += 4L
+					}
+				} Else {
+					raw = Unsafe.Load64(stk + ns)
+					ns += 8L
+				}
+			}
+			Set w As Long = raw
+			If (k == 105L) {
+				w = Bits.And(raw, 4294967295L)
+				If (w >= 2147483648L) w -= 4294967296L
+			} Else If (k == 98L) {
+				If (Bits.And(raw, 4294967295L) != 0L) {
+					w = 1L
+				} Else {
+					w = 0L
+				}
+			} Else If (k == 102L) {
+				w = Float32To64(raw)
+			} Else If (k == 115L) {
+				If (raw != 0L) {
+					w = Unsafe.AddressOf(FromUtf8(raw, CStrLen(raw)))
+				} Else {
+					w = 0L
+				}
+			}
+			Unsafe.Store64(words + 8L * n, w)
+			n += 1
+			p += 1L
+		}
+		Set r As Long = Unsafe.CallAl(fn, words, n As Long)
+		Set rInt As Long = 0L
+		Set rFp As Long = 0L
+		Set rKind As Long = 0L
+		If (ret == 102L) rKind = 1L
+		If (ret == 100L) rKind = 2L
+		If (ret == 105L) {
+			rInt = Bits.And(r, 4294967295L)
+			If (rInt >= 2147483648L) rInt -= 4294967296L
+		} Else If (ret == 98L) {
+			If (r != 0L) rInt = 1L
+		} Else If (ret == 108L) {
+			rInt = r
+		} Else If (ret == 100L) {
+			rFp = r
+		} Else If (ret == 102L) {
+			rFp = Float64To32(r)
+			If (arch == 4L) rFp = Bits.Or(rFp, -4294967296L)
+		} Else If (ret == 115L) {
+			If (r != 0L) rInt = ToUtf8(Unsafe.AsString(r))
+		}
+		Unsafe.Store64(regs + 128L, rInt)
+		Unsafe.Store64(regs + 136L, rFp)
+		Unsafe.Store64(regs + 144L, rKind)
+	}
+
+} As Static

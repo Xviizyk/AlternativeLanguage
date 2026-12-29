@@ -1,0 +1,54 @@
+Use Unsafe
+Use AlThreadSys
+
+Class Mutex {
+	Set Slot As Private Long = 0L
+
+	Ensure () {
+		If (Slot != 0L) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Slot == 0L) Slot = Unsafe.Alloc(8L)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	} As Private
+
+	Lock () {
+		Ensure()
+		If (Unsafe.AtomicCas64(Slot, 0L, 1L) == 0L) Return
+		Set spins As Integer = 0
+		While (spins < 64) {
+			Unsafe.CpuPause()
+			If (Unsafe.AtomicCas64(Slot, 0L, 1L) == 0L) Return
+			spins += 1
+		}
+		While (True) {
+			Set cur As Long = Unsafe.Load64(Slot)
+			If (cur == 0L) {
+				If (Unsafe.AtomicCas64(Slot, 0L, 2L) == 0L) Return
+				Continue
+			}
+			If (cur == 1L) {
+				If (Unsafe.AtomicCas64(Slot, 1L, 2L) != 1L) Continue
+			}
+			AlThreadSys.WaitWord(Slot, 2, -1)
+		}
+	}
+
+	TryLock () {
+		Ensure()
+		Return Unsafe.AtomicCas64(Slot, 0L, 1L) == 0L
+	} As Boolean
+
+	Unlock () {
+		If (Slot == 0L) Return
+		Unsafe.MemFence()
+		If (Unsafe.AtomicCas64(Slot, 1L, 0L) == 1L) Return
+		Unsafe.Store64(Slot, 0L)
+		Unsafe.MemFence()
+		AlThreadSys.WakeOne(Slot)
+	}
+} As Reference

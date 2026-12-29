@@ -1,0 +1,37 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @os linux,macos #
+# @timeout 20 #
+# @tags stress,regression #
+Use Assert
+Use PipeProcess
+Use System
+
+Class PipeIsolationStress {
+	Main () {
+		Set p1 As PipeProcess
+		Set p2 As PipeProcess
+		Assert.True(p1.Start("cat"), "p1 started")
+		Assert.True(p2.Start("cat"), "p2 started")
+		Assert.True(p1.WriteText("ALPHA-ONE\n"), "p1 write")
+		Assert.True(p2.WriteText("BETA-TWO\n"), "p2 write")
+		Set s1 As String = ""
+		Set s2 As String = ""
+		For (i As Integer In Range(200)) {
+			Set b1 As List As Integer = p1.ReadBytes()
+			If (b1.Count() > 0) s1 = s1 + PipeProcess.DecodeUtf8(b1, 0, b1.Count())
+			Set b2 As List As Integer = p2.ReadBytes()
+			If (b2.Count() > 0) s2 = s2 + PipeProcess.DecodeUtf8(b2, 0, b2.Count())
+			If (s1.Contains("ALPHA-ONE") And s2.Contains("BETA-TWO")) Break
+			System.Sleep(5L)
+		}
+		p1.Stop()
+		p2.Stop()
+		Assert.True(s1.Contains("ALPHA-ONE"), "p1 got alpha")
+		Assert.False(s1.Contains("BETA-TWO"), "p1 isolated from p2")
+		Assert.True(s2.Contains("BETA-TWO"), "p2 got beta")
+		Assert.False(s2.Contains("ALPHA-ONE"), "p2 isolated from p1")
+		Assert.Done()
+	}
+}

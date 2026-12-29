@@ -1,0 +1,4 @@
+Class GcNode {
+	Set Next As Public Maybe Link As GcNode = Null
+	Set Pad As Public Long = 0L
+} As Reference

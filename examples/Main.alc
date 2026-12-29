@@ -1,0 +1,41 @@
+Use Math
+Use Terminal
+Use Data
+
+Class Main {
+	Set Counter As Static Integer = 0
+
+	NextId () {
+		Counter += 1
+		Return Counter
+	} As Static Integer
+
+	Main () {
+		Set a As Vector2F
+		a.Init(3F, 4F)
+		Set b As Vector2F = a
+		b.X = 10F
+		Set r As Link As Vector2F = a
+		r.Y = 40F
+		Terminal.OutLine("a = " + a.X As String + ", " + a.Y As String)
+		Terminal.OutLine("b = " + b.X As String + ", " + b.Y As String)
+
+		Set m As Maybe Float
+		If (m Is Null) Terminal.OutLine("m is Null")
+		m = Math.ClampF(0F, 1000F, 2500F)
+		Terminal.OutLine("m = " + m As NotMaybe As String)
+
+		Set d As Data
+		d.Id = NextId()
+		d.Tick(0.5)
+		Terminal.OutLine("Data " + d.Id As String + " at x = " + d.Position.X As String)
+
+		Set i As Integer = 0
+		While (i < 3 And Not (i == 5)) {
+			Terminal.Out(i As String + " ")
+			i += 1
+		}
+		
+		Terminal.OutLine("")
+	}
+}

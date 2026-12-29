@@ -1,0 +1,775 @@
+Use Arch
+Use Bits
+
+Class ArchRv64 By Arch {
+	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) {
+		Set delta As Integer = target - (codeBase + pos)
+		If (kind == 1) {
+			If (delta > 1048575 Or delta < -1048576) Throw Error.Create("jump out of range in " + FuncName)
+			Set w As Long = GetWord(pos)
+			PatchWord(pos, w + (Bits.And(Bits.ShiftRight(delta, 20), 1) As Long) * 2147483648L + (Bits.And(Bits.ShiftRight(delta, 1), 1023) As Long) * 2097152L + (Bits.And(Bits.ShiftRight(delta, 11), 1) As Long) * 1048576L + (Bits.And(Bits.ShiftRight(delta, 12), 255) As Long) * 4096L)
+		} Else {
+			Set hi As Integer = Bits.ShiftRight(delta + 2048, 12)
+			Set lo As Integer = delta - hi * 4096
+			Set w0 As Long = GetWord(pos)
+			Set w1 As Long = GetWord(pos + 4)
+			PatchWord(pos, w0 + (Bits.And(hi, 1048575) As Long) * 4096L)
+			If (kind == 2) {
+				PatchWord(pos + 4, w1 + (Bits.And(lo, 4095) As Long) * 1048576L)
+			} Else {
+				PatchWord(pos + 4, w1 + (Bits.And(lo, 31) As Long) * 128L + (Bits.And(Bits.ShiftRight(lo, 5), 127) As Long) * 33554432L)
+			}
+		}
+	}
+
+	R (op As Integer, f3 As Integer, f7 As Integer, rd As Integer, rs1 As Integer, rs2 As Integer) {
+		Word((op As Long) + (rd As Long) * 128L + (f3 As Long) * 4096L + (rs1 As Long) * 32768L + (rs2 As Long) * 1048576L + (f7 As Long) * 33554432L)
+	}
+
+	I (op As Integer, f3 As Integer, rd As Integer, rs1 As Integer, imm As Integer) {
+		Word((op As Long) + (rd As Long) * 128L + (f3 As Long) * 4096L + (rs1 As Long) * 32768L + (Bits.And(imm, 4095) As Long) * 1048576L)
+	}
+
+	S (f3 As Integer, rs1 As Integer, rs2 As Integer, imm As Integer) {
+		Word(35L + (Bits.And(imm, 31) As Long) * 128L + (f3 As Long) * 4096L + (rs1 As Long) * 32768L + (rs2 As Long) * 1048576L + (Bits.And(Bits.ShiftRight(imm, 5), 127) As Long) * 33554432L)
+	}
+
+	U (op As Integer, rd As Integer, imm20 As Integer) {
+		Word((op As Long) + (rd As Long) * 128L + (Bits.And(imm20, 1048575) As Long) * 4096L)
+	}
+
+	B (f3 As Integer, rs1 As Integer, rs2 As Integer, offset As Integer) {
+		Word(99L + (f3 As Long) * 4096L + (rs1 As Long) * 32768L + (rs2 As Long) * 1048576L + (Bits.And(Bits.ShiftRight(offset, 12), 1) As Long) * 2147483648L + (Bits.And(Bits.ShiftRight(offset, 5), 63) As Long) * 33554432L + (Bits.And(Bits.ShiftRight(offset, 1), 15) As Long) * 256L + (Bits.And(Bits.ShiftRight(offset, 11), 1) As Long) * 128L)
+	}
+
+	Addi (rd As Integer, rs1 As Integer, imm As Integer) {
+		I(19, 0, rd, rs1, imm)
+	}
+
+	Mv (rd As Integer, rs As Integer) {
+		Addi(rd, rs, 0)
+	}
+
+	Add (rd As Integer, a As Integer, b As Integer) {
+		R(51, 0, 0, rd, a, b)
+	}
+
+	Ld (rd As Integer, base As Integer, disp As Integer) {
+		I(3, 3, rd, base, disp)
+	}
+
+	Sd (rs As Integer, base As Integer, disp As Integer) {
+		S(3, base, rs, disp)
+	}
+
+	Li (rd As Integer, v As Long) {
+		If (v >= -2048L And v <= 2047L) {
+			Addi(rd, 0, v As Integer)
+		} Else If (v >= -2147483648L And v <= 2147483647L) {
+			Set lo As Integer = Bits.And(v, 4095L) As Long As Integer
+			If (lo >= 2048) lo = lo - 4096
+			Set hi As Integer = ((v - (lo As Long)) / 4096L) As Integer
+			U(55, rd, hi)
+			If (lo != 0) I(27, 0, rd, rd, lo)
+		} Else {
+			Set lo As Integer = Bits.And(v, 4095L) As Long As Integer
+			Set upper As Long = (v - (lo As Long)) / 4096L
+			If (lo >= 2048) {
+				lo = lo - 4096
+				upper += 1L
+			}
+			Li(rd, upper)
+			I(19, 1, rd, rd, 12)
+			If (lo != 0) Addi(rd, rd, lo)
+		}
+	}
+
+	MemOp (load As Boolean, rt As Integer, base As Integer, disp As Integer) {
+		Set b As Integer = base
+		Set d As Integer = disp
+		If (disp < -2048 Or disp > 2047) {
+			Li(28, disp As Long)
+			Add(28, base, 28)
+			b = 28
+			d = 0
+		}
+		If (load) {
+			Ld(rt, b, d)
+		} Else {
+			Sd(rt, b, d)
+		}
+	}
+
+	Push (r As Integer) {
+		Addi(2, 2, -8)
+		Sd(r, 2, 0)
+	}
+
+	Pop (r As Integer) {
+		Ld(r, 2, 0)
+		Addi(2, 2, 8)
+	}
+
+	AddSp (n As Integer) {
+		If (n <= 2047) {
+			Addi(2, 2, n)
+		} Else {
+			Li(28, n As Long)
+			Add(2, 2, 28)
+		}
+	}
+
+	SubSp (n As Integer) {
+		If (n <= 2047) {
+			Addi(2, 2, -n)
+		} Else {
+			Li(28, n As Long)
+			R(51, 0, 32, 2, 2, 28)
+		}
+	}
+
+	Jal (label As String) {
+		Fix(label, 1)
+		Word(111L)
+	}
+
+	JumpIf (inverse As Integer, rs1 As Integer, rs2 As Integer, label As String) {
+		B(inverse, rs1, rs2, 8)
+		Jal(label)
+	}
+
+	JumpIfFar (inverse As Integer, rs1 As Integer, rs2 As Integer, label As String) {
+		B(inverse, rs1, rs2, 12)
+		CallSym(label, 0)
+	}
+
+	CallSym (symbol As String, link As Integer) {
+		Fix(symbol, 2)
+		U(23, 1, 0)
+		I(103, 0, link, 1, 0)
+	}
+
+	LeaSym (rd As Integer, symbol As String) {
+		Fix(symbol, 2)
+		U(23, rd, 0)
+		I(19, 0, rd, rd, 0)
+	}
+
+	RtCall (symbol As String) {
+		Mv(9, 2)
+		I(19, 7, 2, 2, -16)
+		CallSym(symbol, 1)
+		Mv(2, 9)
+	}
+
+	BeginFunc (name As String, nparams As Integer, nlocals As Integer) {
+		FuncName = name
+		NParams = nparams
+		Label(name)
+		Addi(2, 2, -16)
+		Sd(8, 2, 0)
+		Sd(1, 2, 8)
+		Mv(8, 2)
+		If (nlocals > 0) {
+			SubSp(8 * nlocals)
+			If (nlocals <= 8) {
+				For (i As Integer In Range(nlocals)) Sd(0, 8, -8 * (i + 1))
+			} Else {
+				Mv(5, 2)
+				Sd(0, 5, 0)
+				Addi(5, 5, 8)
+				B(1, 5, 8, -8)
+			}
+		}
+	}
+
+	FailStub (code As Integer) {
+		If (FailLabel == "") {
+			Li(10, code As Long)
+			RtCall("rt_fail")
+		} Else {
+			PushConst(code As Long)
+			CallFunc(FailLabel, 1)
+		}
+	}
+
+	PushConst (value As Long) {
+		Li(10, value)
+		Push(10)
+	}
+
+	PushAddr (symbol As String) {
+		LeaSym(10, symbol)
+		Push(10)
+	}
+
+	LoadLocal (index As Integer) {
+		MemOp(True, 10, 8, Slot(index))
+		Push(10)
+	}
+
+	StoreLocal (index As Integer) {
+		Pop(10)
+		MemOp(False, 10, 8, Slot(index))
+	}
+
+	LoadGlobal (symbol As String) {
+		Fix(symbol, 2)
+		U(23, 5, 0)
+		I(3, 3, 10, 5, 0)
+		Push(10)
+	}
+
+	StoreGlobal (symbol As String) {
+		Pop(10)
+		Fix(symbol, 3)
+		U(23, 5, 0)
+		S(3, 5, 10, 0)
+	}
+
+	DupTop () {
+		Ld(10, 2, 0)
+		Push(10)
+	}
+
+	DropTop () {
+		Addi(2, 2, 8)
+	}
+
+	SwapTop () {
+		Pop(10)
+		Pop(11)
+		Push(10)
+		Push(11)
+	}
+
+	Arith (kind As String, w As Integer) {
+		Pop(11)
+		Pop(10)
+		If (w == 1) {
+			If (kind == "add") {
+				Add(5, 10, 11)
+				If (Not FastMode) {
+					R(51, 2, 0, 6, 5, 10)
+					I(19, 2, 7, 11, 0)
+					JumpIfFar(0, 6, 7, "__ovf")
+				}
+				Mv(10, 5)
+			} Else If (kind == "sub") {
+				R(51, 0, 32, 5, 10, 11)
+				If (Not FastMode) {
+					R(51, 2, 0, 6, 10, 5)
+					I(19, 2, 7, 11, 0)
+					JumpIfFar(0, 6, 7, "__ovf")
+				}
+				Mv(10, 5)
+			} Else {
+				If (Not FastMode) {
+					R(51, 1, 1, 6, 10, 11)
+					R(51, 0, 1, 10, 10, 11)
+					I(19, 5, 7, 10, 1087)
+					JumpIfFar(0, 6, 7, "__ovf")
+				} Else {
+					R(51, 0, 1, 10, 10, 11)
+				}
+			}
+		} Else {
+			If (kind == "add") {
+				Add(5, 10, 11)
+			} Else If (kind == "sub") {
+				R(51, 0, 32, 5, 10, 11)
+			} Else {
+				R(51, 0, 1, 5, 10, 11)
+			}
+			I(27, 0, 6, 5, 0)
+			If (Not FastMode) JumpIfFar(0, 5, 6, "__ovf")
+			Mv(10, 6)
+		}
+		Push(10)
+	}
+
+	Negate (w As Integer) {
+		Pop(10)
+		R(51, 0, 32, 5, 0, 10)
+		If (w == 1) {
+			If (Not FastMode) {
+				R(51, 2, 0, 6, 10, 0)
+				R(51, 2, 0, 7, 5, 0)
+				R(51, 7, 0, 6, 6, 7)
+				JumpIfFar(0, 6, 0, "__ovf")
+			}
+			Push(5)
+		} Else {
+			I(27, 0, 6, 5, 0)
+			If (Not FastMode) JumpIfFar(0, 5, 6, "__ovf")
+			Push(6)
+		}
+	}
+
+	Divide (isMod As Boolean, w As Integer) {
+		Set normal As String = Fresh()
+		Set done As String = Fresh()
+		Pop(11)
+		Pop(10)
+		JumpIfFar(1, 11, 0, "__div0")
+		Addi(5, 0, -1)
+		JumpIfFar(0, 11, 5, normal)
+		If (isMod) {
+			Addi(10, 0, 0)
+		} Else {
+			R(51, 0, 32, 5, 0, 10)
+			If (w == 1) {
+				R(51, 2, 0, 6, 10, 0)
+				R(51, 2, 0, 7, 5, 0)
+				R(51, 7, 0, 6, 6, 7)
+				JumpIfFar(0, 6, 0, "__ovf")
+			} Else {
+				I(27, 0, 6, 5, 0)
+				JumpIfFar(0, 5, 6, "__ovf")
+			}
+			Mv(10, 5)
+		}
+		Push(10)
+		Jal(done)
+		Label(normal)
+		If (isMod) {
+			R(51, 6, 1, 10, 10, 11)
+		} Else {
+			R(51, 4, 1, 10, 10, 11)
+		}
+		Push(10)
+		Label(done)
+	}
+
+	Compare (op As String) {
+		Pop(11)
+		Pop(10)
+		If (op == "eq") {
+			R(51, 0, 32, 5, 10, 11)
+			I(19, 3, 10, 5, 1)
+		} Else If (op == "ne") {
+			R(51, 0, 32, 5, 10, 11)
+			R(51, 3, 0, 10, 0, 5)
+		} Else If (op == "lt") {
+			R(51, 2, 0, 10, 10, 11)
+		} Else If (op == "gt") {
+			R(51, 2, 0, 10, 11, 10)
+		} Else If (op == "le") {
+			R(51, 2, 0, 10, 11, 10)
+			I(19, 4, 10, 10, 1)
+		} Else {
+			R(51, 2, 0, 10, 10, 11)
+			I(19, 4, 10, 10, 1)
+		}
+		Push(10)
+	}
+
+	Bitwise (op As String) {
+		Set f3 As Integer = 7
+		If (op == "or") f3 = 6
+		If (op == "xor") f3 = 4
+		Pop(11)
+		Pop(10)
+		R(51, f3, 0, 10, 10, 11)
+		Push(10)
+	}
+
+	Shift (op As String) {
+		Pop(11)
+		Pop(10)
+		If (op == "shl") R(51, 1, 0, 10, 10, 11)
+		If (op == "shr") R(51, 5, 0, 10, 10, 11)
+		If (op == "sar") R(51, 5, 32, 10, 10, 11)
+		Push(10)
+	}
+
+	LogicalNot () {
+		Pop(10)
+		I(19, 4, 10, 10, 1)
+		Push(10)
+	}
+
+	PushFrame () {
+		Push(8)
+	}
+
+	FloatLoad () {
+		Pop(11)
+		Pop(10)
+		R(83, 0, 121, 10, 10, 0)
+		R(83, 0, 121, 11, 11, 0)
+	}
+
+	FloatArith (op As String) {
+		Set f7 As Integer = 1
+		If (op == "fsub") f7 = 5
+		If (op == "fmul") f7 = 9
+		If (op == "fdiv") f7 = 13
+		FloatLoad()
+		R(83, 7, f7, 10, 10, 11)
+		R(83, 0, 113, 10, 10, 0)
+		Push(10)
+	}
+
+	FloatSqrt () {
+		Pop(10)
+		R(83, 0, 121, 10, 10, 0)
+		R(83, 7, 45, 10, 10, 0)
+		R(83, 0, 113, 10, 10, 0)
+		Push(10)
+	}
+
+	FloatCompare (op As String) {
+		FloatLoad()
+		If (op == "flt") R(83, 1, 81, 10, 10, 11)
+		If (op == "fle") R(83, 0, 81, 10, 10, 11)
+		If (op == "fgt") R(83, 1, 81, 10, 11, 10)
+		If (op == "fge") R(83, 0, 81, 10, 11, 10)
+		If (op == "feq") R(83, 2, 81, 10, 10, 11)
+		If (op == "fne") {
+			R(83, 2, 81, 10, 10, 11)
+			I(19, 4, 10, 10, 1)
+		}
+		Push(10)
+	}
+
+	Convert (op As String) {
+		Pop(10)
+		If (op == "i2d") {
+			R(83, 7, 105, 10, 10, 2)
+			R(83, 0, 113, 10, 10, 0)
+		} Else If (op == "d2i") {
+			R(83, 0, 121, 10, 10, 0)
+			R(83, 1, 97, 10, 10, 2)
+		} Else {
+			R(83, 0, 121, 10, 10, 0)
+			R(83, 7, 32, 10, 10, 1)
+			R(83, 7, 33, 10, 10, 0)
+			R(83, 0, 113, 10, 10, 0)
+		}
+		Push(10)
+	}
+
+	PlaceLabel (name As String) {
+		Label(name)
+	}
+
+	Jump (name As String) {
+		Jal(name)
+	}
+
+	JumpIfZero (name As String) {
+		Pop(10)
+		JumpIfFar(1, 10, 0, name)
+	}
+
+	JumpIfNotZero (name As String) {
+		Pop(10)
+		JumpIfFar(0, 10, 0, name)
+	}
+
+	CallFunc (name As String, n As Integer) {
+		CallSym(name, 1)
+		CallAfter(n)
+	}
+
+	CallAfter (n As Integer) {
+		If (n > 0) AddSp(8 * n)
+		Push(10)
+	}
+
+	CallRuntime (name As String, n As Integer) {
+		Set i As Integer = n - 1
+		While (i >= 0) {
+			Pop(10 + i)
+			i -= 1
+		}
+		RtCall(name)
+		Push(10)
+	}
+
+	CallIndirect (n As Integer) {
+		Pop(5)
+		I(103, 0, 1, 5, 0)
+		CallAfter(n)
+	}
+
+	CallVirtual (slot As Integer, n As Integer) {
+		MemOp(True, 5, 2, 8 * (n - 1))
+		MemOp(True, 5, 5, 0)
+		MemOp(True, 5, 5, 8 * slot)
+		I(103, 0, 1, 5, 0)
+		CallAfter(n)
+	}
+
+	EmitReturn () {
+		Pop(10)
+		Mv(2, 8)
+		Ld(8, 2, 0)
+		Ld(1, 2, 8)
+		Addi(2, 2, 16)
+		I(103, 0, 0, 1, 0)
+	}
+
+	LoadField (disp As Integer) {
+		Pop(10)
+		MemOp(True, 10, 10, disp)
+		Push(10)
+	}
+
+	StoreField (disp As Integer) {
+		Pop(11)
+		Pop(10)
+		MemOp(False, 11, 10, disp)
+	}
+
+	NewObject (size As Integer, desc As String) {
+		If (AllocLabel == "") {
+			Li(10, size As Long)
+			RtCall("rt_alloc")
+		} Else {
+			PushConst(size As Long)
+			CallFunc(AllocLabel, 1)
+			Pop(10)
+		}
+		LeaSym(11, desc)
+		Sd(11, 10, 0)
+		Push(10)
+	}
+
+	TryBlock (handler As String) {
+		Mv(6, 2)
+		LeaSym(5, handler)
+		Push(5)
+		Push(8)
+		Push(6)
+		Fix("g_handlers", 2)
+		U(23, 7, 0)
+		I(3, 3, 28, 7, 0)
+		Push(28)
+		Fix("g_handlers", 3)
+		U(23, 7, 0)
+		S(3, 7, 2, 0)
+	}
+
+	EndTry () {
+		Ld(5, 2, 0)
+		Fix("g_handlers", 3)
+		U(23, 7, 0)
+		S(3, 7, 5, 0)
+		Addi(2, 2, 32)
+	}
+
+	CatchValue () {
+		Push(10)
+	}
+
+	ExportThunk (label As String, desc As String) {
+		Label(label)
+		LeaSym(5, desc)
+		Fix("rt_export_stub", 2)
+		U(23, 6, 0)
+		I(103, 0, 0, 6, 0)
+	}
+
+	DllMainThunk (label As String, desc As String) {
+		Throw Error.Create("DLLs are not supported for this architecture")
+	}
+
+	LoadMem (size As Integer, signed As Boolean) {
+		Pop(10)
+		If (size == 1) {
+			I(3, 4, 10, 10, 0)
+		} Else If (size == 2) {
+			I(3, 5, 10, 10, 0)
+		} Else If (signed) {
+			I(3, 2, 10, 10, 0)
+		} Else {
+			I(3, 6, 10, 10, 0)
+		}
+		Push(10)
+	}
+
+	StoreMem (size As Integer) {
+		Pop(11)
+		Pop(10)
+		If (size == 1) {
+			S(0, 10, 11, 0)
+		} Else If (size == 2) {
+			S(1, 10, 11, 0)
+		} Else {
+			S(2, 10, 11, 0)
+		}
+	}
+
+	SysCall (nargs As Integer) {
+		Set i As Integer = nargs
+		While (i >= 1) {
+			Pop(9 + i)
+			i -= 1
+		}
+		Pop(17)
+		Word(115L)
+		Push(10)
+	}
+
+	CallC0 () {
+		Pop(5)
+		Mv(9, 2)
+		I(19, 7, 2, 2, -16)
+		I(103, 0, 1, 5, 0)
+		Mv(2, 9)
+	}
+
+	FlushCode () {
+		DropTop()
+		DropTop()
+		Word(4111L)
+	}
+
+	ThrowValue () {
+		If (UnhandledLabel == "") {
+			Pop(10)
+			RtCall("rt_throw")
+		} Else {
+			Pop(10)
+			CallSym("__throw", 0)
+		}
+	}
+
+	Finish (entry As String, errorDesc As String) {
+		Label("__ovf")
+		FailStub(1)
+		Label("__div0")
+		FailStub(2)
+		If (UnhandledLabel != "") {
+			Label("__throw")
+			Fix("g_handlers", 2)
+			U(23, 5, 0)
+			I(3, 3, 6, 5, 0)
+			JumpIfFar(1, 6, 0, "__unhandled")
+			Ld(7, 6, 0)
+			Fix("g_handlers", 3)
+			U(23, 5, 0)
+			S(3, 5, 7, 0)
+			Ld(2, 6, 8)
+			Ld(8, 6, 16)
+			Ld(28, 6, 24)
+			I(103, 0, 0, 28, 0)
+			Label("__unhandled")
+			Push(10)
+			CallFunc(UnhandledLabel, 1)
+		}
+		Label("_start")
+		Mv(10, 2)
+		If (SpGlobal != "") {
+			Fix(SpGlobal, 3)
+			U(23, 5, 0)
+			S(3, 5, 10, 0)
+		}
+		Fix("g_handlers", 3)
+		U(23, 5, 0)
+		S(3, 5, 0, 0)
+		CallSym(entry, 1)
+		If (ExitLabel == "") {
+			CallSym("rt_exit", 1)
+		} Else {
+			Push(10)
+			CallFunc(ExitLabel, 1)
+		}
+	}
+
+	CallAl () {
+		Set top As String = Fresh()
+		Set done As String = Fresh()
+		Pop(12)
+		Pop(11)
+		Pop(5)
+		Push(18)
+		Mv(18, 2)
+		JumpIfFar(1, 12, 0, done)
+		Label(top)
+		Ld(6, 11, 0)
+		Push(6)
+		Addi(11, 11, 8)
+		Addi(12, 12, -1)
+		JumpIfFar(0, 12, 0, top)
+		Label(done)
+		I(103, 0, 1, 5, 0)
+		Mv(2, 18)
+		Pop(18)
+		Push(10)
+	}
+
+	EmitSharedStubs () {
+		Label("rt_export_stub")
+		Addi(2, 2, -192)
+		Sd(1, 2, 168)
+		Sd(8, 2, 160)
+		Addi(8, 2, 192)
+		If (SpGlobal != "") {
+			Set hasSp As String = Fresh()
+			Fix(SpGlobal, 2)
+			U(23, 7, 0)
+			I(3, 3, 28, 7, 0)
+			Sd(28, 2, 176)
+			JumpIfFar(0, 28, 0, hasSp)
+			Fix(SpGlobal, 3)
+			U(23, 7, 0)
+			S(3, 7, 8, 0)
+			Label(hasSp)
+		}
+		For (i As Integer In Range(8)) {
+			Sd(10 + i, 2, 8 * i)
+			Set imm As Integer = 64 + 8 * i
+			Word(39L + (Bits.And(imm, 31) As Long) * 128L + 3L * 4096L + 2L * 32768L + ((10 + i) As Long) * 1048576L + (Bits.And(Bits.ShiftRight(imm, 5), 127) As Long) * 33554432L)
+		}
+		Sd(0, 2, 128)
+		Sd(0, 2, 136)
+		Sd(0, 2, 144)
+		Sd(0, 2, 152)
+		Mv(6, 2)
+		Push(5)
+		Push(6)
+		Push(8)
+		CallSym(ExportEntryLabel, 1)
+		Addi(2, 2, 24)
+		Ld(10, 2, 128)
+		I(7, 3, 10, 2, 136)
+		Ld(1, 2, 168)
+		Ld(8, 2, 160)
+		If (SpGlobal != "") {
+			Ld(28, 2, 176)
+			Fix(SpGlobal, 3)
+			U(23, 7, 0)
+			S(3, 7, 28, 0)
+		}
+		Addi(2, 2, 192)
+		I(103, 0, 0, 1, 0)
+	}
+
+	AtomicCas64 () {
+		Set loop As String = Fresh()
+		Set done As String = Fresh()
+		Pop(12)
+		Pop(11)
+		Pop(10)
+		Label(loop)
+		R(47, 3, 11, 5, 10, 0)
+		B(1, 5, 11, 12)
+		R(47, 3, 15, 6, 10, 12)
+		B(1, 6, 0, -12)
+		Label(done)
+		Push(5)
+	}
+
+	MemFence () {
+		Word(267386895L)
+	}
+
+	SaveRegs (symbol As String) {
+		LeaSym(10, symbol)
+		Sd(2, 10, 40)
+		Push(10)
+	}
+}

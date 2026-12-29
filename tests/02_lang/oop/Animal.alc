@@ -1,0 +1,7 @@
+Class Animal {
+	Set Label As Public String = "animal"
+	Speak () As Abstract String
+	Info () {
+		Return Label + ":" + Speak()
+	} As String
+} As Abstract

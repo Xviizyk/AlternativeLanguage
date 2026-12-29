@@ -1,0 +1,14 @@
+Class AlSocketSys {
+	Open (isUdp As Integer, nonBlock As Integer) As Long
+	SetReuseAddr (fd As Long, on As Integer) As Boolean
+	SetNonBlocking (fd As Long, on As Boolean) As Boolean
+	Bind (fd As Long, ip As String, port As Integer) As Boolean
+	Listen (fd As Long, backlog As Integer) As Boolean
+	Accept (fd As Long) As Long
+	Connect (fd As Long, ip As String, port As Integer) As Boolean
+	Send (fd As Long, buf As Long, len As Integer) As Integer
+	Recv (fd As Long, buf As Long, len As Integer) As Integer
+	SendTo (fd As Long, buf As Long, len As Integer, ip As String, port As Integer) As Integer
+	RecvFrom (fd As Long, buf As Long, len As Integer, outAddr16 As Long) As Integer
+	Close (fd As Long)
+} As Static

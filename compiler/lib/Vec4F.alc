@@ -1,0 +1,41 @@
+Use MathF
+
+Struct Vec4F {
+	Set X As Public Float = 0.0F
+	Set Y As Public Float = 0.0F
+	Set Z As Public Float = 0.0F
+	Set W As Public Float = 0.0F
+
+	Make (x As Float, y As Float, z As Float, w As Float) {
+		Set r As Vec4F
+		r.X = x
+		r.Y = y
+		r.Z = z
+		r.W = w
+		Return r
+	} As Static Vec4F
+
+	OpAdd (o As Vec4F) {
+		Return Vec4F.Make(X + o.X, Y + o.Y, Z + o.Z, W + o.W)
+	} As Vec4F
+
+	OpSub (o As Vec4F) {
+		Return Vec4F.Make(X - o.X, Y - o.Y, Z - o.Z, W - o.W)
+	} As Vec4F
+
+	OpMul (s As Float) {
+		Return Vec4F.Make(X * s, Y * s, Z * s, W * s)
+	} As Vec4F
+
+	Dot (o As Vec4F) {
+		Return X * o.X + Y * o.Y + Z * o.Z + W * o.W
+	} As Float
+
+	LengthSq () {
+		Return X * X + Y * Y + Z * Z + W * W
+	} As Float
+
+	Length () {
+		Return MathF.Sqrt(X * X + Y * Y + Z * Z + W * W)
+	} As Float
+}

@@ -1,0 +1,41 @@
+Class Queue Of T {
+	Set Items As Private List As T
+	Set Head As Private Integer
+
+	Enqueue (item As T) {
+		Items.Add(item)
+	}
+
+	Dequeue () {
+		Set item As T = Items.Get(Head)
+		Head += 1
+		If (Head > 32 And Head * 2 > Items.Count()) Compact()
+		Return item
+	} As T
+
+	Peek () {
+		Return Items.Get(Head)
+	} As T
+
+	Count () {
+		Return Items.Count() - Head
+	} As Integer
+
+	IsEmpty () {
+		Return Items.Count() == Head
+	} As Boolean
+
+	Clear () {
+		Items.Clear()
+		Head = 0
+	}
+
+	Compact () {
+		Set rest As List As T
+		For (i As Integer In Range(Head, Items.Count())) {
+			rest.Add(Items.Get(i))
+		}
+		Items = rest
+		Head = 0
+	} As Private
+}

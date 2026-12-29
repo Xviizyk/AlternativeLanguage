@@ -1,0 +1,24 @@
+Use AlLinux
+Use AlWindows
+Use AlDarwin
+
+Class Process {
+	RunShell (cmd As String) As Boolean
+	LastExit () As Integer
+	LastOutput () As String
+
+	Quote (s As String) {
+		If (System.OsName() == "Windows") {
+			Set w As String = s.Replace("/", "\\")
+			While (w.Length() > 3 And w.EndsWith("\\")) w = w.Substring(0, w.Length() - 1)
+			If (w.Length() == 3 And w.EndsWith(":\\")) w = w + "\\"
+			Return "\"" + w.Replace("\"", "\\\"") + "\""
+		}
+		Return "'" + s.Replace("'", "'\\''") + "'"
+	} As String
+	Exec (exe As String, args As Link As List As String, outBox As Link As List As String) {
+		If (System.OsName() == "Windows") Return AlWindows.Process_Exec(exe, args, outBox)
+		If (System.OsName() == "macOS") Return AlDarwin.Process_Exec(exe, args, outBox)
+		Return AlLinux.Process_Exec(exe, args, outBox)
+	} As Integer
+} As Static

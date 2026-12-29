@@ -1,0 +1,136 @@
+Class Algorithm {
+	Swap Of T (items As Link As List As T, i As Integer, j As Integer) {
+		Set tmp As T = items.Get(i)
+		items.Put(i, items.Get(j))
+		items.Put(j, tmp)
+	}
+
+	Reverse Of T (items As Link As List As T) {
+		Set i As Integer = 0
+		Set j As Integer = items.Count() - 1
+		While (i < j) {
+			Swap(items, i, j)
+			i += 1
+			j -= 1
+		}
+	}
+
+	Sort Of T (items As Link As List As T) {
+		For (i As Integer In Range(1, items.Count())) {
+			Set key As T = items.Get(i)
+			Set j As Integer = i - 1
+			While (j >= 0 And items.Get(j) > key) {
+				items.Put(j + 1, items.Get(j))
+				j -= 1
+			}
+			items.Put(j + 1, key)
+		}
+	}
+
+	IndexOf Of T (items As Link As List As T, item As T) {
+		For (i As Integer In Range(items.Count())) {
+			If (items.Get(i) == item) Return i
+		}
+		Return -1
+	} As Integer
+
+	Contains Of T (items As Link As List As T, item As T) {
+		Return IndexOf(items, item) >= 0
+	} As Boolean
+
+	Min Of T (items As Link As List As T) {
+		Set best As T = items.Get(0)
+		For (i As Integer In Range(1, items.Count())) {
+			If (items.Get(i) < best) best = items.Get(i)
+		}
+		Return best
+	} As T
+
+	Max Of T (items As Link As List As T) {
+		Set best As T = items.Get(0)
+		For (i As Integer In Range(1, items.Count())) {
+			If (items.Get(i) > best) best = items.Get(i)
+		}
+		Return best
+	} As T
+
+	Sum Of T (items As Link As List As T) {
+		Set total As T
+		For (i As Integer In Range(items.Count())) {
+			total += items.Get(i)
+		}
+		Return total
+	} As T
+
+	Repeat Of T (value As T, count As Integer) {
+		Set result As List As T
+		For (i As Integer In Range(count)) {
+			result.Add(value)
+		}
+		Return result
+	} As List As T
+
+	Filter Of T (items As Link As List As T, test As Func As T To Boolean) {
+		Set result As List As T
+		For (x As T In items) {
+			If (test(x)) result.Add(x)
+		}
+		Return result
+	} As List As T
+
+	Transform Of T And R (items As Link As List As T, convert As Func As T To R) {
+		Set result As List As R
+		For (x As T In items) {
+			result.Add(convert(x))
+		}
+		Return result
+	} As List As R
+
+	Fold Of T And A (items As Link As List As T, start As A, step As Func As A And T To A) {
+		Set acc As A = start
+		For (x As T In items) {
+			acc = step(acc, x)
+		}
+		Return acc
+	} As A
+
+	Any Of T (items As Link As List As T, test As Func As T To Boolean) {
+		For (x As T In items) {
+			If (test(x)) Return True
+		}
+		Return False
+	} As Boolean
+
+	All Of T (items As Link As List As T, test As Func As T To Boolean) {
+		For (x As T In items) {
+			If (Not test(x)) Return False
+		}
+		Return True
+	} As Boolean
+
+	Count Of T (items As Link As List As T, test As Func As T To Boolean) {
+		Set n As Integer
+		For (x As T In items) {
+			If (test(x)) n += 1
+		}
+		Return n
+	} As Integer
+
+	ForEach Of T (items As Link As List As T, action As Func As T) {
+		For (x As T In items) {
+			action(x)
+		}
+	}
+
+	SortBy Of T (items As Link As List As T, before As Func As T And T To Boolean) {
+		For (i As Integer In Range(1, items.Count())) {
+			Set key As T = items.Get(i)
+			Set j As Integer = i - 1
+			While (j >= 0 And before(key, items.Get(j))) {
+				items.Put(j + 1, items.Get(j))
+				j -= 1
+			}
+			items.Put(j + 1, key)
+		}
+	}
+} As Static

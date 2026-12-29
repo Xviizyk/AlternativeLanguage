@@ -1,0 +1,2069 @@
+Use Arch
+Use Bits
+
+Class ArchX64 By Arch {
+	Set PendKind As Private List As Integer
+	Set PendVal As Private List As Integer
+	Set PendPos As Private List As Integer
+	Set PendLen As Private List As Integer
+
+	PendClear () {
+		PendKind.Clear()
+		PendVal.Clear()
+		PendPos.Clear()
+		PendLen.Clear()
+		FloatEnd = -1
+	}
+
+	IsSafeReg (r As Integer) {
+		Return r == 3 Or r >= 12
+	} As Boolean
+
+	HasTailPend () {
+		Set n As Integer = PendKind.Count()
+		If (n == 0) Return False
+		Return PendPos[n - 1] + PendLen[n - 1] == Data.Count()
+	} As Boolean
+
+	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) {
+		PatchU32(pos, target - (codeBase + pos + 4))
+	}
+
+	Rel32 (name As String) {
+		Fix(name, 0)
+		U32(0)
+	}
+
+	Rex (w As Integer, reg As Integer, rm As Integer) {
+		Set v As Integer = 64 + 8 * w + 4 * Bits.ShiftRight(reg, 3) + Bits.ShiftRight(rm, 3)
+		If (v != 64) Byte(v)
+	}
+
+	ModRR (reg As Integer, rm As Integer) {
+		Byte(192 + Bits.And(reg, 7) * 8 + Bits.And(rm, 7))
+	}
+
+	ModMem (reg As Integer, base As Integer, disp As Integer) {
+		Set r As Integer = Bits.And(reg, 7) * 8
+		Set b As Integer = Bits.And(base, 7)
+		Set mode As Integer = 128
+		If (disp == 0 And b != 5) {
+			mode = 0
+		} Else If (disp >= -128 And disp <= 127) {
+			mode = 64
+		}
+		Byte(mode + r + b)
+		If (b == 4) Byte(36)
+		If (mode == 64) {
+			Byte(disp)
+		} Else If (mode == 128) {
+			U32(disp)
+		}
+	}
+
+	OpRR (w As Integer, op As Integer, reg As Integer, rm As Integer) {
+		Rex(w, reg, rm)
+		Byte(op)
+		ModRR(reg, rm)
+	}
+
+	MovRI64 (r As Integer, value As Long) {
+		Rex(1, 0, r)
+		Byte(184 + Bits.And(r, 7))
+		U64(value)
+	}
+
+	MovRI32 (r As Integer, value As Integer) {
+		Rex(1, 0, r)
+		Byte(199)
+		Byte(192 + Bits.And(r, 7))
+		U32(value)
+	}
+
+	MovRR (dst As Integer, src As Integer) {
+		OpRR(1, 137, src, dst)
+	}
+
+	MovRM (dst As Integer, base As Integer, disp As Integer) {
+		Rex(1, dst, base)
+		Byte(139)
+		ModMem(dst, base, disp)
+	}
+
+	MovMR (base As Integer, disp As Integer, src As Integer) {
+		Rex(1, src, base)
+		Byte(137)
+		ModMem(src, base, disp)
+	}
+
+	MovRRip (dst As Integer, symbol As String) {
+		Rex(1, dst, 0)
+		Byte(139)
+		Byte(5 + Bits.And(dst, 7) * 8)
+		Rel32(symbol)
+	}
+
+	MovRipR (symbol As String, src As Integer) {
+		Rex(1, src, 0)
+		Byte(137)
+		Byte(5 + Bits.And(src, 7) * 8)
+		Rel32(symbol)
+	}
+
+	LeaRip (dst As Integer, symbol As String) {
+		Rex(1, dst, 0)
+		Byte(141)
+		Byte(5 + Bits.And(dst, 7) * 8)
+		Rel32(symbol)
+	}
+
+	Push (r As Integer) {
+		Set p0 As Integer = Data.Count()
+		If (r >= 8) Byte(65)
+		Byte(80 + Bits.And(r, 7))
+		Set ln As Integer = Data.Count() - p0
+		If (IsSafeReg(r)) {
+			If (Not HasTailPend()) PendClear()
+			PendKind.Add(1)
+			PendVal.Add(r)
+			PendPos.Add(p0)
+			PendLen.Add(ln)
+		} Else If (r == 0) {
+			PushEnd = Data.Count()
+			PushSrc = r
+			PushLength = ln
+		}
+	}
+
+	Pop (r As Integer) {
+		If (HasTailPend()) {
+			Set last As Integer = PendKind.Count() - 1
+			Set pk As Integer = PendKind[last]
+			Set pv As Integer = PendVal[last]
+			Set pl As Integer = PendLen[last]
+			PendKind.RemoveAt(last)
+			PendVal.RemoveAt(last)
+			PendPos.RemoveAt(last)
+			PendLen.RemoveAt(last)
+			For (i As Integer In Range(pl)) Data.RemoveAt(Data.Count() - 1)
+			PushEnd = -1
+			If (pk == 2) {
+				If (pv == 0) {
+					Alu(49, r, r, 0)
+				} Else {
+					MovRI32(r, pv)
+				}
+			} Else If (r != pv) {
+				MovRR(r, pv)
+			}
+			Return
+		}
+		If (PushEnd > 0 And PushEnd == Data.Count()) {
+			For (i As Integer In Range(PushLength)) Data.RemoveAt(Data.Count() - 1)
+			PushEnd = -1
+			If (r != PushSrc) MovRR(r, PushSrc)
+			Return
+		}
+		PendClear()
+		If (r >= 8) Byte(65)
+		Byte(88 + Bits.And(r, 7))
+	}
+
+	PushImm (value As Integer) {
+		If (Not HasTailPend()) PendClear()
+		Set p0 As Integer = Data.Count()
+		Byte(104)
+		U32(value)
+		PendKind.Add(2)
+		PendVal.Add(value)
+		PendPos.Add(p0)
+		PendLen.Add(5)
+	}
+
+	Alu (op As Integer, dst As Integer, src As Integer, w As Integer) {
+		OpRR(w, op, src, dst)
+	}
+
+	AddRsp (n As Integer) {
+		Rex(1, 0, 4)
+		Byte(129)
+		Byte(196)
+		U32(n)
+	}
+
+	SubRsp (n As Integer) {
+		Rex(1, 0, 4)
+		Byte(129)
+		Byte(236)
+		U32(n)
+	}
+
+	Imul (dst As Integer, src As Integer, w As Integer) {
+		Rex(w, dst, src)
+		Byte(15)
+		Byte(175)
+		ModRR(dst, src)
+	}
+
+	Cqo () {
+		Byte(72)
+		Byte(153)
+	}
+
+	Cdq () {
+		Byte(153)
+	}
+
+	Idiv (r As Integer, w As Integer) {
+		Rex(w, 0, r)
+		Byte(247)
+		Byte(248 + Bits.And(r, 7))
+	}
+
+	Neg (r As Integer, w As Integer) {
+		Rex(w, 0, r)
+		Byte(247)
+		Byte(216 + Bits.And(r, 7))
+	}
+
+	Movsxd (dst As Integer, src As Integer) {
+		Rex(1, dst, src)
+		Byte(99)
+		ModRR(dst, src)
+	}
+
+	CmpRI8 (r As Integer, imm As Integer, w As Integer) {
+		Rex(w, 0, r)
+		Byte(131)
+		Byte(248 + Bits.And(r, 7))
+		Byte(imm)
+	}
+
+	XorEaxOne () {
+		Byte(131)
+		Byte(240)
+		Byte(1)
+	}
+
+	RawText (codes As String) {
+		For (c As String In codes.Split(" ")) Byte(c As Integer)
+	}
+
+	ShiftCl (ext As Integer) {
+		Rex(1, 0, 0)
+		Byte(211)
+		Byte(192 + ext * 8)
+	}
+
+	SetCC (cc As Integer) {
+		Byte(15)
+		Byte(144 + cc)
+		Byte(192)
+	}
+
+	MovzxEaxAl () {
+		Byte(15)
+		Byte(182)
+		Byte(192)
+	}
+
+	Jcc (cc As Integer, label As String) {
+		Byte(15)
+		Byte(128 + cc)
+		Rel32(label)
+	}
+
+	Jmp (label As String) {
+		Byte(233)
+		Rel32(label)
+	}
+
+	Call (label As String) {
+		Byte(232)
+		Rel32(label)
+	}
+
+	CallReg (r As Integer) {
+		If (r >= 8) Byte(65)
+		Byte(255)
+		Byte(208 + Bits.And(r, 7))
+	}
+
+	Ret () {
+		Byte(195)
+	}
+
+	BeginFunc (name As String, nparams As Integer, nlocals As Integer) {
+		FuncName = name
+		NParams = nparams
+		Label(name)
+		Push(5)
+		MovRR(5, 4)
+		RegOf.Clear()
+		SavedRegs.Clear()
+		Set pool As List As Integer = [3, 12, 13, 14, 15]
+		If (HasTry) {
+			For (r As Integer In pool) SavedRegs.Add(r)
+		} Else {
+			For (i As Integer In Range(HotLocals.Count())) {
+				RegOf[HotLocals[i]] = pool[i]
+				SavedRegs.Add(pool[i])
+			}
+		}
+		HasTry = False
+		SaveBase = nlocals
+		Set slots As Integer = nlocals + SavedRegs.Count()
+		If (slots > 0) SubRsp(8 * slots)
+		If (nlocals > 0) {
+			Alu(49, 0, 0, 0)
+			For (i As Integer In Range(nlocals)) {
+				MovMR(5, -8 * (i + 1), 0)
+			}
+		}
+		For (i As Integer In Range(SavedRegs.Count())) MovMR(5, -8 * (SaveBase + i + 1), SavedRegs[i])
+		For (index As Integer In HotLocals) {
+			If (RegOf.Has(index)) MovRM(RegOf[index], 5, Slot(index))
+		}
+	}
+
+	ArgReg (i As Integer) {
+		If (Windows) {
+			If (i == 0) Return 1
+			If (i == 1) Return 2
+			If (i == 2) Return 8
+			Return 9
+		}
+		If (i == 0) Return 7
+		If (i == 1) Return 6
+		If (i == 2) Return 2
+		If (i == 3) Return 1
+		If (i == 4) Return 8
+		Return 9
+	} As Integer
+
+	RtCall1 (name As String) {
+		If (Windows) {
+			SubRsp(32)
+			Call(name)
+			AddRsp(32)
+		} Else {
+			Call(name)
+		}
+	}
+
+	FailStub (code As Integer) {
+		If (FailLabel == "") {
+			MovRI32(ArgReg(0), code)
+			RtCall1("rt_fail")
+		} Else {
+			PushConst(code As Long)
+			CallFunc(FailLabel, 1)
+		}
+	}
+	
+	ThrowValue () {
+		If (UnhandledLabel == "") {
+			Pop(ArgReg(0))
+			RtCall1("rt_throw")
+		} Else {
+			Pop(0)
+			Jmp("__throw")
+		}
+	}
+
+	Finish (entry As String, errorDesc As String) {
+		Label("__ovf")
+		FailStub(1)
+		Label("__div0")
+		FailStub(2)
+		If (UnhandledLabel != "") {
+			Label("__throw")
+			Call("al_handler_slot")
+			RawText("73 139 11")
+			Alu(133, 1, 1, 1)
+			Jcc(4, "__unhandled")
+			MovRM(2, 1, 0)
+			RawText("73 137 19")
+			MovRM(4, 1, 8)
+			MovRM(5, 1, 16)
+			MovRM(1, 1, 24)
+			Byte(255)
+			Byte(225)
+			Label("__unhandled")
+			MovRipR("g_last_fp", 5)
+			Push(0)
+			CallFunc(UnhandledLabel, 1)
+		}
+		If (Windows And WndProcLabel != "") {
+			Label("al_wndproc")
+			Alu(137, 2, 2, 0)
+			Push(1)
+			Push(2)
+			Push(8)
+			Push(9)
+			Call(WndProcLabel)
+			AddRsp(32)
+			Ret()
+		}
+		If (Not Windows And WlDispatchLabel != "") {
+			Label("al_wl_dispatch")
+			PendClear()
+			RawText("85 83 65 84 65 85 65 86 65 87")
+			Alu(137, 2, 2, 0)
+			RawText("87 86 82 81 65 80")
+			Call(WlDispatchLabel)
+			AddRsp(40)
+			RawText("65 95 65 94 65 93 65 92 91 93")
+			Ret()
+		}
+		EmitThreadStubs()
+		EmitSimdStubs()
+		If (RawAllocInnerLabel != "") EmitLockedWrapper("al_raw_alloc_locked", "g_alloc_lock", RawAllocInnerLabel, False)
+		If (GcAllocInnerLabel != "") EmitLockedWrapper("al_gc_alloc_locked", "g_mem_lock", GcAllocInnerLabel, True)
+		If (GcNoScanInnerLabel != "") EmitLockedWrapper("al_gc_noscan_locked", "g_mem_lock", GcNoScanInnerLabel, True)
+		If (OwnAllocInnerLabel != "") EmitLockedWrapper("al_own_alloc_locked", "g_mem_lock", OwnAllocInnerLabel, True)
+		If (OwnFreeInnerLabel != "") EmitLockedWrapper("al_own_free_locked", "g_mem_lock", OwnFreeInnerLabel, True)
+		Label("_start")
+		If (SpGlobal != "") MovRipR(SpGlobal, 4)
+		Alu(49, 0, 0, 0)
+		MovRipR("g_handlers", 0)
+		Call(entry)
+		If (ExitLabel == "") {
+			MovRR(ArgReg(0), 0)
+			RtCall1("rt_exit")
+		} Else {
+			Push(0)
+			CallFunc(ExitLabel, 1)
+		}
+	}
+
+	FloatLoad () {
+		Pop(1)
+		Pop(0)
+		RawText("102 72 15 110 192 102 72 15 110 201")
+	}
+
+	FloatBin (opcodes As String) {
+		FloatLoad()
+		RawText(opcodes)
+		RawText("102 72 15 126 192")
+		Push(0)
+		FloatEnd = Data.Count()
+	}
+
+	FloatArith (op As String) {
+		If (op == "fadd") FloatBin("242 15 88 193")
+		If (op == "fsub") FloatBin("242 15 92 193")
+		If (op == "fmul") FloatBin("242 15 89 193")
+		If (op == "fdiv") FloatBin("242 15 94 193")
+	}
+
+	FloatSqrt () {
+		Pop(0)
+		RawText("102 72 15 110 192 242 15 81 192 102 72 15 126 192")
+		Push(0)
+	}
+
+	FloatCompare (op As String) {
+		FloatLoad()
+		If (op == "flt") RawText("102 15 46 200 15 151 192")
+		If (op == "fle") RawText("102 15 46 200 15 147 192")
+		If (op == "fgt") RawText("102 15 46 193 15 151 192")
+		If (op == "fge") RawText("102 15 46 193 15 147 192")
+		If (op == "feq") RawText("102 15 46 193 15 148 192 15 155 193 32 200")
+		If (op == "fne") RawText("102 15 46 193 15 149 192 15 154 193 8 200")
+		MovzxEaxAl()
+		Push(0)
+	}
+
+	Convert (op As String) {
+		Pop(0)
+		If (op == "i2d") RawText("242 72 15 42 192 102 72 15 126 192")
+		If (op == "d2i") RawText("102 72 15 110 192 242 72 15 44 192")
+		If (op == "f2f") {
+			If (FloatEnd > 0 And FloatEnd == Data.Count()) {
+				For (fi As Integer In Range(6)) Data.RemoveAt(Data.Count() - 1)
+				FloatEnd = -1
+				PushEnd = -1
+				RawText("242 15 90 192 243 15 90 192 102 72 15 126 192")
+			} Else {
+				RawText("102 72 15 110 192 242 15 90 192 243 15 90 192 102 72 15 126 192")
+			}
+		}
+		Push(0)
+	}
+
+	PushConst (value As Long) {
+		If (value >= -2147483648L And value <= 2147483647L) {
+			PushImm(value As Integer)
+		} Else {
+			MovRI64(0, value)
+			Push(0)
+		}
+	}
+
+	PushAddr (symbol As String) {
+		LeaRip(0, symbol)
+		Push(0)
+	}
+
+	MemoryAt (opcode As Integer, reg As Integer, base As Integer, offset As Integer) {
+		Set rex As Integer = 72
+		If (reg >= 8) rex += 4
+		If (base >= 8) rex += 1
+		Byte(rex)
+		Byte(opcode)
+		Byte(128 + (reg % 8) * 8 + base % 8)
+		If (base % 8 == 4) Byte(36)
+		U32(offset)
+	}
+
+	ImportAddress () {
+		If (Not Windows) Throw Error.Create("Unsafe.Import is only available on windows-x64")
+		LeaRip(1, "g_imp")
+		Pop(0)
+		Byte(72)
+		Byte(139)
+		Byte(4)
+		Byte(193)
+		Push(0)
+	}
+
+	WinCall (nargs As Integer) {
+		If (Not Windows) Throw Error.Create("Unsafe.WinCall is only available on windows-x64")
+		PendClear()
+		PushEnd = -1
+		CompareEnd = -1
+		Set extra As Integer = 0
+		If (nargs > 4) extra = nargs - 4
+		Set frame As Integer = 32 + 8 * extra + 8
+		If (frame % 16 != 0) frame += 8
+		RawText("73 137 226")
+		RawText("72 131 228 240")
+		SubRsp(frame)
+		MemoryAt(137, 10, 4, frame - 8)
+		For (i As Integer In Range(4, nargs)) {
+			MemoryAt(139, 0, 10, 8 * (nargs - 1 - i))
+			MemoryAt(137, 0, 4, 8 * i)
+		}
+		Set registers As List As Integer = [1, 2, 8, 9]
+		For (i As Integer In Range(nargs)) {
+			If (i < 4) MemoryAt(139, registers[i], 10, 8 * (nargs - 1 - i))
+		}
+		If (nargs >= 1) RawText("102 72 15 110 193")
+		If (nargs >= 2) RawText("102 72 15 110 202")
+		If (nargs >= 3) RawText("102 73 15 110 208")
+		If (nargs >= 4) RawText("102 73 15 110 217")
+		MemoryAt(139, 0, 10, 8 * nargs)
+		Byte(255)
+		Byte(208)
+		MemoryAt(139, 4, 4, frame - 8)
+		AddRsp(8 * (nargs + 1))
+		Push(0)
+	}
+
+	WinCallFp (nargs As Integer) {
+		If (Not Windows) Throw Error.Create("Unsafe.WinCallFp is only available on windows-x64")
+		PendClear()
+		PushEnd = -1
+		CompareEnd = -1
+		Set extra As Integer = 0
+		If (nargs > 4) extra = nargs - 4
+		Set frame As Integer = 32 + 8 * extra + 16
+		If (frame % 16 != 0) frame += 8
+		RawText("73 137 226")
+		RawText("72 131 228 240")
+		SubRsp(frame)
+		MovMR(4, frame - 8, 10)
+		MovRM(11, 10, 8 * nargs)
+		MovMR(4, frame - 16, 11)
+		For (i As Integer In Range(4, nargs)) {
+			MovRM(0, 10, 8 * (nargs - 1 - i))
+			MovMR(4, 8 * i, 0)
+		}
+		Set registers As List As Integer = [1, 2, 8, 9]
+		For (i As Integer In Range(nargs)) {
+			If (i < 4) MovRM(registers[i], 10, 8 * (nargs - 1 - i))
+		}
+		If (nargs >= 1) RawText("102 72 15 110 193")
+		If (nargs >= 2) RawText("102 72 15 110 202")
+		If (nargs >= 3) RawText("102 73 15 110 208")
+		If (nargs >= 4) RawText("102 73 15 110 217")
+		MovRM(0, 10, 8 * (nargs + 1))
+		CallReg(0)
+		MovRM(11, 4, frame - 16)
+		RawText("73 193 235 16")
+		RawText("65 131 227 1")
+		Set noFpRet As String = Fresh()
+		Alu(133, 11, 11, 0)
+		Jcc(4, noFpRet)
+		RawText("102 72 15 126 192")
+		Label(noFpRet)
+		MovRM(4, 4, frame - 8)
+		AddRsp(8 * (nargs + 2))
+		Push(0)
+	}
+
+	LoadDynSym () {
+		If (Windows) Throw Error.Create("Unsafe.DynSym is only available on linux-x64")
+		LeaRip(1, "g_dynsym")
+		Pop(0)
+		Byte(72)
+		Byte(139)
+		Byte(4)
+		Byte(193)
+		Push(0)
+	}
+
+	CCall (nargs As Integer) {
+		If (Windows) Throw Error.Create("Unsafe.CCall is only available on linux-x64")
+		PendClear()
+		PushEnd = -1
+		CompareEnd = -1
+		Set extra As Integer = 0
+		If (nargs > 6) extra = nargs - 6
+		Set frame As Integer = 8 * extra + 8
+		If (frame % 16 != 0) frame += 8
+		RawText("73 137 226")
+		RawText("72 131 228 240")
+		SubRsp(frame)
+		MovMR(4, frame - 8, 10)
+		For (i As Integer In Range(6, nargs)) {
+			MovRM(0, 10, 8 * (nargs - 1 - i))
+			MovMR(4, 8 * (i - 6), 0)
+		}
+		Set registers As List As Integer = [7, 6, 2, 1, 8, 9]
+		For (i As Integer In Range(nargs)) {
+			If (i < 6) MovRM(registers[i], 10, 8 * (nargs - 1 - i))
+		}
+		MovRM(11, 10, 8 * nargs)
+		Alu(49, 0, 0, 0)
+		CallReg(11)
+		MovRM(4, 4, frame - 8)
+		AddRsp(8 * (nargs + 1))
+		Push(0)
+	}
+
+	CCallFp (nargs As Integer) {
+		If (Windows) Throw Error.Create("Unsafe.CCallFp is only available on linux-x64")
+		PendClear()
+		PushEnd = -1
+		CompareEnd = -1
+		Set stkEnd As Integer = (8 * nargs + 15) / 16 * 16
+		Set intStage As Integer = stkEnd
+		Set fpStage As Integer = intStage + 48
+		Set saveBase As Integer = fpStage + 64
+		Set frame As Integer = saveBase + 48
+		RawText("73 137 226")
+		RawText("72 131 228 240")
+		SubRsp(frame)
+		MovMR(4, saveBase + 0, 10)
+		MovMR(4, saveBase + 8, 12)
+		MovMR(4, saveBase + 16, 13)
+		MovMR(4, saveBase + 24, 14)
+		MovMR(4, saveBase + 32, 15)
+		MovRM(15, 10, 8 * nargs)
+		MovMR(4, saveBase + 40, 15)
+		Rex(1, 12, 4)
+		Byte(141)
+		ModMem(12, 4, intStage)
+		Rex(1, 13, 4)
+		Byte(141)
+		ModMem(13, 4, fpStage)
+		MovRR(14, 4)
+		For (i As Integer In Range(nargs)) {
+			Set isFp As String = Fresh()
+			Set toStack As String = Fresh()
+			Set nextArg As String = Fresh()
+			MovRM(0, 10, 8 * (nargs - 1 - i))
+			MovRR(11, 15)
+			RawText("65 131 227 1")
+			RawText("73 209 239")
+			Alu(133, 11, 11, 0)
+			Jcc(5, isFp)
+			Rex(1, 11, 4)
+			Byte(141)
+			ModMem(11, 4, intStage + 48)
+			Alu(57, 12, 11, 1)
+			Jcc(3, toStack)
+			MovMR(12, 0, 0)
+			RawText("73 131 196 8")
+			Jmp(nextArg)
+			Label(isFp)
+			Rex(1, 11, 4)
+			Byte(141)
+			ModMem(11, 4, fpStage + 64)
+			Alu(57, 13, 11, 1)
+			Jcc(3, toStack)
+			MovMR(13, 0, 0)
+			RawText("73 131 197 8")
+			Jmp(nextArg)
+			Label(toStack)
+			MovMR(14, 0, 0)
+			RawText("73 131 198 8")
+			Label(nextArg)
+		}
+		MovRM(7, 4, intStage + 0)
+		MovRM(6, 4, intStage + 8)
+		MovRM(2, 4, intStage + 16)
+		MovRM(1, 4, intStage + 24)
+		MovRM(8, 4, intStage + 32)
+		MovRM(9, 4, intStage + 40)
+		For (fi As Integer In Range(8)) {
+			MovRM(11, 4, fpStage + 8 * fi)
+			Byte(102)
+			Byte(73)
+			Byte(15)
+			Byte(110)
+			Byte(195 + 8 * fi)
+		}
+		Rex(1, 11, 4)
+		Byte(141)
+		ModMem(11, 4, fpStage)
+		MovRR(0, 13)
+		Alu(41, 0, 11, 1)
+		RawText("72 193 232 3")
+		MovRM(11, 10, 8 * (nargs + 1))
+		CallReg(11)
+		MovRM(11, 4, saveBase + 40)
+		RawText("73 193 235 16")
+		RawText("65 131 227 1")
+		Set noFpRet As String = Fresh()
+		Alu(133, 11, 11, 0)
+		Jcc(4, noFpRet)
+		RawText("102 72 15 126 192")
+		Label(noFpRet)
+		MovRM(12, 4, saveBase + 8)
+		MovRM(13, 4, saveBase + 16)
+		MovRM(14, 4, saveBase + 24)
+		MovRM(15, 4, saveBase + 32)
+		MovRM(4, 4, saveBase + 0)
+		AddRsp(8 * (nargs + 2))
+		Push(0)
+	}
+
+	LoadLocal (index As Integer) {
+		If (RegOf.Has(index)) {
+			Push(RegOf[index])
+			Return
+		}
+		MovRM(0, 5, Slot(index))
+		Push(0)
+	}
+
+	StoreLocal (index As Integer) {
+		If (RegOf.Has(index)) {
+			Pop(RegOf[index])
+			PendClear()
+			Return
+		}
+		Pop(0)
+		MovMR(5, Slot(index), 0)
+	}
+
+	LoadGlobal (symbol As String) {
+		MovRRip(0, symbol)
+		Push(0)
+	}
+
+	StoreGlobal (symbol As String) {
+		Pop(0)
+		MovRipR(symbol, 0)
+	}
+
+	DupTop () {
+		MovRM(0, 4, 0)
+		Push(0)
+	}
+
+	DropTop () {
+		AddRsp(8)
+	}
+
+	SwapTop () {
+		Pop(0)
+		Pop(1)
+		Push(0)
+		Push(1)
+	}
+
+	ArithImm (ext As Integer, imm As Integer, w As Integer) {
+		If (w == 1) Byte(72)
+		If (imm >= -128 And imm <= 127) {
+			Byte(131)
+			Byte(192 + ext * 8)
+			Byte(imm)
+		} Else {
+			Byte(129)
+			Byte(192 + ext * 8)
+			U32(imm)
+		}
+	}
+
+	Arith (kind As String, w As Integer) {
+		If (HasTailPend() And PendKind[PendKind.Count() - 1] == 2) {
+			Set last As Integer = PendKind.Count() - 1
+			Set imm As Integer = PendVal[last]
+			Set pl As Integer = PendLen[last]
+			PendKind.RemoveAt(last)
+			PendVal.RemoveAt(last)
+			PendPos.RemoveAt(last)
+			PendLen.RemoveAt(last)
+			For (i As Integer In Range(pl)) Data.RemoveAt(Data.Count() - 1)
+			PushEnd = -1
+			Pop(0)
+			If (kind == "add") {
+				ArithImm(0, imm, w)
+			} Else If (kind == "sub") {
+				ArithImm(5, imm, w)
+			} Else If (imm >= -128 And imm <= 127) {
+				If (w == 1) Byte(72)
+				Byte(107)
+				Byte(192)
+				Byte(imm)
+			} Else {
+				If (w == 1) Byte(72)
+				Byte(105)
+				Byte(192)
+				U32(imm)
+			}
+			If (Not FastMode) Jcc(0, "__ovf")
+			If (w == 0) Movsxd(0, 0)
+			Push(0)
+			Return
+		}
+		Pop(1)
+		Pop(0)
+		If (kind == "add") {
+			Alu(1, 0, 1, w)
+		} Else If (kind == "sub") {
+			Alu(41, 0, 1, w)
+		} Else {
+			Imul(0, 1, w)
+		}
+		If (Not FastMode) Jcc(0, "__ovf")
+		If (w == 0) Movsxd(0, 0)
+		Push(0)
+	}
+
+	Negate (w As Integer) {
+		Pop(0)
+		Neg(0, w)
+		If (Not FastMode) Jcc(0, "__ovf")
+		If (w == 0) Movsxd(0, 0)
+		Push(0)
+	}
+
+	Divide (isMod As Boolean, w As Integer) {
+		Set normal As String = Fresh()
+		Set done As String = Fresh()
+		Pop(1)
+		Pop(0)
+		Alu(133, 1, 1, w)
+		Jcc(4, "__div0")
+		CmpRI8(1, -1, w)
+		Jcc(5, normal)
+		If (isMod) {
+			PushImm(0)
+		} Else {
+			Neg(0, w)
+			Jcc(0, "__ovf")
+			If (w == 0) Movsxd(0, 0)
+			Push(0)
+		}
+		Jmp(done)
+		Label(normal)
+		If (w == 1) {
+			Cqo()
+		} Else {
+			Cdq()
+		}
+		Idiv(1, w)
+		If (isMod) {
+			If (w == 0) {
+				Movsxd(0, 2)
+				Push(0)
+			} Else {
+				Push(2)
+			}
+		} Else {
+			If (w == 0) Movsxd(0, 0)
+			Push(0)
+		}
+		Label(done)
+	}
+
+	Compare (op As String) {
+		Set cc As Integer = 4
+		If (op == "ne") cc = 5
+		If (op == "lt") cc = 12
+		If (op == "le") cc = 14
+		If (op == "gt") cc = 15
+		If (op == "ge") cc = 13
+		If (HasTailPend() And PendKind[PendKind.Count() - 1] == 2) {
+			Set last As Integer = PendKind.Count() - 1
+			Set imm As Integer = PendVal[last]
+			Set pl As Integer = PendLen[last]
+			PendKind.RemoveAt(last)
+			PendVal.RemoveAt(last)
+			PendPos.RemoveAt(last)
+			PendLen.RemoveAt(last)
+			For (i As Integer In Range(pl)) Data.RemoveAt(Data.Count() - 1)
+			PushEnd = -1
+			Pop(0)
+			If (imm >= -128 And imm <= 127) {
+				CmpRI8(0, imm, 1)
+			} Else {
+				Byte(72)
+				Byte(129)
+				Byte(248)
+				U32(imm)
+			}
+		} Else {
+			Pop(1)
+			Pop(0)
+			Alu(57, 0, 1, 1)
+		}
+		SetCC(cc)
+		MovzxEaxAl()
+		Push(0)
+		CompareEnd = Data.Count()
+		CompareCc = cc
+	}
+
+	FuseCompare () {
+		If (CompareEnd <= 0 Or CompareEnd != Data.Count()) Return False
+		For (i As Integer In Range(7)) Data.RemoveAt(Data.Count() - 1)
+		CompareEnd = -1
+		PushEnd = -1
+		PendClear()
+		Return True
+	} As Boolean
+
+	Bitwise (op As String) {
+		Set opcode As Integer = 33
+		If (op == "or") opcode = 9
+		If (op == "xor") opcode = 49
+		Pop(1)
+		Pop(0)
+		Alu(opcode, 0, 1, 1)
+		Push(0)
+	}
+
+	Shift (op As String) {
+		Set ext As Integer = 4
+		If (op == "shr") ext = 5
+		If (op == "sar") ext = 7
+		Pop(1)
+		Pop(0)
+		ShiftCl(ext)
+		Push(0)
+	}
+
+	LogicalNot () {
+		Pop(0)
+		XorEaxOne()
+		Push(0)
+	}
+
+	PushFrame () {
+		Push(5)
+	}
+
+	PlaceLabel (name As String) {
+		Label(name)
+	}
+
+	Jump (name As String) {
+		Jmp(name)
+	}
+
+	JumpIfZero (name As String) {
+		If (FuseCompare()) {
+			Jcc(Bits.Xor(CompareCc, 1), name)
+			Return
+		}
+		Pop(0)
+		Alu(133, 0, 0, 1)
+		Jcc(4, name)
+	}
+
+	JumpIfNotZero (name As String) {
+		If (FuseCompare()) {
+			Jcc(CompareCc, name)
+			Return
+		}
+		Pop(0)
+		Alu(133, 0, 0, 1)
+		Jcc(5, name)
+	}
+
+	CallFunc (name As String, n As Integer) {
+		Call(name)
+		CallAfter(n)
+	}
+
+	CallAfter (n As Integer) {
+		If (n > 0) AddRsp(8 * n)
+		Push(0)
+	}
+
+	CallRuntime (name As String, n As Integer) {
+		If (Windows) {
+			For (i As Integer In Range(Min(n, 4))) MovRM(ArgReg(i), 4, 8 * (n - 1 - i))
+			Set extra As Integer = n - 4
+			If (extra < 0) extra = 0
+			Set pushed As Integer = 0
+			Set j As Integer = n - 1
+			While (j >= 4) {
+				MovRM(0, 4, 8 * (n - 1 - j) + 8 * pushed)
+				Push(0)
+				pushed += 1
+				j -= 1
+			}
+			SubRsp(32)
+			Call(name)
+			AddRsp(32 + 8 * extra + 8 * n)
+			Push(0)
+		} Else {
+			Set i As Integer = n - 1
+			While (i >= 0) {
+				Pop(ArgReg(i))
+				i -= 1
+			}
+			Call(name)
+			Push(0)
+		}
+	}
+
+	Min (a As Integer, b As Integer) {
+		If (a < b) Return a
+		Return b
+	} As Integer
+
+	CallIndirect (n As Integer) {
+		Pop(0)
+		CallReg(0)
+		CallAfter(n)
+	}
+
+	CallVirtual (slot As Integer, n As Integer) {
+		MovRM(0, 4, 8 * (n - 1))
+		MovRM(0, 0, 0)
+		MovRM(0, 0, 8 * slot)
+		CallReg(0)
+		CallAfter(n)
+	}
+
+	EmitReturn () {
+		Pop(0)
+		For (i As Integer In Range(SavedRegs.Count())) MovRM(SavedRegs[i], 5, -8 * (SaveBase + i + 1))
+		MovRR(4, 5)
+		Pop(5)
+		Ret()
+	}
+
+	LoadField (disp As Integer) {
+		Pop(0)
+		MovRM(0, 0, disp)
+		Push(0)
+	}
+
+	StoreField (disp As Integer) {
+		Pop(1)
+		Pop(0)
+		MovMR(0, disp, 1)
+	}
+
+	NewObject (size As Integer, desc As String) {
+		If (AllocLabel == "") {
+			MovRI32(ArgReg(0), size)
+			RtCall1("rt_alloc")
+		} Else {
+			PushConst(size As Long)
+			CallFunc(AllocLabel, 1)
+			Pop(0)
+		}
+		LeaRip(1, desc)
+		MovMR(0, 0, 1)
+		Push(0)
+	}
+
+	TryBlock (handler As String) {
+		MovRR(0, 4)
+		LeaRip(1, handler)
+		RawText("81")
+		RawText("85")
+		RawText("80")
+		Call("al_handler_slot")
+		RawText("73 139 11")
+		RawText("81")
+		RawText("73 137 35")
+		PendClear()
+	}
+
+	EndTry () {
+		Call("al_handler_slot")
+		MovRM(0, 4, 0)
+		RawText("73 137 3")
+		AddRsp(32)
+		PendClear()
+	}
+
+	CatchValue () {
+		Push(0)
+	}
+
+	ExportThunk (label As String, desc As String) {
+		Label(label)
+		LeaRip(11, desc)
+		Jmp("rt_export_stub")
+	}
+
+	DllMainThunk (label As String, desc As String) {
+		If (ExportEntryLabel == "") {
+			Label(label)
+			Alu(137, 1, 2, 0)
+			LeaRip(2, desc)
+			SubRsp(40)
+			Call("rt_dll_main")
+			AddRsp(40)
+			Ret()
+			Return
+		}
+		Set done As String = Fresh()
+		Label(label)
+		CmpRI8(2, 1, 0)
+		Jcc(5, done)
+		If (SpGlobal != "") {
+			Set hasSpD As String = Fresh()
+			MovRRip(10, SpGlobal)
+			Push(10)
+			Alu(133, 10, 10, 1)
+			Jcc(5, hasSpD)
+			MovRipR(SpGlobal, 4)
+			Label(hasSpD)
+		}
+		LeaRip(0, desc)
+		Push(0)
+		PushImm(0)
+		PushImm(0)
+		Call(ExportEntryLabel)
+		AddRsp(24)
+		If (SpGlobal != "") {
+			Pop(10)
+			MovRipR(SpGlobal, 10)
+		}
+		Label(done)
+		MovRI32(0, 1)
+		Ret()
+	}
+
+	LoadMem (size As Integer, signed As Boolean) {
+		Pop(0)
+		If (size == 1) {
+			RawText("15 182 0")
+		} Else If (size == 2) {
+			RawText("15 183 0")
+		} Else If (signed) {
+			RawText("72 99 0")
+		} Else {
+			RawText("139 0")
+		}
+		Push(0)
+	}
+
+	StoreMem (size As Integer) {
+		Pop(1)
+		Pop(0)
+		If (size == 1) {
+			RawText("136 8")
+		} Else If (size == 2) {
+			RawText("102 137 8")
+		} Else {
+			RawText("137 8")
+		}
+	}
+
+	SysCall (nargs As Integer) {
+		If (Windows) Throw Error.Create("system calls are not available on Windows")
+		Set regs As List As Integer = [7, 6, 2, 10, 8, 9]
+		Set i As Integer = nargs
+		While (i >= 1) {
+			Pop(regs[i - 1])
+			i -= 1
+		}
+		Pop(0)
+		RawText("15 5")
+		Push(0)
+	}
+
+	CallC0 () {
+		Pop(0)
+		Push(3)
+		MovRR(3, 4)
+		RawText("72 131 228 240")
+		CallReg(0)
+		MovRR(4, 3)
+		Pop(3)
+	}
+
+	CallAl () {
+		Set top As String = Fresh()
+		Set done As String = Fresh()
+		Pop(1)
+		Pop(10)
+		Pop(0)
+		Push(3)
+		MovRR(3, 4)
+		Alu(133, 1, 1, 1)
+		Jcc(4, done)
+		Label(top)
+		RawText("65 255 50")
+		RawText("73 131 194 8")
+		RawText("72 255 201")
+		Jcc(5, top)
+		Label(done)
+		CallReg(0)
+		MovRR(4, 3)
+		Pop(3)
+		Push(0)
+	}
+
+	EmitSharedStubs () {
+		Label("rt_export_stub")
+		Push(5)
+		MovRR(5, 4)
+		If (SpGlobal != "") {
+			Set hasSp As String = Fresh()
+			MovRRip(10, SpGlobal)
+			Push(10)
+			Alu(133, 10, 10, 1)
+			Jcc(5, hasSp)
+			MovRipR(SpGlobal, 5)
+			Label(hasSp)
+			SubRsp(168)
+		} Else {
+			SubRsp(160)
+		}
+		If (Windows) {
+			MovMR(4, 0, 1)
+			MovMR(4, 8, 2)
+			MovMR(4, 16, 8)
+			MovMR(4, 24, 9)
+			RawText("242 15 17 68 36 64 242 15 17 76 36 72 242 15 17 84 36 80 242 15 17 92 36 88")
+			Alu(49, 0, 0, 0)
+			MovMR(4, 128, 0)
+			MovMR(4, 136, 0)
+			MovMR(4, 144, 0)
+			MovRI32(0, 1)
+			MovMR(4, 152, 0)
+			MovRR(0, 4)
+			RawText("72 141 85 48")
+		} Else {
+			MovMR(4, 0, 7)
+			MovMR(4, 8, 6)
+			MovMR(4, 16, 2)
+			MovMR(4, 24, 1)
+			MovMR(4, 32, 8)
+			MovMR(4, 40, 9)
+			RawText("242 15 17 68 36 64 242 15 17 76 36 72 242 15 17 84 36 80 242 15 17 92 36 88")
+			RawText("242 15 17 100 36 96 242 15 17 108 36 104 242 15 17 116 36 112 242 15 17 124 36 120")
+			Alu(49, 0, 0, 0)
+			MovMR(4, 128, 0)
+			MovMR(4, 136, 0)
+			MovMR(4, 144, 0)
+			MovMR(4, 152, 0)
+			MovRR(0, 4)
+			RawText("72 141 85 16")
+		}
+		Push(11)
+		Push(0)
+		Push(2)
+		Call(ExportEntryLabel)
+		AddRsp(24)
+		MovRM(0, 4, 128)
+		RawText("242 15 16 132 36 136 0 0 0")
+		If (SpGlobal != "") {
+			MovRM(10, 5, -8)
+			MovRipR(SpGlobal, 10)
+		}
+		MovRR(4, 5)
+		Pop(5)
+		Ret()
+	}
+
+
+	ThreadSpawn () {
+		Call("al_thread_spawn")
+		CallAfter(4)
+	}
+
+	ThreadEntryAddr () {
+		If (ThreadEntryLabel == "") {
+			PushConst(0L)
+		} Else {
+			PushAddr(ThreadEntryLabel)
+		}
+	}
+
+	WinThreadThunkAddr () {
+		If (Windows) {
+			PushAddr("al_win_thread_thunk")
+		} Else {
+			PushConst(0L)
+		}
+	}
+
+	WlDispatchAddr () {
+		If (Not Windows And WlDispatchLabel != "") {
+			PushAddr("al_wl_dispatch")
+		} Else {
+			PushConst(0L)
+		}
+	}
+
+	AtomicCas64 () {
+		Pop(2)
+		Pop(0)
+		Pop(1)
+		RawText("240 72 15 177 17")
+		Push(0)
+	}
+
+	CpuPause () {
+		RawText("243 144")
+	}
+
+	MemFence () {
+		RawText("15 174 240")
+	}
+
+	Safepoint () {
+		Call("al_safepoint")
+	}
+
+	GcSafeEnter () {
+		Call("al_gc_safe_enter")
+	}
+
+	GcSafeExit () {
+		Call("al_gc_safe_exit")
+	}
+
+	EmitLockedWrapper (name As String, lockSym As String, inner As String, allowSp As Boolean) {
+		Set spin As String = name + ":spin"
+		Set got As String = name + ":got"
+		Label(name)
+		LeaRip(11, lockSym)
+		Label(spin)
+		Alu(49, 0, 0, 0)
+		MovRI32(10, 1)
+		RawText("240 77 15 177 19")
+		Alu(133, 0, 0, 1)
+		Jcc(4, got)
+		RawText("243 144")
+		If (allowSp) Call("al_safepoint")
+		Jmp(spin)
+		Label(got)
+		MovRM(0, 4, 8)
+		RawText("80")
+		Call(inner)
+		AddRsp(8)
+		LeaRip(11, lockSym)
+		RawText("15 174 240")
+		RawText("73 199 3 0 0 0 0")
+		Ret()
+	}
+
+	EmitThreadStubs () {
+		Label("al_handler_slot")
+		LeaRip(11, "g_handlers")
+		MovRRip(10, "g_thread_count")
+		Alu(133, 10, 10, 1)
+		Jcc(4, "al_hs_done")
+		RawText("80")
+		LeaRip(10, "g_thread_slots")
+		MovRI32(0, 64)
+		Label("al_hs_loop")
+		RawText("73 59 34")
+		Jcc(2, "al_hs_next")
+		RawText("73 59 98 8")
+		Jcc(3, "al_hs_next")
+		RawText("77 141 90 16")
+		Jmp("al_hs_found")
+		Label("al_hs_next")
+		RawText("73 131 194 96")
+		RawText("255 200")
+		Jcc(5, "al_hs_loop")
+		Label("al_hs_found")
+		RawText("88")
+		Label("al_hs_done")
+		Ret()
+
+		Label("al_safepoint")
+		MovRRip(10, "g_gc_park_req")
+		Alu(133, 10, 10, 1)
+		Jcc(4, "al_sp_ret")
+		Push(0)
+		Push(1)
+		Push(2)
+		Push(6)
+		Push(7)
+		Push(8)
+		Push(9)
+		Push(10)
+		Push(11)
+		Call("al_handler_slot")
+		LeaRip(10, "g_handlers")
+		Alu(57, 11, 10, 1)
+		Jcc(5, "al_sp_notmain")
+		LeaRip(11, "g_main_slot")
+		Jmp("al_sp_park")
+		Label("al_sp_notmain")
+		RawText("73 131 195 8")
+		Label("al_sp_park")
+		MovMR(11, 16, 3)
+		MovMR(11, 24, 12)
+		MovMR(11, 32, 13)
+		MovMR(11, 40, 14)
+		MovMR(11, 48, 15)
+		MovMR(11, 8, 4)
+		RawText("15 174 240")
+		MovRI32(0, 1)
+		MovMR(11, 0, 0)
+		RawText("15 174 240")
+		Label("al_sp_wait")
+		MovRRip(10, "g_gc_park_req")
+		Alu(133, 10, 10, 1)
+		Jcc(4, "al_sp_wake")
+		RawText("243 144")
+		Jmp("al_sp_wait")
+		Label("al_sp_wake")
+		Alu(49, 0, 0, 0)
+		MovMR(11, 0, 0)
+		RawText("15 174 240")
+		Pop(11)
+		Pop(10)
+		Pop(9)
+		Pop(8)
+		Pop(7)
+		Pop(6)
+		Pop(2)
+		Pop(1)
+		Pop(0)
+		Label("al_sp_ret")
+		Ret()
+
+		Label("al_gc_safe_enter")
+		Push(0)
+		Push(10)
+		Push(11)
+		Call("al_handler_slot")
+		LeaRip(10, "g_handlers")
+		Alu(57, 11, 10, 1)
+		Jcc(5, "al_gse_notmain")
+		LeaRip(11, "g_main_slot")
+		Jmp("al_gse_save")
+		Label("al_gse_notmain")
+		RawText("73 131 195 8")
+		Label("al_gse_save")
+		MovMR(11, 16, 3)
+		MovMR(11, 24, 12)
+		MovMR(11, 32, 13)
+		MovMR(11, 40, 14)
+		MovMR(11, 48, 15)
+		MovMR(11, 8, 4)
+		RawText("15 174 240")
+		MovRI32(0, 2)
+		MovMR(11, 0, 0)
+		RawText("15 174 240")
+		Pop(11)
+		Pop(10)
+		Pop(0)
+		Ret()
+
+		Label("al_gc_safe_exit")
+		Push(0)
+		Push(10)
+		Push(11)
+		Call("al_handler_slot")
+		LeaRip(10, "g_handlers")
+		Alu(57, 11, 10, 1)
+		Jcc(5, "al_gsx_notmain")
+		LeaRip(11, "g_main_slot")
+		Jmp("al_gsx_loop")
+		Label("al_gsx_notmain")
+		RawText("73 131 195 8")
+		Label("al_gsx_loop")
+		MovRRip(10, "g_gc_park_req")
+		Alu(133, 10, 10, 1)
+		Jcc(4, "al_gsx_try")
+		RawText("243 144")
+		Jmp("al_gsx_loop")
+		Label("al_gsx_try")
+		Alu(49, 0, 0, 0)
+		MovMR(11, 0, 0)
+		RawText("15 174 240")
+		MovRRip(10, "g_gc_park_req")
+		Alu(133, 10, 10, 1)
+		Jcc(4, "al_gsx_done")
+		MovRI32(0, 2)
+		MovMR(11, 0, 0)
+		RawText("15 174 240")
+		Jmp("al_gsx_loop")
+		Label("al_gsx_done")
+		Pop(11)
+		Pop(10)
+		Pop(0)
+		Ret()
+
+		If (Windows) {
+			Label("al_win_thread_thunk")
+			RawText("85")
+			RawText("83")
+			SubRsp(40)
+			MovRR(3, 1)
+			Alu(49, 5, 5, 0)
+			MovRM(0, 3, 16)
+			Alu(133, 0, 0, 1)
+			Jcc(4, "al_win_thread_go")
+			MovRR(2, 4)
+			RawText("72 129 234 0 0 31 0")
+			MovMR(0, 0, 2)
+			MovMR(0, 8, 4)
+			MovMR(0, 16, 5)
+			Label("al_win_thread_go")
+			MovRM(0, 3, 0)
+			MovRM(1, 3, 8)
+			RawText("81")
+			CallReg(0)
+			AddRsp(8)
+			MovRM(0, 3, 16)
+			Alu(133, 0, 0, 1)
+			Jcc(4, "al_win_thread_end")
+			MovMR(0, 0, 5)
+			MovMR(0, 8, 5)
+			RawText("15 174 240")
+			MovMR(0, 32, 5)
+			MovMR(0, 16, 5)
+			MovRI32(2, 2)
+			MovMR(0, 24, 2)
+			Label("al_win_thread_end")
+			Alu(49, 0, 0, 0)
+			AddRsp(40)
+			RawText("91")
+			RawText("93")
+			Ret()
+		} Else {
+			Label("al_thread_spawn")
+			MovRM(6, 4, 32)
+			RawText("72 131 230 240")
+			MovRM(8, 4, 24)
+			MovRM(9, 4, 16)
+			RawText("72 131 238 16")
+			MovMR(6, 0, 8)
+			MovMR(6, 8, 9)
+			MovRM(10, 4, 8)
+			MovRI32(7, 3215104)
+			MovRR(2, 10)
+			Alu(49, 8, 8, 0)
+			MovRI32(0, 56)
+			RawText("15 5")
+			Alu(133, 0, 0, 1)
+			Jcc(4, "al_thread_child")
+			Ret()
+			Label("al_thread_child")
+			Alu(49, 5, 5, 0)
+			MovRM(0, 4, 0)
+			MovRM(1, 4, 8)
+			AddRsp(16)
+			RawText("81")
+			CallReg(0)
+			AddRsp(8)
+			Alu(49, 7, 7, 0)
+			Label("al_thread_exit")
+			MovRI32(0, 60)
+			RawText("15 5")
+			Jmp("al_thread_exit")
+		}
+	}
+
+	Vex (mmmmm As Integer, w As Integer, pp As Integer, l As Integer, vvvv As Integer, reg As Integer, index As Integer, base As Integer) {
+		Set rBit As Integer = Bits.ShiftRight(reg, 3)
+		Set xBit As Integer = Bits.ShiftRight(index, 3)
+		Set bBit As Integer = Bits.ShiftRight(base, 3)
+		If (mmmmm == 1 And w == 0 And xBit == 0 And bBit == 0) {
+			Byte(197)
+			Byte(Bits.And(Bits.Xor(rBit, 1), 1) * 128 + Bits.And(Bits.Xor(vvvv, 15), 15) * 8 + l * 4 + pp)
+		} Else {
+			Byte(196)
+			Byte(Bits.And(Bits.Xor(rBit, 1), 1) * 128 + Bits.And(Bits.Xor(xBit, 1), 1) * 64 + Bits.And(Bits.Xor(bBit, 1), 1) * 32 + mmmmm)
+			Byte(w * 128 + Bits.And(Bits.Xor(vvvv, 15), 15) * 8 + l * 4 + pp)
+		}
+	}
+
+	Vzeroupper () {
+		Byte(197)
+		Byte(248)
+		Byte(119)
+	}
+
+	SimdCaps () {
+		Call("al_avx2_caps")
+		Push(0)
+	}
+
+	SimdBinF32 () {
+		Call("__simd_bin_f32")
+		AddRsp(40)
+	}
+
+	SimdScaleF32 () {
+		Call("__simd_scale_f32")
+		AddRsp(32)
+	}
+
+	SimdFmaF32 () {
+		Call("__simd_fma_f32")
+		AddRsp(40)
+	}
+
+	SimdDotF32 () {
+		Call("__simd_dot_f32")
+		AddRsp(24)
+		Push(0)
+	}
+
+	SimdMat4MulBatch () {
+		Call("__simd_mat4_mul_batch")
+		AddRsp(32)
+	}
+
+	SimdMat4Vec4Batch () {
+		Call("__simd_mat4_vec4_batch")
+		AddRsp(32)
+	}
+
+	EmitSimdStubs () {
+		Label("al_avx2_caps")
+		MovRRip(0, "g_avx2_caps")
+		Alu(133, 0, 0, 1)
+		Jcc(9, "al_avx2_ret")
+		Byte(83)
+		RawText("49 192 15 162 131 248 7")
+		Jcc(2, "al_avx2_no")
+		RawText("184 1 0 0 0 49 201 15 162 65 137 200")
+		RawText("129 225 0 0 0 24 129 249 0 0 0 24")
+		Jcc(5, "al_avx2_no")
+		RawText("49 201 15 1 208 131 224 6 131 248 6")
+		Jcc(5, "al_avx2_no")
+		RawText("184 7 0 0 0 49 201 15 162 247 195 32 0 0 0")
+		Jcc(4, "al_avx2_no")
+		RawText("184 1 0 0 0 65 247 192 0 16 0 0")
+		Jcc(4, "al_avx2_done")
+		RawText("131 200 2")
+		Jmp("al_avx2_done")
+		Label("al_avx2_no")
+		RawText("49 192")
+		Label("al_avx2_done")
+		Byte(91)
+		MovRipR("g_avx2_caps", 0)
+		Label("al_avx2_ret")
+		Ret()
+
+		Label("__simd_bin_f32")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 40)
+		MovRM(6, 4, 32)
+		MovRM(2, 4, 24)
+		MovRM(1, 4, 16)
+		MovRM(8, 4, 8)
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sb_done")
+		RawText("65 131 225 1")
+		Jcc(4, "al_sb_tail")
+		CmpRI8(1, 8, 1)
+		Jcc(12, "al_sb_tail")
+		Label("al_sb_avx_loop")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 1, 0, 6)
+		Byte(16)
+		ModMem(1, 6, 0)
+		RawText("73 131 248 1")
+		Jcc(4, "al_sb_avx_sub")
+		RawText("73 131 248 2")
+		Jcc(4, "al_sb_avx_mul")
+		Vex(1, 0, 0, 1, 0, 0, 0, 1)
+		Byte(88)
+		ModRR(0, 1)
+		Jmp("al_sb_avx_st")
+		Label("al_sb_avx_sub")
+		Vex(1, 0, 0, 1, 0, 0, 0, 1)
+		Byte(92)
+		ModRR(0, 1)
+		Jmp("al_sb_avx_st")
+		Label("al_sb_avx_mul")
+		Vex(1, 0, 0, 1, 0, 0, 0, 1)
+		Byte(89)
+		ModRR(0, 1)
+		Label("al_sb_avx_st")
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(17)
+		ModMem(0, 2, 0)
+		RawText("72 131 199 32 72 131 198 32 72 131 194 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_sb_avx_loop")
+		Vzeroupper()
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sb_done")
+		Label("al_sb_tail")
+		RawText("243 15 16 7 243 15 16 14")
+		RawText("73 131 248 1")
+		Jcc(4, "al_sb_sc_sub")
+		RawText("73 131 248 2")
+		Jcc(4, "al_sb_sc_mul")
+		RawText("243 15 88 193")
+		Jmp("al_sb_sc_st")
+		Label("al_sb_sc_sub")
+		RawText("243 15 92 193")
+		Jmp("al_sb_sc_st")
+		Label("al_sb_sc_mul")
+		RawText("243 15 89 193")
+		Label("al_sb_sc_st")
+		RawText("243 15 17 2")
+		RawText("72 131 199 4 72 131 198 4 72 131 194 4 72 255 201")
+		Jcc(5, "al_sb_tail")
+		Label("al_sb_done")
+		Ret()
+
+		Label("__simd_scale_f32")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 32)
+		MovRM(0, 4, 24)
+		MovRM(2, 4, 16)
+		MovRM(1, 4, 8)
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_ss_done")
+		RawText("102 72 15 110 208 242 15 90 210")
+		RawText("65 131 225 1")
+		Jcc(4, "al_ss_tail")
+		CmpRI8(1, 8, 1)
+		Jcc(12, "al_ss_tail")
+		Vex(2, 0, 1, 1, 0, 2, 0, 2)
+		Byte(24)
+		ModRR(2, 2)
+		Label("al_ss_avx_loop")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(89)
+		ModRR(0, 2)
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(17)
+		ModMem(0, 2, 0)
+		RawText("72 131 199 32 72 131 194 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_ss_avx_loop")
+		Vzeroupper()
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_ss_done")
+		Label("al_ss_tail")
+		RawText("243 15 16 7 243 15 89 194 243 15 17 2")
+		RawText("72 131 199 4 72 131 194 4 72 255 201")
+		Jcc(5, "al_ss_tail")
+		Label("al_ss_done")
+		Ret()
+
+		Label("__simd_fma_f32")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 40)
+		MovRM(6, 4, 32)
+		MovRM(8, 4, 24)
+		MovRM(2, 4, 16)
+		MovRM(1, 4, 8)
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sf_done")
+		RawText("65 247 193 1 0 0 0")
+		Jcc(4, "al_sf_tail")
+		CmpRI8(1, 8, 1)
+		Jcc(12, "al_sf_tail")
+		RawText("65 247 193 2 0 0 0")
+		Jcc(4, "al_sf_avx_nofma")
+		Label("al_sf_fma_loop")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 1, 0, 6)
+		Byte(16)
+		ModMem(1, 6, 0)
+		Vex(1, 0, 0, 1, 0, 2, 0, 8)
+		Byte(16)
+		ModMem(2, 8, 0)
+		Vex(2, 0, 1, 1, 1, 0, 0, 2)
+		Byte(168)
+		ModRR(0, 2)
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(17)
+		ModMem(0, 2, 0)
+		RawText("72 131 199 32 72 131 198 32 73 131 192 32 72 131 194 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_sf_fma_loop")
+		Jmp("al_sf_after_avx")
+		Label("al_sf_avx_nofma")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 1, 0, 6)
+		Byte(16)
+		ModMem(1, 6, 0)
+		Vex(1, 0, 0, 1, 0, 0, 0, 1)
+		Byte(89)
+		ModRR(0, 1)
+		Vex(1, 0, 0, 1, 0, 2, 0, 8)
+		Byte(16)
+		ModMem(2, 8, 0)
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(88)
+		ModRR(0, 2)
+		Vex(1, 0, 0, 1, 0, 0, 0, 2)
+		Byte(17)
+		ModMem(0, 2, 0)
+		RawText("72 131 199 32 72 131 198 32 73 131 192 32 72 131 194 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_sf_avx_nofma")
+		Label("al_sf_after_avx")
+		Vzeroupper()
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sf_done")
+		Label("al_sf_tail")
+		RawText("243 15 16 7 243 15 16 14 243 15 89 193 243 65 15 16 16 243 15 88 194 243 15 17 2")
+		RawText("72 131 199 4 72 131 198 4 73 131 192 4 72 131 194 4 72 255 201")
+		Jcc(5, "al_sf_tail")
+		Label("al_sf_done")
+		Ret()
+
+		Label("__simd_dot_f32")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 24)
+		MovRM(6, 4, 16)
+		MovRM(1, 4, 8)
+		RawText("15 87 192")
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sd_done")
+		RawText("65 247 193 1 0 0 0")
+		Jcc(4, "al_sd_tail")
+		CmpRI8(1, 8, 1)
+		Jcc(12, "al_sd_tail")
+		Vex(1, 0, 0, 1, 3, 3, 0, 3)
+		Byte(87)
+		ModRR(3, 3)
+		RawText("65 247 193 2 0 0 0")
+		Jcc(4, "al_sd_avx_loop")
+		Label("al_sd_fma_loop")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 1, 0, 6)
+		Byte(16)
+		ModMem(1, 6, 0)
+		Vex(2, 0, 1, 1, 0, 3, 0, 1)
+		Byte(184)
+		ModRR(3, 1)
+		RawText("72 131 199 32 72 131 198 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_sd_fma_loop")
+		Jmp("al_sd_hsum")
+		Label("al_sd_avx_loop")
+		Vex(1, 0, 0, 1, 0, 0, 0, 7)
+		Byte(16)
+		ModMem(0, 7, 0)
+		Vex(1, 0, 0, 1, 0, 1, 0, 6)
+		Byte(16)
+		ModMem(1, 6, 0)
+		Vex(1, 0, 0, 1, 0, 0, 0, 1)
+		Byte(89)
+		ModRR(0, 1)
+		Vex(1, 0, 0, 1, 3, 3, 0, 0)
+		Byte(88)
+		ModRR(3, 0)
+		RawText("72 131 199 32 72 131 198 32 72 131 233 8")
+		CmpRI8(1, 8, 1)
+		Jcc(13, "al_sd_avx_loop")
+		Label("al_sd_hsum")
+		Vex(3, 0, 1, 1, 0, 3, 0, 1)
+		Byte(25)
+		ModRR(3, 1)
+		Byte(1)
+		Vex(1, 0, 0, 0, 3, 0, 0, 1)
+		Byte(88)
+		ModRR(0, 1)
+		Vex(1, 0, 3, 0, 0, 0, 0, 0)
+		Byte(124)
+		ModRR(0, 0)
+		Vex(1, 0, 3, 0, 0, 0, 0, 0)
+		Byte(124)
+		ModRR(0, 0)
+		Vzeroupper()
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sd_done")
+		Label("al_sd_tail")
+		RawText("243 15 16 15 243 15 16 22 243 15 89 202 243 15 88 193")
+		RawText("72 131 199 4 72 131 198 4 72 255 201")
+		Jcc(5, "al_sd_tail")
+		Label("al_sd_done")
+		RawText("243 15 90 192 102 72 15 126 192")
+		Ret()
+
+		Label("__simd_mat4_mul_batch")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 32)
+		MovRM(6, 4, 24)
+		MovRM(2, 4, 16)
+		MovRM(1, 4, 8)
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sm_done")
+		RawText("65 247 193 2 0 0 0")
+		Jcc(4, "al_sm_sse_loop")
+		Label("al_sm_fma_loop")
+		For (ac As Integer In Range(4)) {
+			Vex(1, 0, 0, 0, 0, ac, 0, 7)
+			Byte(16)
+			ModMem(ac, 7, ac * 16)
+		}
+		For (jc As Integer In Range(4)) {
+			Vex(2, 0, 1, 0, 0, 4, 0, 6)
+			Byte(24)
+			ModMem(4, 6, jc * 16)
+			Vex(1, 0, 0, 0, 4, 4, 0, 0)
+			Byte(89)
+			ModRR(4, 0)
+			For (rc As Integer In Range(1, 4)) {
+				Vex(2, 0, 1, 0, 0, 5, 0, 6)
+				Byte(24)
+				ModMem(5, 6, jc * 16 + rc * 4)
+				Vex(2, 0, 1, 0, 5, 4, 0, rc)
+				Byte(184)
+				ModRR(4, rc)
+			}
+			Vex(1, 0, 0, 0, 0, 4, 0, 2)
+			Byte(17)
+			ModMem(4, 2, jc * 16)
+		}
+		RawText("72 131 199 64 72 131 198 64 72 131 194 64 72 255 201")
+		Jcc(5, "al_sm_fma_loop")
+		Vzeroupper()
+		Ret()
+		Label("al_sm_sse_loop")
+		For (ac2 As Integer In Range(4)) {
+			Byte(15)
+			Byte(16)
+			ModMem(ac2, 7, ac2 * 16)
+		}
+		For (jc2 As Integer In Range(4)) {
+			RawText("243 15 16")
+			ModMem(4, 6, jc2 * 16)
+			RawText("15 198 228 0 15 89 224")
+			For (rc2 As Integer In Range(1, 4)) {
+				RawText("243 15 16")
+				ModMem(5, 6, jc2 * 16 + rc2 * 4)
+				RawText("15 198 237 0")
+				Byte(15)
+				Byte(89)
+				ModRR(5, rc2)
+				RawText("15 88 229")
+			}
+			Byte(15)
+			Byte(17)
+			ModMem(4, 2, jc2 * 16)
+		}
+		RawText("72 131 199 64 72 131 198 64 72 131 194 64 72 255 201")
+		Jcc(5, "al_sm_sse_loop")
+		Label("al_sm_done")
+		Ret()
+
+		Label("__simd_mat4_vec4_batch")
+		Call("al_avx2_caps")
+		MovRR(9, 0)
+		MovRM(7, 4, 32)
+		MovRM(6, 4, 24)
+		MovRM(2, 4, 16)
+		MovRM(1, 4, 8)
+		Alu(133, 1, 1, 1)
+		Jcc(14, "al_sv_done")
+		RawText("65 247 193 2 0 0 0")
+		Jcc(4, "al_sv_sse_init")
+		For (va As Integer In Range(4)) {
+			Vex(1, 0, 0, 0, 0, va, 0, 7)
+			Byte(16)
+			ModMem(va, 7, va * 16)
+		}
+		Label("al_sv_fma_loop")
+		Vex(2, 0, 1, 0, 0, 4, 0, 6)
+		Byte(24)
+		ModMem(4, 6, 0)
+		Vex(1, 0, 0, 0, 4, 4, 0, 0)
+		Byte(89)
+		ModRR(4, 0)
+		For (vr As Integer In Range(1, 4)) {
+			Vex(2, 0, 1, 0, 0, 5, 0, 6)
+			Byte(24)
+			ModMem(5, 6, vr * 4)
+			Vex(2, 0, 1, 0, 5, 4, 0, vr)
+			Byte(184)
+			ModRR(4, vr)
+		}
+		Vex(1, 0, 0, 0, 0, 4, 0, 2)
+		Byte(17)
+		ModMem(4, 2, 0)
+		RawText("72 131 198 16 72 131 194 16 72 255 201")
+		Jcc(5, "al_sv_fma_loop")
+		Vzeroupper()
+		Ret()
+		Label("al_sv_sse_init")
+		For (va2 As Integer In Range(4)) {
+			Byte(15)
+			Byte(16)
+			ModMem(va2, 7, va2 * 16)
+		}
+		Label("al_sv_sse_loop")
+		RawText("243 15 16")
+		ModMem(4, 6, 0)
+		RawText("15 198 228 0 15 89 224")
+		For (vr2 As Integer In Range(1, 4)) {
+			RawText("243 15 16")
+			ModMem(5, 6, vr2 * 4)
+			RawText("15 198 237 0")
+			Byte(15)
+			Byte(89)
+			ModRR(5, vr2)
+			RawText("15 88 229")
+		}
+		Byte(15)
+		Byte(17)
+		ModMem(4, 2, 0)
+		RawText("72 131 198 16 72 131 194 16 72 255 201")
+		Jcc(5, "al_sv_sse_loop")
+		Label("al_sv_done")
+		Ret()
+	}
+
+	SaveRegs (symbol As String) {
+		LeaRip(0, symbol)
+		MovMR(0, 0, 3)
+		MovMR(0, 8, 12)
+		MovMR(0, 16, 13)
+		MovMR(0, 24, 14)
+		MovMR(0, 32, 15)
+		MovMR(0, 40, 4)
+		Push(0)
+	}
+}

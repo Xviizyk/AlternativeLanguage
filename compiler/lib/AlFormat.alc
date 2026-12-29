@@ -1,0 +1,89 @@
+Use Text
+
+Class AlFormat {
+	ScanLine (line As String, state As Link As List As Boolean) {
+		Set delta As Integer = 0
+		Set i As Integer = 0
+		Set n As Integer = line.Length()
+		Set multi As Boolean = state[0]
+		While (i < n) {
+			Set c As Integer = line.Code(i)
+			If (multi) {
+				If (c == 92 And i + 1 < n) {
+					i += 2
+				} Else If (c == 34 And i + 2 < n And line.Code(i + 1) == 34 And line.Code(i + 2) == 34) {
+					multi = False
+					i += 3
+				} Else {
+					i += 1
+				}
+				Continue
+			}
+			If (c == 34 And i + 2 < n And line.Code(i + 1) == 34 And line.Code(i + 2) == 34) {
+				multi = True
+				i += 3
+			} Else If (c == 34) {
+				i += 1
+				While (i < n And line.Code(i) != 34) {
+					If (line.Code(i) == 92) i += 1
+					i += 1
+				}
+				i += 1
+			} Else If (c == 35) {
+				Set close As Integer = line.IndexOf("#", i + 1)
+				If (close < 0) {
+					state[0] = multi
+					Return delta
+				}
+				i = close + 1
+			} Else If (c == 123) {
+				delta += 1
+				i += 1
+			} Else If (c == 125) {
+				delta -= 1
+				i += 1
+			} Else {
+				i += 1
+			}
+		}
+		state[0] = multi
+		Return delta
+	} As Integer
+
+	BraceDelta (line As String) {
+		Set state As List As Boolean = [False]
+		Return ScanLine(line, state)
+	} As Integer
+
+	FormatLines (lines As Link As List As String) {
+		Set formatted As List As String
+		Set depth As Integer = 0
+		Set state As List As Boolean = [False]
+		For (i As Integer In Range(lines.Count())) {
+			If (state[0]) {
+				formatted.Add(lines[i])
+				depth += ScanLine(lines[i], state)
+				If (depth < 0) depth = 0
+				Continue
+			}
+			Set t As String = lines[i].Trim()
+			If (t.Length() == 0) {
+				formatted.Add("")
+			} Else {
+				Set leading As Integer = 0
+				While (leading < t.Length() And t.Get(leading) == "}") leading += 1
+				Set indent As Integer = depth - leading
+				If (indent < 0) indent = 0
+				formatted.Add("\t".Repeat(indent) + t)
+				depth += ScanLine(t, state)
+				If (depth < 0) depth = 0
+			}
+		}
+		Return formatted
+	} As List As String
+
+	Format (text As String) {
+		Set lines As List As String = text.Replace("\r\n", "\n").Split("\n")
+		Return Text.Join(FormatLines(lines), "\n")
+	} As String
+} As Static

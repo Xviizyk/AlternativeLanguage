@@ -1,0 +1,14 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains cannot return a Link to local #
+# @tags negative,memory #
+
+Class ReturnLocalLink {
+	Bad () {
+		Set xs As List As Integer = [1, 2]
+		Return xs
+	} As Link As List As Integer
+
+	Main () {
+	}
+}

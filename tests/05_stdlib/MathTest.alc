@@ -1,0 +1,32 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+Use Assert
+Use MathI
+Use MathL
+Use MathF
+Use MathD
+Use Random
+
+Class MathTest {
+	Main () {
+		Assert.Eq(MathI.Pow(2, 10), 1024, "MathI.Pow")
+		Assert.Eq(MathI.Gcd(48, 18), 6, "MathI.Gcd")
+		Assert.True(MathI.IsPowerOfTwo(64), "MathI.IsPow2")
+		Assert.Eq(MathI.NextPowerOfTwo(50), 64, "MathI.NextPow2")
+		Assert.EqL(MathL.Sqrt(1000000L), 1000L, "MathL.Sqrt")
+		Assert.Approx(MathD.Sin(MathD.HalfPi()), 1.0, 0.0000001, "sin pi/2")
+		Assert.Approx(MathD.Cos(MathD.Pi()), -1.0, 0.0000001, "cos pi")
+		Assert.Approx(MathD.Exp(0.0), 1.0, 0.0000001, "exp 0")
+		Assert.Approx(MathD.Log(MathD.E()), 1.0, 0.0000001, "log e")
+		Assert.Approx(MathF.Clamp(0.0F, 1.0F, 2.5F) As Double, 1.0, 0.001, "MathF.Clamp")
+		Set r As Random
+		Set ok As Boolean = True
+		For (i As Integer In Range(100)) {
+			Set v As Integer = r.Between(10, 20)
+			If (v < 10 Or v >= 20) ok = False
+		}
+		Assert.True(ok, "Random.Between bounds")
+		Assert.Done()
+	}
+}

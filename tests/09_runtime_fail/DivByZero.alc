@@ -1,0 +1,13 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains Division by zero #
+# @tags runtime_fail #
+Use Terminal
+
+Class DivByZero {
+	Main () {
+		Set z As Integer = 0
+		Terminal.OutLine((5 / z) As String)
+	}
+}

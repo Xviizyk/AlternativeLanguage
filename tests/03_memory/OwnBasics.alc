@@ -1,0 +1,45 @@
+# @expect pass #
+# @modes own #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Memory
+
+Class OwnBasics {
+	Consume (v As List As Integer) {
+		Assert.True(v.Count() > 0, "consumed non-empty")
+	}
+
+	Borrow (v As Link As List As Integer) {
+		v.Add(20)
+	}
+
+	Make (x As Integer) {
+		Set v As List As Integer = [x]
+		Return v
+	} As List As Integer
+
+	Main () {
+		Assert.EqS(Memory.Mode(), "own", "mode is own")
+		Set a As List As Integer = Make(5)
+		Borrow(a)
+		Set b As List As Integer = a.Clone()
+		b.Add(99)
+		Assert.Eq(a.Count(), 2, "a len after clone")
+		Assert.Eq(b.Count(), 3, "b len after clone")
+		Set c As List As Integer = a
+		Consume(c)
+
+		For (i As Integer In Range(100)) {
+			Set tmp As List As Integer = Make(i)
+			If (i == 5) Continue
+			If (i == 20) Break
+		}
+
+		Set r As List As Integer = Make(1)
+		r = Make(2)
+		Assert.Eq(r[0], 2, "reassigned own value")
+		Assert.EqL(Memory.Collections(), 0L, "no gc in own mode")
+		Assert.Done()
+	}
+}

@@ -1,0 +1,207 @@
+Use MathF
+Use Vec3F
+Use Vec4F
+Use Unsafe
+
+Struct Mat4F {
+	Set M00 As Public Float = 1.0F
+	Set M10 As Public Float = 0.0F
+	Set M20 As Public Float = 0.0F
+	Set M30 As Public Float = 0.0F
+	Set M01 As Public Float = 0.0F
+	Set M11 As Public Float = 1.0F
+	Set M21 As Public Float = 0.0F
+	Set M31 As Public Float = 0.0F
+	Set M02 As Public Float = 0.0F
+	Set M12 As Public Float = 0.0F
+	Set M22 As Public Float = 1.0F
+	Set M32 As Public Float = 0.0F
+	Set M03 As Public Float = 0.0F
+	Set M13 As Public Float = 0.0F
+	Set M23 As Public Float = 0.0F
+	Set M33 As Public Float = 1.0F
+
+	Identity () {
+		Set m As Mat4F
+		Return m
+	} As Static Mat4F
+
+	Translation (x As Float, y As Float, z As Float) {
+		Set m As Mat4F
+		m.M03 = x
+		m.M13 = y
+		m.M23 = z
+		Return m
+	} As Static Mat4F
+
+	Scale (x As Float, y As Float, z As Float) {
+		Set m As Mat4F
+		m.M00 = x
+		m.M11 = y
+		m.M22 = z
+		Return m
+	} As Static Mat4F
+
+	RotationX (rad As Float) {
+		Set c As Float = MathF.Cos(rad)
+		Set s As Float = MathF.Sin(rad)
+		Set m As Mat4F
+		m.M11 = c
+		m.M21 = s
+		m.M12 = -s
+		m.M22 = c
+		Return m
+	} As Static Mat4F
+
+	RotationY (rad As Float) {
+		Set c As Float = MathF.Cos(rad)
+		Set s As Float = MathF.Sin(rad)
+		Set m As Mat4F
+		m.M00 = c
+		m.M20 = -s
+		m.M02 = s
+		m.M22 = c
+		Return m
+	} As Static Mat4F
+
+	RotationZ (rad As Float) {
+		Set c As Float = MathF.Cos(rad)
+		Set s As Float = MathF.Sin(rad)
+		Set m As Mat4F
+		m.M00 = c
+		m.M10 = s
+		m.M01 = -s
+		m.M11 = c
+		Return m
+	} As Static Mat4F
+
+	PerspectiveVulkan (fovYRad As Float, aspect As Float, zNear As Float, zFar As Float) {
+		Set f As Float = 1.0F / MathF.Tan(fovYRad * 0.5F)
+		Set m As Mat4F
+		m.M00 = f / aspect
+		m.M11 = -f
+		m.M22 = zFar / (zNear - zFar)
+		m.M32 = -1.0F
+		m.M23 = (zFar * zNear) / (zNear - zFar)
+		m.M33 = 0.0F
+		Return m
+	} As Static Mat4F
+
+	OrthoVulkan (left As Float, right As Float, bottom As Float, top As Float, zNear As Float, zFar As Float) {
+		Set m As Mat4F
+		m.M00 = 2.0F / (right - left)
+		m.M11 = -2.0F / (top - bottom)
+		m.M22 = 1.0F / (zNear - zFar)
+		m.M03 = -(right + left) / (right - left)
+		m.M13 = (top + bottom) / (top - bottom)
+		m.M23 = zNear / (zNear - zFar)
+		Return m
+	} As Static Mat4F
+
+	LookAt (eye As Vec3F, target As Vec3F, up As Vec3F) {
+		Set f As Vec3F = (target - eye).Normalized()
+		Set s As Vec3F = f.Cross(up).Normalized()
+		Set u As Vec3F = s.Cross(f)
+		Set m As Mat4F
+		m.M00 = s.X
+		m.M01 = s.Y
+		m.M02 = s.Z
+		m.M03 = -s.Dot(eye)
+		m.M10 = u.X
+		m.M11 = u.Y
+		m.M12 = u.Z
+		m.M13 = -u.Dot(eye)
+		m.M20 = -f.X
+		m.M21 = -f.Y
+		m.M22 = -f.Z
+		m.M23 = f.Dot(eye)
+		Return m
+	} As Static Mat4F
+
+	OpMul (b As Mat4F) {
+		Set r As Mat4F
+		r.M00 = M00 * b.M00 + M01 * b.M10 + M02 * b.M20 + M03 * b.M30
+		r.M10 = M10 * b.M00 + M11 * b.M10 + M12 * b.M20 + M13 * b.M30
+		r.M20 = M20 * b.M00 + M21 * b.M10 + M22 * b.M20 + M23 * b.M30
+		r.M30 = M30 * b.M00 + M31 * b.M10 + M32 * b.M20 + M33 * b.M30
+		r.M01 = M00 * b.M01 + M01 * b.M11 + M02 * b.M21 + M03 * b.M31
+		r.M11 = M10 * b.M01 + M11 * b.M11 + M12 * b.M21 + M13 * b.M31
+		r.M21 = M20 * b.M01 + M21 * b.M11 + M22 * b.M21 + M23 * b.M31
+		r.M31 = M30 * b.M01 + M31 * b.M11 + M32 * b.M21 + M33 * b.M31
+		r.M02 = M00 * b.M02 + M01 * b.M12 + M02 * b.M22 + M03 * b.M32
+		r.M12 = M10 * b.M02 + M11 * b.M12 + M12 * b.M22 + M13 * b.M32
+		r.M22 = M20 * b.M02 + M21 * b.M12 + M22 * b.M22 + M23 * b.M32
+		r.M32 = M30 * b.M02 + M31 * b.M12 + M32 * b.M22 + M33 * b.M32
+		r.M03 = M00 * b.M03 + M01 * b.M13 + M02 * b.M23 + M03 * b.M33
+		r.M13 = M10 * b.M03 + M11 * b.M13 + M12 * b.M23 + M13 * b.M33
+		r.M23 = M20 * b.M03 + M21 * b.M13 + M22 * b.M23 + M23 * b.M33
+		r.M33 = M30 * b.M03 + M31 * b.M13 + M32 * b.M23 + M33 * b.M33
+		Return r
+	} As Mat4F
+
+	TransformVec4 (v As Vec4F) {
+		Return Vec4F.Make(
+			M00 * v.X + M01 * v.Y + M02 * v.Z + M03 * v.W,
+			M10 * v.X + M11 * v.Y + M12 * v.Z + M13 * v.W,
+			M20 * v.X + M21 * v.Y + M22 * v.Z + M23 * v.W,
+			M30 * v.X + M31 * v.Y + M32 * v.Z + M33 * v.W
+		)
+	} As Vec4F
+
+	TransformPoint (p As Vec3F) {
+		Set w As Float = M30 * p.X + M31 * p.Y + M32 * p.Z + M33
+		Set x As Float = M00 * p.X + M01 * p.Y + M02 * p.Z + M03
+		Set y As Float = M10 * p.X + M11 * p.Y + M12 * p.Z + M13
+		Set z As Float = M20 * p.X + M21 * p.Y + M22 * p.Z + M23
+		If (w != 0.0F And w != 1.0F) Return Vec3F.Make(x / w, y / w, z / w)
+		Return Vec3F.Make(x, y, z)
+	} As Vec3F
+
+	TransformDir (d As Vec3F) {
+		Return Vec3F.Make(
+			M00 * d.X + M01 * d.Y + M02 * d.Z,
+			M10 * d.X + M11 * d.Y + M12 * d.Z,
+			M20 * d.X + M21 * d.Y + M22 * d.Z
+		)
+	} As Vec3F
+
+	Transpose () {
+		Set r As Mat4F
+		r.M00 = M00
+		r.M10 = M01
+		r.M20 = M02
+		r.M30 = M03
+		r.M01 = M10
+		r.M11 = M11
+		r.M21 = M12
+		r.M31 = M13
+		r.M02 = M20
+		r.M12 = M21
+		r.M22 = M22
+		r.M32 = M23
+		r.M03 = M30
+		r.M13 = M31
+		r.M23 = M32
+		r.M33 = M33
+		Return r
+	} As Mat4F
+
+	WriteToPtr (dst As Long) {
+		Unsafe.Store32(dst + 0L, AlRuntime.Float64To32(Unsafe.DoubleBits(M00 As Double)))
+		Unsafe.Store32(dst + 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(M10 As Double)))
+		Unsafe.Store32(dst + 8L, AlRuntime.Float64To32(Unsafe.DoubleBits(M20 As Double)))
+		Unsafe.Store32(dst + 12L, AlRuntime.Float64To32(Unsafe.DoubleBits(M30 As Double)))
+		Unsafe.Store32(dst + 16L, AlRuntime.Float64To32(Unsafe.DoubleBits(M01 As Double)))
+		Unsafe.Store32(dst + 20L, AlRuntime.Float64To32(Unsafe.DoubleBits(M11 As Double)))
+		Unsafe.Store32(dst + 24L, AlRuntime.Float64To32(Unsafe.DoubleBits(M21 As Double)))
+		Unsafe.Store32(dst + 28L, AlRuntime.Float64To32(Unsafe.DoubleBits(M31 As Double)))
+		Unsafe.Store32(dst + 32L, AlRuntime.Float64To32(Unsafe.DoubleBits(M02 As Double)))
+		Unsafe.Store32(dst + 36L, AlRuntime.Float64To32(Unsafe.DoubleBits(M12 As Double)))
+		Unsafe.Store32(dst + 40L, AlRuntime.Float64To32(Unsafe.DoubleBits(M22 As Double)))
+		Unsafe.Store32(dst + 44L, AlRuntime.Float64To32(Unsafe.DoubleBits(M32 As Double)))
+		Unsafe.Store32(dst + 48L, AlRuntime.Float64To32(Unsafe.DoubleBits(M03 As Double)))
+		Unsafe.Store32(dst + 52L, AlRuntime.Float64To32(Unsafe.DoubleBits(M13 As Double)))
+		Unsafe.Store32(dst + 56L, AlRuntime.Float64To32(Unsafe.DoubleBits(M23 As Double)))
+		Unsafe.Store32(dst + 60L, AlRuntime.Float64To32(Unsafe.DoubleBits(M33 As Double)))
+	}
+}

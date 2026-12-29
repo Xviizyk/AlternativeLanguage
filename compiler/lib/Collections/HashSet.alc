@@ -1,0 +1,27 @@
+Class HashSet Of T {
+	Set Items As Private Map As T And Boolean
+
+	Add (item As T) {
+		Items.Put(item, True)
+	}
+
+	Remove (item As T) {
+		Return Items.Remove(item)
+	} As Boolean
+
+	Contains (item As T) {
+		Return Items.Has(item)
+	} As Boolean
+
+	Count () {
+		Return Items.Count()
+	} As Integer
+
+	Clear () {
+		Items.Clear()
+	}
+
+	ToList () {
+		Return Items.Keys()
+	} As List As T
+}

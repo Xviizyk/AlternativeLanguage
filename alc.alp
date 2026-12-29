@@ -1,0 +1,10 @@
+# Alternative Language Project #
+name=alc
+version=1.0
+type=binary
+entry=compiler/Alc.alc
+output=bin/alc
+mem=gc
+target=host
+fast=true
+icon=images/icon.ico

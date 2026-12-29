@@ -1,0 +1,72 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression,concurrency #
+Use Assert
+Use Thread
+Use Mutex
+Use CondVar
+Use AtomicLong
+
+Class ThreadsBasic {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+
+		Set counter As AtomicLong
+		Set mu As Mutex
+		Set shared As Integer = 0
+		Set threads As List As Thread
+		For (ti As Integer In Range(4)) {
+			Set tid As Long = ti As Long
+			Set th As Thread = Thread.SpawnArg(Lambda (id As Long) {
+				Set local As Integer = 0
+				For (k As Integer In Range(1000)) {
+					local += 1
+					Set u As Long = counter.Increment()
+				}
+				mu.Lock()
+				shared += local
+				mu.Unlock()
+			}, tid)
+			threads.Add(th)
+		}
+		For (t As Thread In threads) t.Join()
+		Assert.EqL(counter.Get(), 4000L, "atomic counter")
+		Assert.Eq(shared, 4000, "mutex sum")
+
+		# Worker error propagation #
+		Set bad As Thread = Thread.Spawn(Lambda () { Throw Error.Create("boom") })
+		bad.Join()
+		Assert.True(bad.HasError(), "worker has error")
+		Assert.EqS(bad.ErrorMessage(), "boom", "worker error message")
+
+		# CondVar signal/wait #
+		Set cv As CondVar
+		Set ready As AtomicLong
+		Set cmu As Mutex
+		Set prod As Thread = Thread.Spawn(Lambda () {
+			Thread.Sleep(20)
+			cmu.Lock()
+			ready.Store(1L)
+			cv.Signal()
+			cmu.Unlock()
+		})
+		cmu.Lock()
+		While (ready.Get() == 0L) cv.Wait(cmu, 2000)
+		cmu.Unlock()
+		prod.Join()
+		Assert.EqL(ready.Get(), 1L, "condvar wake")
+
+		# Sequential spawns verify slot reuse & Handle release #
+		For (s As Integer In Range(50)) {
+			Set st As Thread = Thread.Spawn(Lambda () { Set u2 As Long = counter.Increment() })
+			st.Join()
+		}
+		Assert.EqL(counter.Get(), 4050L, "50 sequential spawns")
+		Assert.Eq(Thread.ActiveCount(), 0, "active count back to 0")
+		Assert.Done()
+	}
+}

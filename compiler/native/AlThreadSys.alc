@@ -1,0 +1,9 @@
+Class AlThreadSys {
+	SpawnNative (statePtr As Long) As Long
+	JoinNative (statePtr As Long)
+	RunBg (cmd As String, statePtr As Long) As Integer
+	CancelBg (statePtr As Long)
+	WaitWord (addr As Long, expected As Integer, timeoutMs As Integer)
+	WakeOne (addr As Long)
+	WakeAll (addr As Long)
+} As Static

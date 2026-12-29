@@ -1,0 +1,98 @@
+Class Math {
+	Pi () { Return 3.1415927F } As Float
+	PiD () { Return 3.141592653589793 } As Double
+	E () { Return 2.718281828459045 } As Double
+	Radians (degrees As Double) { Return degrees * 3.141592653589793 / 180.0 } As Double
+	Degrees (radians As Double) { Return radians * 180.0 / 3.141592653589793 } As Double
+	Lerp (from As Double, to As Double, t As Double) { Return from + (to - from) * t } As Double
+	Sign (v As Integer) { If (v < 0) Return -1
+		If (v > 0) Return 1
+		Return 0 } As Integer
+	Sign (v As Double) { If (v < 0.0) Return -1
+		If (v > 0.0) Return 1
+		Return 0 } As Integer
+
+	Sqrt (v As Double) As Double
+	Sin (v As Double) As Double
+	Cos (v As Double) As Double
+	Tan (v As Double) As Double
+	Asin (v As Double) As Double
+	Acos (v As Double) As Double
+	Atan (v As Double) As Double
+	Atan2 (y As Double, x As Double) As Double
+	Exp (v As Double) As Double
+	Log (v As Double) As Double
+	Log10 (v As Double) As Double
+	Pow (v As Double, p As Double) As Double
+	Floor (v As Double) As Double
+	Ceil (v As Double) As Double
+	Round (v As Double) As Double
+	Truncate (v As Double) As Double
+
+	SqrtD (v As Double) { Return Math.Sqrt(v) } As Double
+	PowD (v As Double, p As Double) { Return Math.Pow(v, p) } As Double
+	FloorD (v As Double) { Return Math.Floor(v) } As Double
+	CeilD (v As Double) { Return Math.Ceil(v) } As Double
+	RoundD (v As Double) { Return Math.Round(v) } As Double
+	SqrtF (v As Float) { Return Math.Sqrt(v As Double) As Float } As Float
+	PowF (v As Float, p As Float) { Return Math.Pow(v As Double, p As Double) As Float } As Float
+	FloorF (v As Float) { Return Math.Floor(v As Double) As Float } As Float
+	CeilF (v As Float) { Return Math.Ceil(v As Double) As Float } As Float
+	RoundF (v As Float) { Return Math.Round(v As Double) As Float } As Float
+	SinF (v As Float) { Return Math.Sin(v As Double) As Float } As Float
+	CosF (v As Float) { Return Math.Cos(v As Double) As Float } As Float
+	TanF (v As Float) { Return Math.Tan(v As Double) As Float } As Float
+
+	AbsI (v As Integer) { If (v < 0) Return 0 - v
+		Return v } As Integer
+	AbsF (v As Float) { If (v < 0.0F) Return -v
+		Return v } As Float
+	AbsD (v As Double) { If (v < 0.0) Return -v
+		Return v } As Double
+	Abs (v As Integer) { If (v < 0) Return 0 - v
+		Return v } As Integer
+	Abs (v As Float) { If (v < 0.0F) Return -v
+		Return v } As Float
+	Abs (v As Double) { If (v < 0.0) Return -v
+		Return v } As Double
+
+	MinI (a As Integer, b As Integer) { If (a < b) Return a
+		Return b } As Integer
+	MinF (a As Float, b As Float) { If (a < b) Return a
+		Return b } As Float
+	MinD (a As Double, b As Double) { If (a < b) Return a
+		Return b } As Double
+	MaxI (a As Integer, b As Integer) { If (a > b) Return a
+		Return b } As Integer
+	MaxF (a As Float, b As Float) { If (a > b) Return a
+		Return b } As Float
+	MaxD (a As Double, b As Double) { If (a > b) Return a
+		Return b } As Double
+	Min (a As Integer, b As Integer) { If (a < b) Return a
+		Return b } As Integer
+	Min (a As Float, b As Float) { If (a < b) Return a
+		Return b } As Float
+	Min (a As Double, b As Double) { If (a < b) Return a
+		Return b } As Double
+	Max (a As Integer, b As Integer) { If (a > b) Return a
+		Return b } As Integer
+	Max (a As Float, b As Float) { If (a > b) Return a
+		Return b } As Float
+	Max (a As Double, b As Double) { If (a > b) Return a
+		Return b } As Double
+
+	ClampI (min As Integer, max As Integer, value As Integer) { If (value < min) Return min
+		If (value > max) Return max
+		Return value } As Integer
+	ClampF (min As Float, max As Float, value As Float) { If (value < min) Return min
+		If (value > max) Return max
+		Return value } As Float
+	ClampD (min As Double, max As Double, value As Double) { If (value < min) Return min
+		If (value > max) Return max
+		Return value } As Double
+	Clamp (min As Integer, max As Integer, value As Integer) { If (value < min) Return min
+		If (value > max) Return max
+		Return value } As Integer
+	Clamp (min As Float, max As Float, value As Float) { Return Math.ClampF(min, max, value) } As Float
+	Clamp (min As Double, max As Double, value As Double) { Return Math.ClampD(min, max, value) } As Double
+} As Static

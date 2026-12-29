@@ -1,0 +1,636 @@
+Use Text
+Use ../diag/Diag
+
+Class Tables {
+	Set Kinds As Public List As String
+	Set Texts As Public List As String
+	Set Lines As Public List As Integer
+	Set TokCol As Public List As Integer
+	Set TokFile As Public List As Integer
+	Set FileNames As Public List As String
+	Set NativeLibs As Public Map As String And String
+	Set Pos As Public Integer = 0
+	Set Stop As Public Integer = 1000000000
+	Set SearchDirs As Public List As String
+	Set FVis As Public List As Integer
+	Set MVis As Public List As Integer
+	Set CName As Public List As String
+	Set CBase As Public List As String
+	Set CAbstract As Public List As Boolean
+	Set CStatic As Public List As Boolean
+	Set CRef As Public List As Boolean
+	Set CStart As Public List As Integer
+	Set CSize As Public List As Integer
+	Set CSlots As Public List As Integer
+	Set CCompiled As Public List As Boolean
+	Set CBasePos As Public List As Integer
+	Set CReference As Public List As Boolean
+	Set CIface As Public List As Boolean
+	Set CStruct As Public List As Boolean
+	Set CImpl As Public List As String
+	Set CGeneric As Public List As Boolean
+	Set CGenParams As Public List As String
+	Set CTArgs As Public List As String
+	Set CTemplate As Public List As Integer
+	Set CId As Public List As String
+	Set CMark As Public List As Integer
+	Set MSel As Public List As Integer
+	Set MGen As Public List As String
+	Set MTemplate As Public List As Integer
+	Set MTArgs As Public List As String
+	Set InstIndex As Public Map As String And Integer
+	Set MPDef As Public List As String
+	Set IfaceCount As Public Integer = 0
+	Set COnDemand As Public List As Boolean
+	Set CNoOwn As Public List As Boolean
+	Set CUsesUnsafe As Public List As Boolean
+	Set TParams As Public List As String
+	Set TArgs As Public List As String
+	Set ScanDone As Public Boolean = False
+	Set ClassIndex As Public Map As String And Integer
+	Set CMaybe As Public List As Boolean
+	Set CKey As Public List As String
+	Set UsedCIds As Public Map As String And Boolean
+	Set AmbigClass As Public Map As String And Boolean
+	Set ClassByPath As Public Map As String And Integer
+	Set EnumByPath As Public Map As String And Integer
+	Set LocalAlias As Public Map As String And Integer
+	Set PathPrefixes As Public Map As String And Boolean
+	Set EmbedKeys As Public List As String
+	Set EmbedPaths As Public List As String
+
+	Set EnumIndex As Public Map As String And Integer
+	Set ENames As Public List As String
+	Set EMEnum As Public List As Integer
+	Set EMName As Public List As String
+	Set EMValue As Public List As Integer
+
+	Set FClass As Public List As Integer
+	Set FName As Public List As String
+	Set FType As Public List As String
+	Set FStatic As Public List As Boolean
+	Set FOffset As Public List As Integer
+	Set FInit As Public List As Integer
+	Set FLabel As Public List As String
+	Set FieldHead As Public Map As String And Integer
+	Set FieldTail As Public Map As String And Integer
+	Set NextField As Public List As Integer
+	Set MethHead As Public Map As String And Integer
+	Set MethTail As Public Map As String And Integer
+	Set NextMeth As Public List As Integer
+
+	IndexField (ci As Integer, name As String, fi As Integer) {
+		NextField.Add(-1)
+		Set k As String = ci As String + ":" + name
+		If (FieldHead.Has(k)) {
+			NextField[FieldTail[k]] = fi
+			FieldTail[k] = fi
+		} Else {
+			FieldHead[k] = fi
+			FieldTail[k] = fi
+		}
+	}
+
+	IndexMethod (ci As Integer, name As String, mi As Integer) {
+		NextMeth.Add(-1)
+		Set k As String = ci As String + ":" + name
+		If (MethHead.Has(k)) {
+			NextMeth[MethTail[k]] = mi
+			MethTail[k] = mi
+		} Else {
+			MethHead[k] = mi
+			MethTail[k] = mi
+		}
+	}
+
+	Set MClass As Public List As Integer
+	Set MName As Public List As String
+	Set MPNames As Public List As String
+	Set MPTypes As Public List As String
+	Set MRet As Public List As String
+	Set MStatic As Public List As Boolean
+	Set MAbstract As Public List As Boolean
+	Set MPrivate As Public List As Boolean
+	Set MBody As Public List As Integer
+	Set MLabel As Public List As String
+	Set MSlot As Public List As Integer
+	Set MExtern As Public List As Boolean
+	Set MPrecompiled As Public List As Boolean
+	Set CPrecomp As Public List As Boolean
+	Set EPrecompiled As Public List As Boolean
+	Set EIrName As Public List As String
+	Set LibMode As Public Boolean = False
+	Set LibOnDemand As Public Boolean = False
+	Set LibTag As Public String = ""
+	Set LibName As Public String = ""
+	Set LibOwnClass As Public List As Boolean
+	Set LibOwnEnum As Public List As Boolean
+	Set StdExcludeDirs As Public List As String
+	Set FileTokStart As Public List As Integer
+	Set FileTokEnd As Public List As Integer
+	Set FileIsLibOwn As Public List As Boolean
+	Set FileClassIdx As Public List As Integer
+	Set FileEnumIdx As Public List As Integer
+	Set FileUsesRaw As Public List As String
+	Set FileEmbedsRaw As Public List As String
+	Set LoadedIrArchs As Public List As String
+
+	Kind () {
+		Return Kinds[Pos]
+	} As String
+
+	Tok () {
+		Return Texts[Pos]
+	} As String
+
+	IsOp (s As String) {
+		Return Kinds[Pos] == "op" And Texts[Pos] == s
+	} As Boolean
+
+	IsWord (s As String) {
+		Return Kinds[Pos] == "id" And Texts[Pos] == s
+	} As Boolean
+
+	OpAt (i As Integer, s As String) {
+		Return i < Kinds.Count() And Kinds[i] == "op" And Texts[i] == s
+	} As Boolean
+
+	Next () {
+		If (Pos < Kinds.Count() - 1) Pos += 1
+	}
+
+	FailAt (at As Integer, msg As String) {
+		Set p As Integer = at
+		If (p < 0 Or p >= Lines.Count() Or p >= TokFile.Count()) p = Pos
+		Set where As String = ""
+		If (p < Lines.Count() And p < TokFile.Count()) {
+			Set file As String = FileNames[TokFile[p]]
+			Set ln As Integer = Lines[p]
+			Set col As Integer = 1
+			Set tokLen As Integer = 1
+			If (p < TokCol.Count()) col = TokCol[p]
+			If (p < Texts.Count()) {
+				Set tk As String = Texts[p]
+				If (Kinds[p] == "str") {
+					tokLen = tk.Length() + 2
+				} Else If (Kinds[p] != "nl" And Kinds[p] != "eof" And tk.Length() > 0) {
+					tokLen = tk.Length()
+				}
+			}
+			Diag.SetLocation(file, ln, col, tokLen, msg)
+			where = file + ":" + ln As String + ": "
+		}
+		Throw Error.Create(where + msg)
+	}
+
+	Fail (msg As String) {
+		FailAt(Pos, msg)
+	}
+
+	ExpectOp (s As String) {
+		If (Not IsOp(s)) Fail("expected '" + s + "' but found '" + Tok() + "'")
+		Next()
+	}
+
+	ExpectWord (s As String) {
+		If (Not IsWord(s)) Fail("expected '" + s + "' but found '" + Tok() + "'")
+		Next()
+	}
+
+	TryOp (s As String) {
+		If (IsOp(s)) {
+			Next()
+			Return True
+		}
+		Return False
+	} As Boolean
+
+	TryWord (s As String) {
+		If (IsWord(s)) {
+			Next()
+			Return True
+		}
+		Return False
+	} As Boolean
+
+	Ident () {
+		If (Kind() == "op" And (Texts[Pos] == "&&" Or Texts[Pos] == "||" Or Texts[Pos] == "!")) {
+			Set w As String = "And"
+			If (Texts[Pos] == "||") w = "Or"
+			If (Texts[Pos] == "!") w = "Not"
+			Next()
+			Return w
+		}
+		If (Kind() != "id") Fail("expected a name but found '" + Tok() + "'")
+		Set t As String = Tok()
+		Next()
+		Return t
+	} As String
+
+	SkipNl () {
+		While (Kind() == "nl") Next()
+	}
+
+	EndOfStmt () {
+		If (Kind() == "nl") {
+			SkipNl()
+			Return
+		}
+		If (Kind() == "eof" Or IsOp("}") Or IsWord("Else")) Return
+		Fail("expected the end of the line but found '" + Tok() + "'")
+	}
+
+	SkipBlock () {
+		Set depth As Integer = 0
+		While (True) {
+			If (Kind() == "eof") Fail("unbalanced braces")
+			If (IsOp("{")) depth += 1
+			If (IsOp("}")) {
+				depth -= 1
+				If (depth == 0) {
+					Next()
+					Return
+				}
+			}
+			Next()
+		}
+	}
+
+	SkipToEol () {
+		While (Kind() != "nl" And Kind() != "eof" And Not IsOp("}")) Next()
+	}
+
+	IsFunc (t As String) {
+		Set b As String = StripPrefix(t)
+		Return b == "Func" Or b.StartsWith("Func As ") Or b.StartsWith("Func To ")
+	} As Boolean
+
+	SplitFuncType (t As String) {
+		Set b As String = StripPrefix(t)
+		If (b == "Func") Return ["", "Void"]
+		Set toks As List As String = b.Split(" ")
+		Set params As List As String
+		Set cur As String = ""
+		Set ret As String = "Void"
+		Set i As Integer = 1
+		If (i < toks.Count() And toks[i] == "As") {
+			i += 1
+			Set needAnd As Integer = 0
+			Set funcDepth As Integer = 0
+			While (i < toks.Count()) {
+				Set tk As String = toks[i]
+				If (tk == "To" And funcDepth == 0) {
+					If (cur != "") params.Add(cur)
+					cur = ""
+					Set restToks As List As String
+					For (ri As Integer In Range(i + 1, toks.Count())) restToks.Add(toks[ri])
+					ret = Text.Join(restToks, " ")
+					Break
+				}
+				If (tk == "And" And needAnd == 0 And funcDepth == 0) {
+					If (cur != "") params.Add(cur)
+					cur = ""
+					i += 1
+					Continue
+				}
+				If (tk == "To" And funcDepth > 0) {
+					funcDepth -= 1
+				} Else If (tk == "And" And needAnd > 0) {
+					needAnd -= 1
+				} Else If (tk == "Map" And i + 1 < toks.Count() And toks[i + 1] == "As") {
+					needAnd += 1
+				} Else If (tk == "Func") {
+					funcDepth += 1
+				} Else If (Not AmbigClass.Has(tk) And ClassIndex.Has(tk)) {
+					Set gci As Integer = ClassIndex[tk]
+					If (CGeneric[gci] And i + 1 < toks.Count() And toks[i + 1] == "As") {
+						needAnd += CGenParams[gci].Split("|").Count() - 1
+					}
+				}
+				If (cur == "") {
+					cur = tk
+				} Else {
+					cur = cur + " " + tk
+				}
+				i += 1
+			}
+			If (cur != "") params.Add(cur)
+		} Else If (i < toks.Count() And toks[i] == "To") {
+			Set restToks2 As List As String
+			For (ri2 As Integer In Range(i + 1, toks.Count())) restToks2.Add(toks[ri2])
+			ret = Text.Join(restToks2, " ")
+		}
+		If (ret == "") ret = "Void"
+		Return [Text.Join(params, "|"), ret]
+	} As List As String
+
+	FuncParams (t As String) {
+		Set r As List As String
+		Set parts As List As String = SplitFuncType(t)
+		If (parts[0] == "") Return r
+		For (p As String In parts[0].Split("|")) r.Add(p)
+		Return r
+	} As List As String
+
+	FuncRet (t As String) {
+		Return SplitFuncType(t)[1]
+	} As String
+
+	Sanitize (s As String) {
+		Set r As String = ""
+		For (i As Integer In Range(s.Length())) {
+			Set c As String = s.Get(i)
+			If (Text.IsLetterOrDigit(c)) {
+				r = r + c
+			} Else {
+				r = r + "_"
+			}
+		}
+		Return r
+	} As String
+
+	TParamIndex (name As String) {
+		Set i As Integer = TParams.Count() - 1
+		While (i >= 0) {
+			If (TParams[i] == name) Return i
+			i -= 1
+		}
+		Return -1
+	} As Integer
+
+	ImplementsIface (ci As Integer, iface As Integer) {
+		Set c As Integer = ci
+		While (c >= 0) {
+			If (CImpl[c] != "") {
+				For (n As String In CImpl[c].Split("|")) {
+					If (n == CName[iface] Or ClassOf(n) == iface) Return True
+				}
+			}
+			If (CBase[c] == "") Return False
+			c = ClassOf(CBase[c])
+		}
+		Return False
+	} As Boolean
+
+	StripPrefix (t As String) {
+		Set r As String = t
+		While (True) {
+			If (r.StartsWith("Maybe ")) {
+				r = r.Substring(6)
+			} Else If (r.StartsWith("Link ")) {
+				r = r.Substring(5)
+			} Else {
+				Return r
+			}
+		}
+		Return r
+	} As String
+
+	IsMaybe (t As String) {
+		Return t.StartsWith("Maybe ")
+	} As Boolean
+
+	IsLink (t As String) {
+		Return t.StartsWith("Link ") Or t.StartsWith("Maybe Link ")
+	} As Boolean
+
+	IsList (t As String) {
+		Return StripPrefix(t).StartsWith("List As ")
+	} As Boolean
+
+	IsMap (t As String) {
+		Return StripPrefix(t).StartsWith("Map As ")
+	} As Boolean
+
+	MapKey (t As String) {
+		Set b As String = StripPrefix(t).Substring(7)
+		Return b.Substring(0, b.IndexOf(" And ", 0))
+	} As String
+
+	MapVal (t As String) {
+		Set b As String = StripPrefix(t).Substring(7)
+		Return b.Substring(b.IndexOf(" And ", 0) + 5)
+	} As String
+
+	ElemType (t As String) {
+		Return StripPrefix(t).Substring(8)
+	} As String
+
+	IsInt (t As String) {
+		Return StripPrefix(t) == "Integer"
+	} As Boolean
+
+	IsNumeric (t As String) {
+		Set b As String = StripPrefix(t)
+		Return b == "Integer" Or b == "Long" Or b == "Float" Or b == "Double"
+	} As Boolean
+
+	IsFloating (t As String) {
+		Set b As String = StripPrefix(t)
+		Return b == "Float" Or b == "Double"
+	} As Boolean
+
+	IsWhole (t As String) {
+		Set b As String = StripPrefix(t)
+		Return b == "Integer" Or b == "Long"
+	} As Boolean
+
+	IsString (t As String) {
+		Return StripPrefix(t) == "String"
+	} As Boolean
+
+	IsBool (t As String) {
+		Return StripPrefix(t) == "Boolean"
+	} As Boolean
+
+	ClassOf (t As String) {
+		Set b As String = StripPrefix(t)
+		If (ClassIndex.Has(b)) Return ClassIndex[b]
+		Return -1
+	} As Integer
+
+	CurFile (at As Integer = -1) {
+		Set p As Integer = at
+		If (p < 0 Or p >= TokFile.Count()) p = Pos
+		If (p >= 0 And p < TokFile.Count()) Return TokFile[p]
+		Return -1
+	} As Integer
+
+	TypeNameOf (ci As Integer) {
+		If (AmbigClass.Has(CName[ci])) Return CKey[ci]
+		Return CName[ci]
+	} As String
+
+	ResolveClass (name As String, at As Integer = -1) {
+		Set fi As Integer = CurFile(at)
+		If (fi >= 0) {
+			Set lk As String = fi As String + ":" + name
+			If (LocalAlias.Has(lk)) {
+				Set li As Integer = LocalAlias[lk]
+				If (li == -2) FailAt(at, "ambiguous class name '" + name + "' — use an alias (Use path/" + name + " As Alias)")
+				Return li
+			}
+		}
+		If (ClassIndex.Has(name)) {
+			If (AmbigClass.Has(name)) FailAt(at, "ambiguous class name '" + name + "' — use an alias (Use path/" + name + " As Alias)")
+			Return ClassIndex[name]
+		}
+		Return -1
+	} As Integer
+
+	IsSubclass (ci As Integer, anc As Integer) {
+		Set c As Integer = ci
+		While (c >= 0) {
+			If (c == anc) Return True
+			If (CBase[c] == "") Return False
+			c = ClassOf(CBase[c])
+		}
+		Return False
+	} As Boolean
+
+	NeedsCopy (t As String) {
+		If (IsLink(t) Or IsStruct(t)) Return False
+		If (IsList(t) Or IsMap(t)) Return True
+		Set ci As Integer = ClassOf(t)
+		Return ci >= 0 And Not CRef[ci]
+	} As Boolean
+
+	CanAssign (to As String, from As String) {
+		Set a As String = StripPrefix(to)
+		Set b As String = StripPrefix(from)
+		If (b == "Null") Return IsMaybe(to) Or IsLink(to) Or (Not IsValueType(a) And Not IsStruct(a))
+		If (a == b) Return True
+		If (a == "Long" And b == "Integer") Return True
+		If (a == "Float" And (b == "Integer" Or b == "Long")) Return True
+		If (a == "Double" And (b == "Integer" Or b == "Long" Or b == "Float")) Return True
+		Set ca As Integer = ClassOf(a)
+		Set cb As Integer = ClassOf(b)
+		If (ca >= 0 And cb >= 0) Return IsSubclass(cb, ca) Or (CIface[ca] And ImplementsIface(cb, ca))
+		Return False
+	} As Boolean
+
+	CanPass (to As String, from As String) {
+		If (IsFloating(to) And IsWhole(from)) Return False
+		Return CanAssign(to, from)
+	} As Boolean
+
+	IsValueType (a As String) {
+		Return a == "Integer" Or a == "Long" Or a == "Boolean" Or a == "Float" Or a == "Double" Or EnumIndex.Has(a)
+	} As Boolean
+
+	IsBoxed (t As String) {
+		Return IsMaybe(t) And IsValueType(StripPrefix(t))
+	} As Boolean
+
+	NeedsConv (to As String, from As String) {
+		If (IsFloating(to) And IsWhole(from)) Return True
+		Return IsBoxed(to) And Not IsMaybe(from) And StripPrefix(from) != "Null"
+	} As Boolean
+
+	IsStruct (t As String) {
+		Set ci As Integer = ClassOf(t)
+		Return ci >= 0 And CStruct[ci]
+	} As Boolean
+
+	IsEnum (t As String) {
+		Return EnumIndex.Has(StripPrefix(t))
+	} As Boolean
+
+	EnumFirst (en As String) {
+		Set ei As Integer = EnumIndex[en]
+		For (i As Integer In Range(EMEnum.Count())) {
+			If (EMEnum[i] == ei) Return EMValue[i]
+		}
+		Return 0
+	} As Integer
+
+	TypeSupported (t As String) {
+		Set b As String = StripPrefix(t)
+	}
+
+	FindField (ci As Integer, name As String) {
+		Set c As Integer = ci
+		While (c >= 0) {
+			Set fk As String = c As String + ":" + name
+			If (FieldHead.Has(fk)) Return FieldHead[fk]
+			If (CBase[c] == "") Return -1
+			c = ClassOf(CBase[c])
+		}
+		Return -1
+	} As Integer
+
+	MinParams (mi As Integer) {
+		If (MPTypes[mi] == "") Return 0
+		Set defs As List As String = MPDef[mi].Split("|")
+		Set n As Integer = 0
+		For (i As Integer In Range(defs.Count())) {
+			If (defs[i] == "-1") n = i + 1
+		}
+		Return n
+	} As Integer
+
+	Accepts (mi As Integer, argc As Integer) {
+		Return argc <= ParamCount(mi) And argc >= MinParams(mi)
+	} As Boolean
+
+	ParamCount (mi As Integer) {
+		If (MPTypes[mi] == "") Return 0
+		Return MPTypes[mi].Split("|").Count()
+	} As Integer
+
+	ParamType (mi As Integer, i As Integer) {
+		Set parts As List As String = MPTypes[mi].Split("|")
+		Return parts[i]
+	} As String
+
+	FindMethod (ci As Integer, name As String, args As List As String) {
+		Set pass As Integer = 0
+		While (pass < 3) {
+			Set c As Integer = ci
+			While (c >= 0) {
+				Set mk As String = c As String + ":" + name
+				If (MethHead.Has(mk)) {
+					Set m As Integer = MethHead[mk]
+					While (m >= 0) {
+						If (MGen[m] == "" And Accepts(m, args.Count())) {
+							If (ArgsMatch(m, args, pass)) Return m
+						}
+						m = NextMeth[m]
+					}
+				}
+				If (CBase[c] == "") {
+					c = -1
+				} Else {
+					c = ClassOf(CBase[c])
+				}
+			}
+			pass += 1
+		}
+		Return -1
+	} As Integer
+
+	ArgsMatch (m As Integer, args As List As String, mode As Integer) {
+		Set pts As List As String = MPTypes[m].Split("|")
+		For (i As Integer In Range(args.Count())) {
+			If (args.Count() == 0) Return True
+			If (mode == 0) {
+				If (IsMaybe(pts[i]) != IsMaybe(args[i]) Or StripPrefix(pts[i]) != StripPrefix(args[i])) Return False
+			} Else If (mode == 1) {
+				If (Not CanPass(pts[i], args[i]) Or (IsMaybe(args[i]) And Not IsMaybe(pts[i]))) Return False
+			} Else {
+				If (Not CanAssign(pts[i], args[i])) Return False
+			}
+		}
+		Return True
+	} As Boolean
+
+	HasMethodNamed (ci As Integer, name As String) {
+		Set c As Integer = ci
+		While (c >= 0) {
+			If (MethHead.Has(c As String + ":" + name)) Return True
+			If (CBase[c] == "") Return False
+			c = ClassOf(CBase[c])
+		}
+		Return False
+	} As Boolean
+}

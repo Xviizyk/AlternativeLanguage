@@ -1,0 +1,53 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use File
+Use Directory
+Use Path
+Use ByteBuffer
+Use Text
+
+Class FileDirTest {
+	Main () {
+		Set root As String = "al_file_test_dir"
+		If (Directory.Exists(root)) Directory.Delete(root, True)
+		Directory.Create(root + "/sub")
+		Assert.True(Directory.Exists(root + "/sub"), "dir created")
+		File.WriteText(root + "/a.txt", "line1\n")
+		File.AppendText(root + "/a.txt", "line2\n")
+		Assert.EqS(Text.Join(File.ReadLines(root + "/a.txt"), "|"), "line1|line2", "append+readlines")
+		File.Copy(root + "/a.txt", root + "/b.txt")
+		Assert.EqS(File.ReadText(root + "/b.txt"), "line1\nline2\n", "copy via ReadPtr")
+		File.Move(root + "/b.txt", root + "/sub/c.txt")
+		Assert.False(File.Exists(root + "/b.txt"), "moved src gone")
+		Assert.True(File.Exists(root + "/sub/c.txt"), "moved dst exists")
+		Assert.EqS(Path.FileName("/a/b/c.txt"), "c.txt", "Path.FileName")
+		Assert.EqS(Path.Extension("/a/b/c.txt"), ".txt", "Path.Extension")
+
+		Set bb As ByteBuffer
+		bb.Init(16L)
+		bb.PutI32(0L, 123456)
+		bb.PutF64(8L, 3.5)
+		bb.WriteToFile(root + "/bin.dat")
+		bb.Free()
+		Set bb2 As ByteBuffer
+		Assert.True(bb2.ReadFromFile(root + "/bin.dat"), "ByteBuffer read")
+		Assert.Eq(bb2.GetI32(0L), 123456, "ByteBuffer i32")
+		Assert.Approx(bb2.GetF64(8L), 3.5, 0.0001, "ByteBuffer f64")
+		bb2.Free()
+
+		Set caught As Boolean = False
+		Try {
+			File.ReadText(root + "/missing.txt")
+		} Catch (e As Error) {
+			caught = True
+		}
+		Assert.True(caught, "missing file throws")
+
+		Directory.Delete(root, True)
+		Assert.False(Directory.Exists(root), "dir deleted")
+		Assert.Done()
+	}
+}

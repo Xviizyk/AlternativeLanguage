@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains is not a static method #
+# @tags negative #
+Use Thing
+
+Class Main {
+	Main () {
+		Thing.Go()
+	}
+}

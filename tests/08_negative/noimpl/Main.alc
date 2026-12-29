@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains does not implement #
+# @tags negative #
+Use BadTri
+
+Class Main {
+	Main () {
+	}
+}
