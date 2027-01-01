@@ -64,6 +64,12 @@ Class Unsafe {
 	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long) As Long
 	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long, a17 As Long) As Long
 	CCall (function As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long, a7 As Long, a8 As Long, a9 As Long, a10 As Long, a11 As Long, a12 As Long, a13 As Long, a14 As Long, a15 As Long, a16 As Long, a17 As Long, a18 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long, a2 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long) As Long
+	CCallVar (function As Long, nFixed As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long, a5 As Long, a6 As Long) As Long
 	CCallFp (function As Long, fpMask As Long) As Long
 	CCallFp (function As Long, fpMask As Long, a1 As Long) As Long
 	CCallFp (function As Long, fpMask As Long, a1 As Long, a2 As Long) As Long
@@ -97,6 +103,8 @@ Class Unsafe {
 	ThreadSpawn (stackTop As Long, fnAddr As Long, arg As Long, ctidPtr As Long) As Long
 	ThreadEntryAddr () As Long
 	WinThreadThunkAddr () As Long
+	CrashThunkAddr () As Long
+	SigRestorerAddr () As Long
 	AllocLockAddr () As Long
 	MemLockAddr () As Long
 	RtLockAddr () As Long

@@ -1,0 +1,60 @@
+Use IrFunc
+Use StringBuilder
+Use Text
+
+Class IrModule {
+	Set Name As Public String = ""
+	Set MemMode As Public String = "gc"
+	Set EntryFunc As Public String = "Main"
+	Set Funcs As Public List As IrFunc
+	Set Strings As Public List As String
+	Set StrMap As Public Map As String And String
+	Set FloatConsts As Public List As String
+	Set FloatIsSingle As Public List As Boolean
+	Set FloatLabels As Public List As String
+	Set FloatMap As Public Map As String And String
+	Set Globals As Public List As String
+	Set GlobalSet As Public Map As String And Boolean
+	Set DescNames As Public List As String
+	Set DescWords As Public List As String
+
+	InternStr (text As String) As String {
+		If (StrMap.Has(text)) Return StrMap[text]
+		Set lbl As String = "S_V2_" + Strings.Count() As String
+		StrMap[text] = lbl
+		Strings.Add(text)
+		Return lbl
+	}
+
+	InternFloat (text As String, isSingle As Boolean) As String {
+		Set key As String = text + "D"
+		If (isSingle) key = text + "F"
+		If (FloatMap.Has(key)) Return FloatMap[key]
+		Set lbl As String = "FC_V2_" + FloatConsts.Count() As String
+		FloatMap[key] = lbl
+		FloatConsts.Add(text)
+		FloatIsSingle.Add(isSingle)
+		FloatLabels.Add(lbl)
+		Return lbl
+	}
+
+	AddGlobal (name As String) {
+		If (GlobalSet.Has(name)) Return
+		GlobalSet[name] = True
+		Globals.Add(name)
+	}
+
+	AddDesc (name As String, words As List As String) {
+		DescNames.Add(name)
+		DescWords.Add(Text.Join(words, " "))
+	}
+
+	Format () As String {
+		Set sb As StringBuilder
+		For (f As IrFunc In Funcs) {
+			sb.Append(f.Format())
+			sb.AppendLine("")
+		}
+		Return sb.ToText()
+	}
+} As Reference

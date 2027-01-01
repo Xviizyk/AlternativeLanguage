@@ -1,0 +1,9 @@
+Class P1Counter Of T {
+	Set Count As Public Static Integer = 0
+	Set Tag As Public T
+
+	Inc () As Integer {
+		Count += 1
+		Return Count
+	}
+}

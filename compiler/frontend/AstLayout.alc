@@ -1,0 +1,924 @@
+Use AstKind
+Use AstNode
+Use AstGen
+Use AstLoader
+Use Text
+
+Class AstLayout {
+	Set ClassNames As Public List As String
+	Set ClassIndex As Public Map As String And Integer
+	Set ClassIds As Public List As String
+	Set ClassKinds As Public List As String
+	Set ClassBases As Public List As String
+	Set ClassImpls As Public List As List As String
+	Set ClassAbstract As Public List As Boolean
+	Set ClassStatic As Public List As Boolean
+	Set ClassRef As Public List As Boolean
+	Set ClassSizes As Public List As Integer
+	Set ClassSlots As Public List As Integer
+	Set ClassIfaceMark As Public List As Integer
+	Set ClassNodes As Public List As AstNode
+	Set ClassOrigins As Public List As String
+	Set DupErrors As Public List As String
+	Set LayoutErrors As Public List As String
+	Set EnumOrigins As Public List As String
+	Set CurAliases As Private Map As String And String
+
+	Set FieldOffsetMap As Public Map As String And Integer
+	Set FieldTypeMap As Public Map As String And String
+	Set FieldStaticMap As Public Map As String And Boolean
+	Set FieldVisMap As Public Map As String And Integer
+	Set ClassStaticFields As Public List As List As String
+
+	Set MethodSlotMap As Public Map As String And Integer
+	Set MethodLabelMap As Public Map As String And String
+	Set MethodRetMap As Public Map As String And String
+	Set MethodStaticMap As Public Map As String And Boolean
+	Set MethodAbstractMap As Public Map As String And Boolean
+	Set MethodVisMap As Public Map As String And Integer
+	Set MethodParamTypes As Public List As List As String
+	Set MethodParamIdx As Private Map As String And Integer
+	Set ClassMethods As Public List As List As String
+	Set MethClass As Public List As String
+	Set MethName As Public List As String
+	Set MethParamStr As Public List As String
+	Set MethLabelList As Public List As String
+	Set MethRetList As Public List As String
+	Set MethSlotList As Public List As Integer
+	Set MethStaticList As Public List As Boolean
+	Set MethAbstractList As Public List As Boolean
+	Set MethHasGen As Public List As Boolean
+	Set MethVisList As Public List As Integer
+	Set MethMinParams As Public List As Integer
+	Set MethSigMap As Public Map As String And Integer
+	Set MethNext As Private List As Integer
+	Set ClassMethIds As Public List As List As Integer
+	Set IfaceSelMap As Public Map As String And Integer
+	Set IfaceCount As Public Integer = 0
+
+	Set EnumIndex As Public Map As String And Integer
+	Set EnumNames As Public List As String
+	Set EnumMembers As Public Map As String And Integer
+	Set EnumFirstVal As Public Map As String And Integer
+
+	Sanitize (s As String) As String {
+		Set r As String = ""
+		For (i As Integer In Range(s.Length())) {
+			Set c As String = s.Get(i)
+			If (Text.IsLetterOrDigit(c)) {
+				r = r + c
+			} Else {
+				r = r + "_"
+			}
+		}
+		Return r
+	}
+
+	Clear () {
+		ClassNames.Clear()
+		ClassIndex.Clear()
+		ClassIds.Clear()
+		ClassKinds.Clear()
+		ClassBases.Clear()
+		ClassImpls.Clear()
+		ClassAbstract.Clear()
+		ClassStatic.Clear()
+		ClassRef.Clear()
+		ClassSizes.Clear()
+		ClassSlots.Clear()
+		ClassIfaceMark.Clear()
+		ClassNodes.Clear()
+		ClassOrigins.Clear()
+		DupErrors.Clear()
+		LayoutErrors.Clear()
+		EnumOrigins.Clear()
+		CurAliases.Clear()
+		FieldOffsetMap.Clear()
+		FieldTypeMap.Clear()
+		FieldStaticMap.Clear()
+		FieldVisMap.Clear()
+		ClassStaticFields.Clear()
+		MethodSlotMap.Clear()
+		MethodLabelMap.Clear()
+		MethodRetMap.Clear()
+		MethodStaticMap.Clear()
+		MethodAbstractMap.Clear()
+		MethodVisMap.Clear()
+		MethodParamTypes.Clear()
+		MethodParamIdx.Clear()
+		ClassMethods.Clear()
+		MethClass.Clear()
+		MethName.Clear()
+		MethParamStr.Clear()
+		MethLabelList.Clear()
+		MethRetList.Clear()
+		MethSlotList.Clear()
+		MethStaticList.Clear()
+		MethAbstractList.Clear()
+		MethHasGen.Clear()
+		MethVisList.Clear()
+		MethMinParams.Clear()
+		MethSigMap.Clear()
+		MethNext.Clear()
+		ClassMethIds.Clear()
+		IfaceSelMap.Clear()
+		IfaceCount = 0
+		EnumIndex.Clear()
+		EnumNames.Clear()
+		EnumMembers.Clear()
+		EnumFirstVal.Clear()
+	}
+
+	RegisterBuiltinError () {
+		Set ci As Integer = ClassNames.Count()
+		ClassIndex["Error"] = ci
+		ClassNames.Add("Error")
+		ClassIds.Add("Error")
+		ClassKinds.Add("Class")
+		ClassBases.Add("")
+		Set emptyImpl As List As String
+		ClassImpls.Add(emptyImpl)
+		ClassAbstract.Add(False)
+		ClassStatic.Add(False)
+		ClassRef.Add(True)
+		ClassSizes.Add(16)
+		ClassSlots.Add(0)
+		ClassIfaceMark.Add(-1)
+		ClassNodes.Add(AstNode.Make(AstKind.ClassDecl, 0, 0))
+		ClassOrigins.Add("")
+		Set errStatics As List As String
+		ClassStaticFields.Add(errStatics)
+		Set errMeths As List As String
+		ClassMethods.Add(errMeths)
+		Set errMethIds As List As Integer
+		ClassMethIds.Add(errMethIds)
+		FieldOffsetMap["Error.Message"] = 8
+		FieldTypeMap["Error.Message"] = "String"
+		FieldStaticMap["Error.Message"] = False
+		FieldVisMap["Error.Message"] = 0
+	}
+
+	ResolveModType (modKey As String, t As String) As String {
+		If (t == "" Or modKey == "") Return t
+		Set r As String = ""
+		Set first As Boolean = True
+		For (tok As String In t.Split(" ")) {
+			Set w As String = tok
+			Set ak As String = modKey + ":" + tok
+			If (CurAliases.Has(ak)) w = CurAliases[ak]
+			If (Not first) r = r + " "
+			r = r + w
+			first = False
+		}
+		Return r
+	}
+
+	Canonical (name As String) As String {
+		Set b As String = StripType(name)
+		If (ClassIndex.Has(b)) Return ClassNames[ClassIndex[b]]
+		If (EnumIndex.Has(b)) Return EnumNames[EnumIndex[b]]
+		Return b
+	}
+
+	RegisterClassNode (cd As AstNode, modKey As String = "") {
+		If (ClassIndex.Has(cd.Name)) {
+			Set prevCi As Integer = ClassIndex[cd.Name]
+			If (modKey != "" And ClassOrigins[prevCi] != "" And ClassOrigins[prevCi] != modKey) {
+				DupErrors.Add("duplicate class '" + cd.Name + "' declared in both '" + ClassOrigins[prevCi] + "' and '" + modKey + "'")
+			}
+			Return
+		}
+		Set ci As Integer = ClassNames.Count()
+		ClassIndex[cd.Name] = ci
+		ClassNames.Add(cd.Name)
+		ClassIds.Add(Sanitize(cd.Name))
+		ClassKinds.Add(cd.SVal)
+		ClassBases.Add(ResolveModType(modKey, cd.SVal2))
+		Set impls As List As String
+		For (it As String In cd.Items) impls.Add(ResolveModType(modKey, it))
+		ClassImpls.Add(impls)
+		ClassAbstract.Add(cd.Mods.Contains("Abstract") Or cd.SVal == "Interface")
+		ClassStatic.Add(cd.Mods.Contains("Static"))
+		ClassRef.Add(cd.Mods.Contains("Reference") Or cd.Mods.Contains("Abstract") Or cd.SVal == "Interface")
+		ClassSizes.Add(-1)
+		ClassSlots.Add(0)
+		ClassIfaceMark.Add(-1)
+		ClassNodes.Add(cd)
+		ClassOrigins.Add(modKey)
+		Set statics As List As String
+		ClassStaticFields.Add(statics)
+		Set meths As List As String
+		ClassMethods.Add(meths)
+		Set methIds As List As Integer
+		ClassMethIds.Add(methIds)
+	}
+
+	RegisterEnumNode (ed As AstNode, modKey As String = "") {
+		If (EnumIndex.Has(ed.Name)) {
+			Set prevEi As Integer = EnumIndex[ed.Name]
+			If (modKey != "" And prevEi < EnumOrigins.Count() And EnumOrigins[prevEi] != "" And EnumOrigins[prevEi] != modKey) {
+				DupErrors.Add("duplicate enum '" + ed.Name + "' declared in both '" + EnumOrigins[prevEi] + "' and '" + modKey + "'")
+			}
+			Return
+		}
+		Set ei As Integer = EnumNames.Count()
+		EnumIndex[ed.Name] = ei
+		EnumNames.Add(ed.Name)
+		EnumOrigins.Add(modKey)
+		Set nextVal As Integer = 0
+		Set first As Boolean = True
+		For (mem As AstNode In ed.Children) {
+			If (mem.SVal != "") nextVal = mem.SVal As Integer
+			If (first) {
+				EnumFirstVal[ed.Name] = nextVal
+				first = False
+			}
+			EnumMembers[ed.Name + "." + mem.Name] = nextVal
+			nextVal += 1
+		}
+		If (first) EnumFirstVal[ed.Name] = 0
+	}
+
+	Build (loader As Link As AstLoader) {
+		Clear()
+		For (ak As String In loader.AliasTypes.Keys()) {
+			CurAliases[ak] = loader.AliasTypes[ak]
+		}
+		RegisterBuiltinError()
+		For (k As String In loader.OrderedKeys) {
+			Set prog As AstNode = loader.GetModule(k)
+			For (ch As AstNode In prog.Children) {
+				If (ch.Kind == AstKind.EnumDecl) {
+					RegisterEnumNode(ch, k)
+				} Else If (ch.Kind == AstKind.ClassDecl And ch.TypeArgs.Count() == 0) {
+					RegisterClassNode(ch, k)
+				}
+			}
+		}
+		For (ii As Integer In Range(loader.InstVals.Count())) {
+			Set iNode As AstNode = loader.InstVals[ii]
+			Set iOrig As String = ""
+			If (loader.InstOrigin.Has(iNode.Name)) iOrig = loader.InstOrigin[iNode.Name]
+			RegisterClassNode(iNode, iOrig)
+		}
+		For (aliasKey As String In loader.Aliases.Keys()) {
+			Set cPos As Integer = aliasKey.LastIndexOf(":")
+			If (cPos > 0) {
+				Set shortAlias As String = aliasKey.Substring(cPos + 1)
+				Set tgtBase As String = loader.FileBase(loader.Aliases[aliasKey])
+				If (loader.AliasTypes.Has(aliasKey)) tgtBase = loader.AliasTypes[aliasKey]
+				If (ClassIndex.Has(tgtBase) And Not ClassIndex.Has(shortAlias)) {
+					ClassIndex[shortAlias] = ClassIndex[tgtBase]
+				}
+				If (EnumIndex.Has(tgtBase) And Not EnumIndex.Has(shortAlias)) {
+					EnumIndex[shortAlias] = EnumIndex[tgtBase]
+				}
+			}
+		}
+		For (mk As String In loader.OrderedKeys) {
+			EnsureNodeTypes(loader, loader.GetModule(mk), mk)
+		}
+		Set iScan As Integer = 0
+		While (iScan < loader.InstVals.Count()) {
+			Set iScanNode As AstNode = loader.InstVals[iScan]
+			Set iScanOrig As String = ""
+			If (loader.InstOrigin.Has(iScanNode.Name)) iScanOrig = loader.InstOrigin[iScanNode.Name]
+			EnsureNodeTypes(loader, iScanNode, iScanOrig)
+			iScan += 1
+		}
+		For (ci As Integer In Range(1, ClassNames.Count())) {
+			LayoutClass(ci)
+		}
+	}
+
+	SplitTopAnd (s As String) As List As String {
+		Set parts As List As String
+		Set toks As List As String = s.Split(" ")
+		Set cur As String = ""
+		Set needAnd As Integer = 0
+		Set inFuncArgs As Integer = 0
+		Set ti As Integer = 0
+		While (ti < toks.Count()) {
+			Set tk As String = toks[ti]
+			If (tk == "And" And needAnd == 0 And inFuncArgs == 0) {
+				If (cur != "") parts.Add(cur)
+				cur = ""
+				ti += 1
+				Continue
+			}
+			If (tk == "And" And needAnd > 0 And inFuncArgs == 0) {
+				needAnd -= 1
+			} Else If (tk == "To" And inFuncArgs > 0) {
+				inFuncArgs -= 1
+			}
+			If (tk == "Map" And ti + 1 < toks.Count() And toks[ti + 1] == "As") needAnd += 1
+			If (tk == "Func" And ti + 1 < toks.Count() And toks[ti + 1] == "As") inFuncArgs += 1
+			If (cur == "") { cur = tk } Else { cur = cur + " " + tk }
+			ti += 1
+		}
+		If (cur != "") parts.Add(cur)
+		Return parts
+	}
+
+	EnsureTypeStr (loader As Link As AstLoader, raw As String) {
+		If (raw == "") Return
+		Set b As String = StripType(raw)
+		Set p As Integer = b.IndexOf(" As ", 0)
+		If (p <= 0) Return
+		Set baseN As String = b.Substring(0, p)
+		Set rest As String = b.Substring(p + 4)
+		If (baseN == "List") {
+			EnsureTypeStr(loader, rest)
+			Return
+		}
+		If (baseN == "Map" Or baseN == "Func") {
+			For (sp As String In SplitTopAnd(rest.Replace(" To ", " And "))) EnsureTypeStr(loader, sp)
+			Return
+		}
+		If (loader.HasTemplate(baseN)) {
+			Set targs As List As String = SplitTopAnd(rest)
+			For (ta As String In targs) EnsureTypeStr(loader, ta)
+			Set tmplN As AstNode = loader.GetTemplate(baseN)
+			If (tmplN.TypeArgs.Count() != targs.Count()) {
+				Set gErr As String = baseN + " needs " + tmplN.TypeArgs.Count() As String + " type arguments"
+				If (Not LayoutErrors.Contains(gErr)) LayoutErrors.Add(gErr)
+				Return
+			}
+			Set mangled As String = EnsureGeneric(loader, baseN, targs)
+			If (ClassIndex.Has(mangled)) ClassIndex[b] = ClassIndex[mangled]
+		}
+	}
+
+	EnsureNodeTypes (loader As Link As AstLoader, node As AstNode, modKey As String = "") {
+		If (node.TypeName != "") EnsureTypeStr(loader, ResolveModType(modKey, node.TypeName))
+		If (node.SVal2 != "") EnsureTypeStr(loader, ResolveModType(modKey, node.SVal2))
+		If (node.Cond IsNot Null) EnsureNodeTypes(loader, node.Cond As NotMaybe, modKey)
+		If (node.InitExpr IsNot Null) EnsureNodeTypes(loader, node.InitExpr As NotMaybe, modKey)
+		If (node.Left IsNot Null) EnsureNodeTypes(loader, node.Left As NotMaybe, modKey)
+		If (node.Right IsNot Null) EnsureNodeTypes(loader, node.Right As NotMaybe, modKey)
+		For (prm As AstNode In node.Params) EnsureNodeTypes(loader, prm, modKey)
+		For (ch As AstNode In node.Children) EnsureNodeTypes(loader, ch, modKey)
+	}
+
+	EnsureGeneric (loader As Link As AstLoader, baseName As String, typeArgs As List As String) As String {
+		Set inst As AstNode = loader.InstantiateClass(baseName, typeArgs)
+		If (Not ClassIndex.Has(inst.Name)) {
+			Set gOrig As String = ""
+			If (loader.InstOrigin.Has(inst.Name)) gOrig = loader.InstOrigin[inst.Name]
+			RegisterClassNode(inst, gOrig)
+			LayoutClass(ClassIndex[inst.Name])
+		}
+		Return inst.Name
+	}
+
+	StripType (t As String) As String {
+		Set r As String = t
+		While (r.StartsWith("Maybe ") Or r.StartsWith("Link ")) {
+			If (r.StartsWith("Maybe ")) {
+				r = r.Substring(6)
+			} Else {
+				r = r.Substring(5)
+			}
+		}
+		Return r
+	}
+
+	IsValueType (t As String) As Boolean {
+		Set b As String = StripType(t)
+		Return b == "Integer" Or b == "Long" Or b == "Float" Or b == "Double" Or b == "Boolean" Or EnumIndex.Has(b)
+	}
+
+	VisOf (mods As String) As Integer {
+		If (mods.Contains("Private")) Return 2
+		If (mods.Contains("Protected")) Return 1
+		Return 0
+	}
+
+	LayoutClass (ci As Integer) {
+		If (ClassSizes[ci] >= 0) Return
+		If (ClassSizes[ci] == -2) Throw Error.Create("AstLayout: circular inheritance involving " + ClassNames[ci])
+		ClassSizes[ci] = -2
+		Set cname As String = ClassNames[ci]
+		Set cid As String = ClassIds[ci]
+		Set kind As String = ClassKinds[ci]
+		Set cd As AstNode = ClassNodes[ci]
+		Set modKey As String = ClassOrigins[ci]
+
+		If (kind == "Struct") {
+			If (ClassBases[ci] != "" Or ClassImpls[ci].Count() > 0) {
+				Throw Error.Create("AstLayout: Struct '" + cname + "' cannot inherit or implement interfaces")
+			}
+			Set ssz As Integer = 0
+			For (mem As AstNode In cd.Children) {
+				If (mem.Kind == AstKind.FieldDecl) {
+					Set ft As String = ResolveModType(modKey, mem.TypeName)
+					Set fk As String = cname + "." + mem.Name
+					Set isStS As Boolean = mem.Mods.Contains("Static") Or ClassStatic[ci]
+					FieldTypeMap[fk] = ft
+					FieldStaticMap[fk] = isStS
+					FieldVisMap[fk] = VisOf(mem.Mods)
+					If (isStS) {
+						FieldOffsetMap[fk] = 0
+						ClassStaticFields[ci].Add(mem.Name)
+					} Else {
+						Set subBase As String = StripType(ft)
+						If (ClassIndex.Has(subBase) And ClassKinds[ClassIndex[subBase]] == "Struct" And Not ft.StartsWith("Link ")) {
+							Set subCi As Integer = ClassIndex[subBase]
+							LayoutClass(subCi)
+							FieldOffsetMap[fk] = ssz
+							ssz += ClassSizes[subCi]
+						} Else {
+							FieldOffsetMap[fk] = ssz
+							ssz += 8
+						}
+					}
+				} Else If (mem.Kind == AstKind.MethodDecl) {
+					RegisterMethod(ci, mem, 0, False)
+				}
+			}
+			If (ssz == 0) ssz = 8
+			ClassSizes[ci] = ssz
+			ClassSlots[ci] = 0
+			Return
+		}
+
+		If (kind == "Interface") {
+			For (memI As AstNode In cd.Children) {
+				If (memI.Kind == AstKind.MethodDecl) {
+					Set ikey As String = cname + "." + memI.Name
+					Set ipt As List As String
+					For (ip As AstNode In memI.Params) ipt.Add(ResolveModType(modKey, ip.TypeName))
+					Set ipStr As String = Text.Join(ipt, "|")
+					Set iretTy As String = ResolveModType(modKey, memI.TypeName)
+					Set isigKey As String = ikey + "(" + ipStr + ")"
+					Set ilbl As String = cid + "_" + memI.Name
+					If (MethodLabelMap.Has(ikey)) ilbl = cid + "_" + memI.Name + "_" + MethName.Count() As String
+					Set imi As Integer = MethName.Count()
+					MethClass.Add(cname)
+					MethName.Add(memI.Name)
+					MethParamStr.Add(ipStr)
+					MethLabelList.Add(ilbl)
+					MethRetList.Add(iretTy)
+					MethSlotList.Add(0 - (IfaceCount + 1))
+					MethStaticList.Add(False)
+					MethAbstractList.Add(True)
+					MethHasGen.Add(False)
+					MethVisList.Add(0)
+					MethMinParams.Add(memI.Params.Count())
+					MethNext.Add(-1)
+					MethSigMap[isigKey] = imi
+					ClassMethIds[ci].Add(imi)
+					If (Not IfaceSelMap.Has(ikey)) IfaceSelMap[ikey] = IfaceCount
+					If (Not MethodLabelMap.Has(ikey)) {
+						MethodLabelMap[ikey] = ilbl
+						MethodRetMap[ikey] = iretTy
+						MethodStaticMap[ikey] = False
+						MethodAbstractMap[ikey] = True
+						MethodVisMap[ikey] = 0
+						MethodParamIdx[ikey] = MethodParamTypes.Count()
+						MethodParamTypes.Add(ipt)
+					}
+					ClassMethods[ci].Add(memI.Name)
+					IfaceCount += 1
+				}
+			}
+			ClassIfaceMark[ci] = IfaceCount
+			IfaceCount += 1
+			ClassSizes[ci] = 8
+			ClassSlots[ci] = 0
+			Return
+		}
+
+		Set size As Integer = 8
+		Set slots As Integer = 0
+		Set baseName As String = ClassBases[ci]
+		If (baseName != "") {
+			If (Not ClassIndex.Has(baseName)) Throw Error.Create("AstLayout: unknown base class '" + baseName + "' for '" + cname + "'")
+			Set bci As Integer = ClassIndex[baseName]
+			LayoutClass(bci)
+			size = ClassSizes[bci]
+			slots = ClassSlots[bci]
+			If (ClassRef[bci]) ClassRef[ci] = True
+		}
+		For (memC As AstNode In cd.Children) {
+			If (memC.Kind == AstKind.FieldDecl) {
+				Set fkey As String = cname + "." + memC.Name
+				Set isSt As Boolean = memC.Mods.Contains("Static") Or ClassStatic[ci]
+				Set fTypeC As String = ResolveModType(modKey, memC.TypeName)
+				FieldTypeMap[fkey] = fTypeC
+				FieldStaticMap[fkey] = isSt
+				FieldVisMap[fkey] = VisOf(memC.Mods)
+				If (isSt) {
+					FieldOffsetMap[fkey] = 0
+					ClassStaticFields[ci].Add(memC.Name)
+				} Else {
+					Set fBase As String = StripType(fTypeC)
+					If (ClassIndex.Has(fBase) And ClassKinds[ClassIndex[fBase]] == "Struct" And Not memC.TypeName.StartsWith("Link ")) {
+						Set fSub As Integer = ClassIndex[fBase]
+						LayoutClass(fSub)
+						FieldOffsetMap[fkey] = size
+						size += ClassSizes[fSub]
+					} Else {
+						FieldOffsetMap[fkey] = size
+						size += 8
+					}
+				}
+			} Else If (memC.Kind == AstKind.MethodDecl) {
+				Set usedSlot As Integer = RegisterMethod(ci, memC, slots, True)
+				If (usedSlot >= slots) slots = usedSlot + 1
+			}
+		}
+		ClassSizes[ci] = size
+		ClassSlots[ci] = slots
+	}
+
+	RegisterMethod (ci As Integer, md As AstNode, nextSlot As Integer, virtualAllowed As Boolean) As Integer {
+		Set cname As String = ClassNames[ci]
+		Set cid As String = ClassIds[ci]
+		Set modKey As String = ClassOrigins[ci]
+		Set mkey As String = cname + "." + md.Name
+		Set pTypes As List As String
+		Set minP As Integer = 0
+		For (p As AstNode In md.Params) {
+			pTypes.Add(ResolveModType(modKey, p.TypeName))
+			If (p.InitExpr Is Null) minP += 1
+		}
+		Set retTyM As String = ResolveModType(modKey, md.TypeName)
+		Set pStr As String = Text.Join(pTypes, "|")
+		Set sigKey As String = mkey + "(" + pStr + ")"
+		Set isSt As Boolean = md.Mods.Contains("Static") Or ClassStatic[ci]
+		Set isPriv As Boolean = md.Mods.Contains("Private")
+		Set slot As Integer = -1
+		If (virtualAllowed And Not isSt And Not isPriv) {
+			Set inh As Integer = InheritedSlotBySig(ClassBases[ci], md.Name, pStr)
+			If (inh >= 0) {
+				slot = inh
+			} Else {
+				slot = nextSlot
+			}
+		}
+		Set lbl As String = cid + "_" + md.Name
+		If (MethodLabelMap.Has(mkey)) lbl = cid + "_" + md.Name + "_" + MethName.Count() As String
+		Set mi As Integer = MethName.Count()
+		MethClass.Add(cname)
+		MethName.Add(md.Name)
+		MethParamStr.Add(pStr)
+		MethLabelList.Add(lbl)
+		MethRetList.Add(retTyM)
+		MethSlotList.Add(slot)
+		MethStaticList.Add(isSt)
+		MethAbstractList.Add(md.Mods.Contains("Abstract"))
+		MethHasGen.Add(md.TypeArgs.Count() > 0)
+		MethVisList.Add(VisOf(md.Mods))
+		MethMinParams.Add(minP)
+		MethNext.Add(-1)
+		If (MethSigMap.Has(sigKey)) {
+			DupErrors.Add("duplicate method '" + md.Name + "' in class '" + cname + "'")
+		}
+		MethSigMap[sigKey] = mi
+		ClassMethIds[ci].Add(mi)
+		If (Not MethodLabelMap.Has(mkey) And md.TypeArgs.Count() == 0) {
+			MethodSlotMap[mkey] = slot
+			MethodLabelMap[mkey] = lbl
+			MethodRetMap[mkey] = retTyM
+			MethodStaticMap[mkey] = isSt
+			MethodAbstractMap[mkey] = md.Mods.Contains("Abstract")
+			MethodVisMap[mkey] = VisOf(md.Mods)
+			MethodParamIdx[mkey] = MethodParamTypes.Count()
+			MethodParamTypes.Add(pTypes)
+		}
+		ClassMethods[ci].Add(md.Name)
+		Return slot
+	}
+
+	InheritedSlot (baseName As String, methodName As String) As Integer {
+		Set cur As String = baseName
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set mk As String = cur + "." + methodName
+			If (MethodSlotMap.Has(mk) And MethodSlotMap[mk] >= 0) Return MethodSlotMap[mk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return -1
+	}
+
+	InheritedSlotBySig (baseName As String, methodName As String, pStr As String) As Integer {
+		Set cur As String = baseName
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set sk As String = cur + "." + methodName + "(" + pStr + ")"
+			If (MethSigMap.Has(sk)) {
+				Set sl As Integer = MethSlotList[MethSigMap[sk]]
+				If (sl >= 0) Return sl
+			}
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return -1
+	}
+
+	ParamsMatch (pStr As String, argTypes As Link As List As String, exact As Boolean, minParams As Integer = -1) As Boolean {
+		Set pts As List As String
+		If (pStr != "") pts = pStr.Split("|")
+		Set effMin As Integer = pts.Count()
+		If (minParams >= 0 And minParams < effMin) effMin = minParams
+		If (argTypes.Count() > pts.Count() Or argTypes.Count() < effMin) Return False
+		If (exact And argTypes.Count() != pts.Count()) Return False
+		For (i As Integer In Range(argTypes.Count())) {
+			Set ptRaw As String = pts[i]
+			Set pt As String = Canonical(ptRaw)
+			Set at As String = Canonical(argTypes[i])
+			If (exact) {
+				If (pt != at And Not (pt.StartsWith("Func") And at.StartsWith("Func") And AstGen.FuncTypesCompatible(at, pt))) Return False
+			} Else {
+				If (pt == at) Continue
+				If (pt == "Long" And at == "Integer") Continue
+				If (pt == "Double" And (at == "Integer" Or at == "Long" Or at == "Float")) Continue
+				If (pt == "Float" And (at == "Integer" Or at == "Long")) Continue
+				If (at == "Null") {
+					If (ptRaw.StartsWith("Maybe ")) Continue
+					Return False
+				}
+				If (at == "Unknown" Or at == "var" Or at == "ret" Or at == "field" Or at == "elem" Or at == "val") Continue
+				If (at == "List" And pt.StartsWith("List As ")) Continue
+				If (at == "Map" And pt.StartsWith("Map As ")) Continue
+				If (pt.StartsWith("List As ") And at.StartsWith("List As ") And Canonical(pt.Substring(8)) == Canonical(at.Substring(8))) Continue
+				If (pt.StartsWith("Map As ") And at.StartsWith("Map As ")) {
+					If (Canonical(AstGen.MapKeyOf(pt)) == Canonical(AstGen.MapKeyOf(at)) And Canonical(AstGen.MapValOf(pt)) == Canonical(AstGen.MapValOf(at))) Continue
+					Return False
+				}
+				If (pt.StartsWith("Func") And at.StartsWith("Func")) {
+					If (AstGen.FuncTypesCompatible(at, pt)) Continue
+					Return False
+				}
+				If (HasClass(pt) And HasClass(at) And ImplementsIface(at, pt)) Continue
+				If (HasClass(pt) And HasClass(at) And IsInChain(at, pt)) Continue
+				Return False
+			}
+		}
+		Return True
+	}
+
+	FindMethodSig (cname As String, mname As String, argTypes As Link As List As String) As Integer {
+		Set pass As Integer = 0
+		While (pass < 2) {
+			Set cur As String = Canonical(cname)
+			While (cur != "" And ClassIndex.Has(cur)) {
+				Set ci As Integer = ClassIndex[cur]
+				For (mi As Integer In ClassMethIds[ci]) {
+					If (Not MethHasGen[mi] And MethName[mi] == mname And ParamsMatch(MethParamStr[mi], argTypes, pass == 0, MethMinParams[mi])) Return mi
+				}
+				cur = ClassBases[ci]
+			}
+			pass += 1
+		}
+		Return -1
+	}
+
+	MethodSigIndex (cname As String, mname As String, paramTypes As Link As List As String) As Integer {
+		Set sk As String = Canonical(cname) + "." + mname + "(" + Text.Join(paramTypes, "|") + ")"
+		If (MethSigMap.Has(sk)) Return MethSigMap[sk]
+		Return -1
+	}
+
+	Chain (cname As String) As List As String {
+		Set up As List As String
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			up.Add(cur)
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Set out As List As String
+		Set i As Integer = up.Count() - 1
+		While (i >= 0) {
+			out.Add(up[i])
+			i -= 1
+		}
+		Return out
+	}
+
+	ImplementsIface (cname As String, ifaceName As String) As Boolean {
+		Set canIface As String = Canonical(ifaceName)
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set ci As Integer = ClassIndex[cur]
+			For (im As String In ClassImpls[ci]) {
+				If (im == canIface) Return True
+			}
+			cur = ClassBases[ci]
+		}
+		Return False
+	}
+
+	HasClass (name As String) As Boolean { Return ClassIndex.Has(StripType(name)) }
+	HasEnum (name As String) As Boolean { Return EnumIndex.Has(StripType(name)) }
+	IsStruct (name As String) As Boolean {
+		Set b As String = StripType(name)
+		Return ClassIndex.Has(b) And ClassKinds[ClassIndex[b]] == "Struct"
+	}
+	IsInterface (name As String) As Boolean {
+		Set b As String = StripType(name)
+		Return ClassIndex.Has(b) And ClassKinds[ClassIndex[b]] == "Interface"
+	}
+	IsRefClass (name As String) As Boolean {
+		Set b As String = StripType(name)
+		Return ClassIndex.Has(b) And ClassRef[ClassIndex[b]]
+	}
+	FindGenMethodNode (cname As String, mname As String, argc As Integer) As Maybe AstNode {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set ci As Integer = ClassIndex[cur]
+			Set cd As AstNode = ClassNodes[ci]
+			For (mem As AstNode In cd.Children) {
+				If (mem.Kind == AstKind.MethodDecl And mem.Name == mname And mem.TypeArgs.Count() > 0 And mem.Params.Count() == argc) Return mem
+			}
+			cur = ClassBases[ci]
+		}
+		Return Null
+	}
+	CIdOf (name As String) As String {
+		Set b As String = StripType(name)
+		If (ClassIndex.Has(b)) Return ClassIds[ClassIndex[b]]
+		Return Sanitize(b)
+	}
+	SizeOf (name As String) As Integer {
+		Set b As String = StripType(name)
+		If (ClassIndex.Has(b)) Return ClassSizes[ClassIndex[b]]
+		Return 8
+	}
+	IfaceMark (ifaceName As String) As Integer {
+		Set b As String = StripType(ifaceName)
+		If (ClassIndex.Has(b)) Return ClassIfaceMark[ClassIndex[b]]
+		Return -1
+	}
+	IfaceSel (ifaceName As String, methodName As String) As Integer {
+		Set k As String = Canonical(ifaceName) + "." + methodName
+		If (IfaceSelMap.Has(k)) Return IfaceSelMap[k]
+		Return -1
+	}
+	EnumValue (enumName As String, memberName As String) As Integer {
+		Set k As String = Canonical(enumName) + "." + memberName
+		If (EnumMembers.Has(k)) Return EnumMembers[k]
+		Return 0
+	}
+
+	IsInChain (subCls As String, baseCls As String) As Boolean {
+		Set target As String = Canonical(baseCls)
+		Set cur As String = Canonical(subCls)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			If (cur == target) Return True
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return False
+	}
+
+	FieldDeclClass (cname As String, fname As String) As String {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set fk As String = cur + "." + fname
+			If (FieldOffsetMap.Has(fk)) Return cur
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return ""
+	}
+
+	FieldVis (cname As String, fname As String) As Integer {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set fk As String = cur + "." + fname
+			If (FieldVisMap.Has(fk)) Return FieldVisMap[fk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return 0
+	}
+
+	FieldOffset (cname As String, fname As String) As Integer {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set fk As String = cur + "." + fname
+			If (FieldOffsetMap.Has(fk)) Return FieldOffsetMap[fk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return -1
+	}
+
+	FieldType (cname As String, fname As String) As String {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set fk As String = cur + "." + fname
+			If (FieldTypeMap.Has(fk)) Return FieldTypeMap[fk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return ""
+	}
+
+	IsStaticField (cname As String, fname As String) As Boolean {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set fk As String = cur + "." + fname
+			If (FieldStaticMap.Has(fk)) Return FieldStaticMap[fk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return False
+	}
+
+	HasMethod (cname As String, mname As String) As Boolean {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			If (MethodLabelMap.Has(cur + "." + mname)) Return True
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return False
+	}
+
+	MethodSlot (cname As String, mname As String) As Integer {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set mk As String = cur + "." + mname
+			If (MethodSlotMap.Has(mk)) Return MethodSlotMap[mk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return -1
+	}
+
+	MethodLabel (cname As String, mname As String) As String {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set mk As String = cur + "." + mname
+			If (MethodLabelMap.Has(mk)) Return MethodLabelMap[mk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return mname
+	}
+
+	MethodRet (cname As String, mname As String) As String {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set mk As String = cur + "." + mname
+			If (MethodRetMap.Has(mk)) Return MethodRetMap[mk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return "Unknown"
+	}
+
+	IsStaticMethod (cname As String, mname As String) As Boolean {
+		Set cur As String = Canonical(cname)
+		While (cur != "" And ClassIndex.Has(cur)) {
+			Set mk As String = cur + "." + mname
+			If (MethodStaticMap.Has(mk)) Return MethodStaticMap[mk]
+			cur = ClassBases[ClassIndex[cur]]
+		}
+		Return False
+	}
+
+	DescWordsFor (cname As String) As List As String {
+		Set ci As Integer = ClassIndex[Canonical(cname)]
+		Set words As List As String
+		Set baseName As String = ClassBases[ci]
+		If (baseName == "") {
+			words.Add("-")
+		} Else {
+			words.Add("D_" + ClassIds[ClassIndex[baseName]])
+		}
+		words.Add(ClassSizes[ci] As String)
+		words.Add("-")
+		Set vtable As List As String
+		For (si As Integer In Range(ClassSlots[ci])) vtable.Add("-")
+		For (anc As String In Chain(cname)) {
+			For (mi As Integer In ClassMethIds[ClassIndex[anc]]) {
+				Set sl As Integer = MethSlotList[mi]
+				If (sl >= 0 And sl < vtable.Count() And Not MethAbstractList[mi]) {
+					vtable.Put(sl, MethLabelList[mi])
+				}
+			}
+		}
+		For (vl As String In vtable) words.Add(vl)
+		Return words
+	}
+
+	ITableWordsFor (cname As String) As List As String {
+		Set sel As List As String
+		For (i As Integer In Range(IfaceCount)) sel.Add("-")
+		For (ic As Integer In Range(ClassNames.Count())) {
+			If (ClassKinds[ic] == "Interface" And ImplementsIface(cname, ClassNames[ic])) {
+				sel.Put(ClassIfaceMark[ic], "1")
+				For (miI As Integer In ClassMethIds[ic]) {
+					Set mn As String = MethName[miI]
+					Set sIdx As Integer = IfaceSelMap[ClassNames[ic] + "." + mn]
+					Set imPts As List As String
+					If (MethParamStr[miI] != "") imPts = MethParamStr[miI].Split("|")
+					Set implMi As Integer = FindMethodSig(cname, mn, imPts)
+					If (implMi >= 0) {
+						sel.Put(sIdx, MethLabelList[implMi])
+					} Else If (HasMethod(cname, mn)) {
+						sel.Put(sIdx, MethodLabel(cname, mn))
+					}
+				}
+			}
+		}
+		Set rev As List As String
+		Set k As Integer = IfaceCount - 1
+		While (k >= 0) {
+			rev.Add(sel[k])
+			k -= 1
+		}
+		Return rev
+	}
+} As Reference

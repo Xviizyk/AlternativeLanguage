@@ -3,29 +3,66 @@ name: AL Compiler CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   bootstrap-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Bootstrap stage1 and stage2
+      - name: Bootstrap stage1, stage2, and stage3
         run: |
-          chmod +x ../.bin/alc || true
-          ./alc compiler/Alc.alc ./alc_s1
-          ./alc_s1 compiler/Alc.alc ./alc_s2
-          ./alc_s2 --help
+          set -euo pipefail
+          mkdir -p bin
+          chmod +x ./bin/alc
 
-      - name: Smoke tests (frontend/mem/thread/libs)
+          ./bin/alc compiler/Alc.alc bin/alc1
+          ./bin/alc1 compiler/Alc.alc bin/alc2
+          ./bin/alc2 compiler/Alc.alc bin/alc3
+
+          ./bin/alc2 --help
+          if cmp -s bin/alc2 bin/alc3; then
+            echo "Stage 2 and Stage 3 binaries are identical."
+            mv ./bin/alc2 ./bin/alc
+          else
+            echo "::error::Stage 2 and Stage 3 binaries differ."
+            ls -la bin/alc2 bin/alc3
+            exit 1
+          fi
+
+      - name: Check stdlib (gc, own, arena)
         run: |
-          set -e
-          ./alc_s2 tests/frontend/Hello.alc /tmp/t_hello && /tmp/t_hello
-          ./alc_s2 tests/mem/Main.alc /tmp/t_gc && /tmp/t_gc
-          ./alc_s2 tests/mem/OwnTest.alc /tmp/t_own --mem own && /tmp/t_own
-          ./alc_s2 tests/thread/Main.alc /tmp/t_thread && /tmp/t_thread
-          ! ./alc_s2 tests/mem/MoveErr.alc /tmp/t_mv --mem own
-          ! ./alc_s2 tests/mem/BorrowErr.alc /tmp/t_br --mem own
+          set -euo pipefail
+          ./bin/alc --check-std --mem gc,own,arena
 
-      - name: Compiler fuzz smoke
-        run: python3 tools/fuzz_smoke.py ./alc_s2 --iters 200
+      - name: Run native test suite
+        run: |
+          set -euo pipefail
+          ./bin/alc --test tests
+
+      - name: Run examples and cross-compile checks
+        run: |
+          set -euo pipefail
+          ./bin/alc examples/Main.alc /tmp/ex_main && /tmp/ex_main
+          ./bin/alc examples/Collections.alc /tmp/ex_col && /tmp/ex_col
+          ./bin/alc examples/Generics.alc /tmp/ex_gen && /tmp/ex_gen
+          ./bin/alc examples/Main.alc /tmp/ex_main_arm64 --target linux-arm64
+          ./bin/alc examples/Main.alc /tmp/ex_main.exe --target windows-x64
+          ./bin/alc examples/Main.alc /tmp/ex_main_mac --target macos-arm64
+
+      - name: Upload compiler artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alc-linux-x64
+          path: bin/alc2
+          if-no-files-found: error
+          retention-days: 14

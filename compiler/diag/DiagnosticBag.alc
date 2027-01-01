@@ -1,0 +1,51 @@
+Use Diagnostic
+
+Class DiagnosticBag {
+	Set Items As Public List As Diagnostic
+	Set ErrorCount As Public Integer = 0
+	Set WarningCount As Public Integer = 0
+
+	Clear () {
+		Items.Clear()
+		ErrorCount = 0
+		WarningCount = 0
+	}
+
+	Add (d As Diagnostic) {
+		If (d.Severity == 1) {
+			ErrorCount += 1
+		} Else If (d.Severity == 2) {
+			WarningCount += 1
+		}
+		Items.Add(d)
+	}
+
+	AddError (code As String, file As String, line As Integer, col As Integer, len As Integer, msg As String, hint As String = "") {
+		Add(Diagnostic.Make(1, code, file, line, col, len, msg, hint))
+	}
+
+	AddWarning (code As String, file As String, line As Integer, col As Integer, len As Integer, msg As String, hint As String = "") {
+		Add(Diagnostic.Make(2, code, file, line, col, len, msg, hint))
+	}
+
+	HasErrors () {
+		Return ErrorCount > 0
+	} As Boolean
+
+	Count () {
+		Return Items.Count()
+	} As Integer
+
+	FirstError () {
+		For (d As Diagnostic In Items) {
+			If (d.Severity == 1) Return d
+		}
+		Return Null
+	} As Maybe Diagnostic
+
+	Messages () {
+		Set out As List As String
+		For (d As Diagnostic In Items) out.Add(d.FormatText())
+		Return out
+	} As List As String
+} As Reference

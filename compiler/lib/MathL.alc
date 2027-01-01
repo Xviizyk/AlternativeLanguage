@@ -106,6 +106,7 @@ Class MathL {
 
 	NextPowerOfTwo (v As Long) {
 		If (v <= 1L) Return 1L
+		If (v > 4611686018427387904L) Throw Error.Create("MathL.NextPowerOfTwo: overflow")
 		Set p As Long = 1L
 		While (p < v) p = p * 2L
 		Return p

@@ -1,0 +1,25 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use oop/Animal
+Use oop/Dog
+
+Class CastAndMaybeTest {
+	Main () {
+		Set d As Dog
+		d.Label = "Bolt"
+		Set a As Animal = d
+		Set d2 As Dog = a As Dog
+		Assert.EqS(d2.Speak(), "woof", "valid downcast")
+
+		Set maybeNull As Maybe Dog = Null
+		Assert.True(maybeNull Is Null, "maybe null")
+
+		Set pure As Dog = d
+		Set up As Animal = pure
+		Assert.EqS(up.Info(), "Bolt:woof", "upcast works")
+		Assert.Done()
+	}
+}

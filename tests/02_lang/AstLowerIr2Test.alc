@@ -1,0 +1,35 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+Use ../../compiler/frontend/IrOp
+Use ../../compiler/frontend/IrInst
+Use ../../compiler/frontend/IrFunc
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+
+Class AstLowerIr2Test {
+	Main () {
+		Set src As String = "Class Demo {\n\tCalc (a As Integer, b As Integer) As Integer {\n\t\tSet k As Integer = 2 + 3 * 4\n\t\tSet dead As Integer = 999\n\t\tSet s1 As Integer = a + b\n\t\tSet s2 As Integer = a + b\n\t\tReturn s1 + s2 + k\n\t}\n}\n"
+		Set ap As AstParser
+		Set ast As AstNode = ap.Parse(src, "Demo.alc")
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerProgram(ast, "Demo")
+		IrOpt2.Run(mod)
+		Assert.Eq(mod.Funcs.Count(), 1, "1 lowered func")
+		Set fn As IrFunc = mod.Funcs[0]
+		Set txt As String = fn.Format()
+		Assert.True(txt.Contains("Const 14"), "constant folding 2+3*4=14")
+		Assert.False(txt.Contains("Const 999"), "DCE eliminated dead constant")
+		Set addCount As Integer = 0
+		For (inst As IrInst In fn.Blocks[0].Insts) {
+			If (inst.Op == IrOp.Add) addCount += 1
+		}
+		Assert.Eq(addCount, 3, "CSE eliminated duplicate a + b")
+		Assert.Done()
+	}
+}

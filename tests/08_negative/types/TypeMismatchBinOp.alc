@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains cannot apply #
+# @tags negative,phase2 #
+
+Class TypeMismatchBinOp {
+	Main () {
+		Set x As Integer = 1 + "hello"
+	}
+}

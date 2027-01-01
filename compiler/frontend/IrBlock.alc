@@ -1,0 +1,13 @@
+Use IrInst
+
+Class IrBlock {
+	Set Id As Public Integer = 0
+	Set Label As Public String = ""
+	Set Insts As Public List As IrInst
+	Set Succs As Public List As Integer
+	Set Preds As Public List As Integer
+
+	AddInst (inst As IrInst) {
+		Insts.Add(inst)
+	}
+} As Reference

@@ -2,8 +2,11 @@ Use ../backend/Bytes
 Use ../backend/Target
 Use Text
 Use Bits
+Use ByteArray
 
 Class Pe {
+	Set LastImportDirSize As Public Integer = 40
+	Set LastIatBytes As Public ByteArray
 	HeaderSize () {
 		Return 4096
 	} As Integer
@@ -19,62 +22,112 @@ Class Pe {
 	}
 
 	BuildImports (impText As String, impBase As Integer, image As Integer, iat As Integer, ptr As Integer) {
-		Set dll As String = ""
-		Set names As List As String
+		LastIatBytes.Clear()
+		Set dllOrder As List As String
+		Set dllIdxMap As Map As String And Integer
+		Set dllFuncs As List As List As String
 		For (line As String In impText.Split("\n")) {
 			Set parts As List As String = line.Trim().Split(" ")
 			If (parts.Count() == 2) {
-				If (dll == "") dll = parts[0]
-				If (dll != parts[0]) Throw Error.Create("only one import DLL is supported")
-				names.Add(parts[1])
+				Set dName As String = parts[0]
+				Set fName As String = parts[1]
+				If (Not dllIdxMap.Has(dName)) {
+					dllIdxMap[dName] = dllOrder.Count()
+					dllOrder.Add(dName)
+					Set emptyF As List As String
+					dllFuncs.Add(emptyF)
+				}
+				dllFuncs[dllIdxMap[dName]].Add(fName)
 			}
 		}
-		Set n As Integer = names.Count()
+		Set nDlls As Integer = dllOrder.Count()
+		If (nDlls == 0) nDlls = 1
+		Set dirSize As Integer = (nDlls + 1) * 20
+		LastImportDirSize = dirSize
+
 		Set out As Bytes
-		Set ilt As Integer = 40
-		Set hn As Integer = ilt + (n + 1) * ptr
-		Set hnOffsets As List As Integer
-		Set pos As Integer = hn
-		For (name As String In names) {
-			hnOffsets.Add(pos)
-			pos += 2 + name.Length() + 1
+		Set pos As Integer = dirSize
+		Set iltOffs As List As Integer
+		Set iatOffs As List As Integer
+		Set hnOffs As List As Integer
+		Set dllNameOffs As List As Integer
+		Set iatBytePos As Integer = 0
+
+		For (di As Integer In Range(dllOrder.Count())) {
+			Set fList As List As String = dllFuncs[di]
+			Set cnt As Integer = fList.Count()
+			iltOffs.Add(pos)
+			pos += (cnt + 1) * ptr
+			iatOffs.Add(iatBytePos)
+			iatBytePos += (cnt + 1) * ptr
+			For (fn As String In fList) {
+				hnOffs.Add(pos)
+				pos += 2 + fn.Length() + 1
+				If (pos % 2 != 0) pos += 1
+			}
+			dllNameOffs.Add(pos)
+			pos += dllOrder[di].Length() + 1
 			If (pos % 2 != 0) pos += 1
 		}
-		Set dllName As Integer = pos
-		out.U32(impBase + ilt - image)
-		out.U32(0)
-		out.U32(0)
-		out.U32(impBase + dllName - image)
-		out.U32(iat - image)
-		Pad(out, 20)
-		For (i As Integer In Range(n)) {
-			If (ptr == 8) {
-				out.U64(impBase + hnOffsets[i] - image)
-			} Else {
-				out.U32(impBase + hnOffsets[i] - image)
-			}
-		}
-		If (ptr == 8) {
-			out.U64(0)
-		} Else {
+
+		For (di2 As Integer In Range(dllOrder.Count())) {
+			out.U32(impBase + iltOffs[di2] - image)
 			out.U32(0)
+			out.U32(0)
+			out.U32(impBase + dllNameOffs[di2] - image)
+			out.U32(iat + iatOffs[di2] - image)
 		}
-		For (i As Integer In Range(n)) {
-			While (out.Count() < hnOffsets[i]) out.Byte(0)
-			out.U16(0)
-			For (k As Integer In Range(names[i].Length())) out.Byte(names[i].Code(k))
+		Pad(out, 20)
+
+		Set iatHelper As Bytes
+		Set hnCursor As Integer = 0
+		For (di3 As Integer In Range(dllOrder.Count())) {
+			Set fList3 As List As String = dllFuncs[di3]
+			While (out.Count() < iltOffs[di3]) out.Byte(0)
+			For (fi As Integer In Range(fList3.Count())) {
+				Set hnRva As Integer = impBase + hnOffs[hnCursor + fi] - image
+				If (ptr == 8) {
+					out.U64(hnRva)
+					iatHelper.U64(hnRva)
+				} Else {
+					out.U32(hnRva)
+					iatHelper.U32(hnRva)
+				}
+			}
+			If (ptr == 8) {
+				out.U64(0)
+				iatHelper.U64(0)
+			} Else {
+				out.U32(0)
+				iatHelper.U32(0)
+			}
+			For (fi2 As Integer In Range(fList3.Count())) {
+				Set targetHn As Integer = hnOffs[hnCursor + fi2]
+				While (out.Count() < targetHn) out.Byte(0)
+				out.U16(0)
+				Set fnStr As String = fList3[fi2]
+				For (k As Integer In Range(fnStr.Length())) out.Byte(fnStr.Code(k))
+				out.Byte(0)
+			}
+			hnCursor += fList3.Count()
+			While (out.Count() < dllNameOffs[di3]) out.Byte(0)
+			Set dnStr As String = dllOrder[di3]
+			For (k2 As Integer In Range(dnStr.Length())) out.Byte(dnStr.Code(k2))
 			out.Byte(0)
 		}
-		While (out.Count() < dllName) out.Byte(0)
-		For (k As Integer In Range(dll.Length())) out.Byte(dll.Code(k))
-		out.Byte(0)
+		LastIatBytes.AppendByteArray(iatHelper.Data)
+		iatHelper.Data.Free()
 		Return out
 	} As Bytes
 
-	Header (out As Link As Bytes, t As Link As Target, entryRva As Integer, fileEnd As Integer, importRva As Integer, importSize As Integer, iatRva As Integer, iatSize As Integer, isDll As Boolean, exportRva As Integer, exportSize As Integer, relocRva As Integer, relocSize As Integer, resourceRva As Integer = 0, resourceSize As Integer = 0, isGui As Boolean = False, debugRva As Integer = 0, debugSize As Integer = 0, timeStamp As Long = 0L) {
+	Header (out As Link As Bytes, t As Link As Target, entryRva As Integer, fileEnd As Integer, importRva As Integer, importSize As Integer, iatRva As Integer, iatSize As Integer, isDll As Boolean, exportRva As Integer, exportSize As Integer, relocRva As Integer, relocSize As Integer, resourceRva As Integer = 0, resourceSize As Integer = 0, isGui As Boolean = False, debugRva As Integer = 0, debugSize As Integer = 0, timeStamp As Long = 0L, dataRva As Integer = 0) {
 		Set is64 As Boolean = t.PointerSize() == 8 Or t.Arch == "arm64"
 		Set optSize As Integer = 224
 		If (is64) optSize = 240
+		Set effDataRva As Integer = dataRva
+		If (effDataRva <= 4096) effDataRva = 4096 + 4096
+		Set textSize As Integer = effDataRva - 4096
+		Set dataSecSize As Integer = fileEnd - effDataRva
 		out.Byte(77)
 		out.Byte(90)
 		Pad(out, 58)
@@ -84,7 +137,7 @@ Class Pe {
 		out.Byte(0)
 		out.Byte(0)
 		out.U16(Machine(t.Arch))
-		out.U16(1)
+		out.U16(2)
 		out.Byte(Bits.And(timeStamp, 255L) As Integer)
 		out.Byte(Bits.And(Bits.ShiftRight(timeStamp, 8), 255L) As Integer)
 		out.Byte(Bits.And(Bits.ShiftRight(timeStamp, 16), 255L) As Integer)
@@ -93,7 +146,11 @@ Class Pe {
 		out.U32(0)
 		out.U16(optSize)
 		Set chars As Integer = 2 + 1
-		If (isDll) chars = 2 + 8192
+		If (isDll) {
+			chars = 2 + 8192
+		} Else If (relocSize > 0) {
+			chars = 2
+		}
 		If (t.Arch == "x64") chars += 32
 		If (t.Arch == "x86") chars += 256
 		out.U16(chars)
@@ -104,15 +161,15 @@ Class Pe {
 		}
 		out.Byte(14)
 		out.Byte(0)
-		out.U32(fileEnd - 4096)
-		out.U32(0)
+		out.U32(textSize)
+		out.U32(dataSecSize)
 		out.U32(0)
 		out.U32(entryRva)
 		out.U32(4096)
 		If (is64) {
 			out.U64(t.ImageBase())
 		} Else {
-			out.U32(4096)
+			out.U32(effDataRva)
 			out.U32(t.ImageBase())
 		}
 		out.U32(4096)
@@ -130,8 +187,11 @@ Class Pe {
 		Set subsys As Integer = 3
 		If (isGui) subsys = 2
 		out.U16(subsys)
-		Set dllChars As Integer = 32768
-		If (isDll) dllChars += 64
+		Set dllChars As Integer = 32768 + 256
+		If (isDll Or relocSize > 0) {
+			dllChars += 64
+			If (is64) dllChars += 32
+		}
 		out.U16(dllChars)
 		If (is64) {
 			out.U64(16777216)
@@ -162,23 +222,41 @@ Class Pe {
 		out.U32(iatSize)
 		Pad(out, 8 * 3)
 		out.Byte(46)
-		out.Byte(105)
-		out.Byte(109)
-		out.Byte(97)
-		out.Byte(103)
+		out.Byte(116)
 		out.Byte(101)
+		out.Byte(120)
+		out.Byte(116)
 		out.Byte(0)
 		out.Byte(0)
-		out.U32(fileEnd - 4096)
+		out.Byte(0)
+		out.U32(textSize)
 		out.U32(4096)
-		out.U32(fileEnd - 4096)
+		out.U32(textSize)
 		out.U32(4096)
 		out.U32(0)
 		out.U32(0)
 		out.U16(0)
 		out.U16(0)
-		out.U16(96)
-		out.U16(57344)
+		out.U16(32)
+		out.U16(24576)
+		out.Byte(46)
+		out.Byte(100)
+		out.Byte(97)
+		out.Byte(116)
+		out.Byte(97)
+		out.Byte(0)
+		out.Byte(0)
+		out.Byte(0)
+		out.U32(dataSecSize)
+		out.U32(effDataRva)
+		out.U32(dataSecSize)
+		out.U32(effDataRva)
+		out.U32(0)
+		out.U32(0)
+		out.U16(0)
+		out.U16(0)
+		out.U16(64)
+		out.U16(49152)
 	}
 
 	BuildExports (dllName As String, names As List As String, values As List As Integer, base As Integer, image As Integer) {

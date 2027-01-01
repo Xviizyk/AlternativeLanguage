@@ -23,9 +23,13 @@ Class Lexer {
 		Return top == "(" Or top == "["
 	} As Boolean
 
-	IsWordChar (c As String) {
-		Return Text.IsLetterOrDigit(c) Or c == "_"
-	} As Boolean
+	IsWordCode (c As Integer) As Boolean {
+		Return (c >= 65 And c <= 90) Or (c >= 97 And c <= 122) Or (c >= 48 And c <= 57) Or c == 95 Or c > 127
+	}
+
+	IsDigitCode (c As Integer) As Boolean {
+		Return c >= 48 And c <= 57
+	}
 
 	OperatorWord (w As String) {
 		If (w == "And") Return "&&"
@@ -42,58 +46,68 @@ Class Lexer {
 		Set line As Integer = 1
 		Set lineStart As Integer = 0
 		While (i < n) {
-			Set c As String = src.Get(i)
-			If (c == " " Or c == "\t" Or c == "\r") {
+			Set c As Integer = src.Code(i)
+			If (c == 32 Or c == 9 Or c == 13) {
 				i += 1
-			} Else If (c == "\n") {
+			} Else If (c == 10) {
 				If (Not InParens() And Kinds.Count() > 0 And Kinds[Kinds.Count() - 1] != "nl") Add("nl", "\n", line, i - lineStart + 1)
 				line += 1
 				i += 1
 				lineStart = i
-			} Else If (c == "#") {
+			} Else If (c == 35) {
 				Set j As Integer = i + 1
-				While (j < n And src.Get(j) != "\n" And src.Get(j) != "#") j += 1
-				If (j < n And src.Get(j) == "#") {
+				While (j < n And src.Code(j) != 10 And src.Code(j) != 35) j += 1
+				If (j < n And src.Code(j) == 35) {
 					i = j + 1
 				} Else {
 					i = j
 				}
-			} Else If (c == "\"" And i + 2 < n And src.Get(i + 1) == "\"" And src.Get(i + 2) == "\"") {
+			} Else If (c == 34 And i + 2 < n And src.Code(i + 1) == 34 And src.Code(i + 2) == 34) {
 				Set startLine As Integer = line
 				Set startCol As Integer = i - lineStart + 1
-				Set wordM As String = ""
+				Set mParts As List As String
 				i += 3
 				Set closed As Boolean = False
 				While (i < n) {
-					If (src.Get(i) == "\"" And i + 2 < n And src.Get(i + 1) == "\"" And src.Get(i + 2) == "\"") {
+					Set chCode As Integer = src.Code(i)
+					If (chCode == 34 And i + 2 < n And src.Code(i + 1) == 34 And src.Code(i + 2) == 34) {
 						i += 3
 						closed = True
 						Break
 					}
-					Set chM As String = src.Get(i)
-					If (chM == "\n") {
-						wordM = wordM + "\n"
+					If (chCode == 10) {
+						mParts.Add("\n")
 						line += 1
 						i += 1
 						lineStart = i
-					} Else If (chM == "\r") {
+					} Else If (chCode == 13) {
 						i += 1
-					} Else If (chM == "\\" And i + 1 < n) {
+					} Else If (chCode == 92 And i + 1 < n) {
 						i += 1
-						Set eM As String = src.Get(i)
-						If (eM == "n") {
-							wordM = wordM + "\n"
-						} Else If (eM == "t") {
-							wordM = wordM + "\t"
-						} Else If (eM == "r") {
-							wordM = wordM + "\r"
+						Set eCode As Integer = src.Code(i)
+						If (eCode == 10) {
+							mParts.Add("\n")
+							line += 1
+							lineStart = i + 1
+						} Else If (eCode == 110) {
+							mParts.Add("\n")
+						} Else If (eCode == 116) {
+							mParts.Add("\t")
+						} Else If (eCode == 114) {
+							mParts.Add("\r")
 						} Else {
-							wordM = wordM + eM
+							mParts.Add(Text.FromCode(eCode))
 						}
 						i += 1
 					} Else {
-						wordM = wordM + chM
+						Set runStart As Integer = i
 						i += 1
+						While (i < n) {
+							Set rc As Integer = src.Code(i)
+							If (rc == 34 Or rc == 10 Or rc == 13 Or rc == 92) Break
+							i += 1
+						}
+						mParts.Add(src.Substring(runStart, i - runStart))
 					}
 				}
 				If (Not closed) {
@@ -101,38 +115,51 @@ Class Lexer {
 					ErrCol = startCol
 					Throw Error.Create("line " + startLine As String + ": unterminated multiline string")
 				}
-				Add("str", wordM, startLine, startCol)
-			} Else If (c == "\"") {
+				Add("str", Text.Join(mParts, ""), startLine, startCol)
+			} Else If (c == 34) {
 				Set start As Integer = i
-				Set word As String = ""
+				Set startCol As Integer = start - lineStart + 1
 				i += 1
-				While (i < n And src.Get(i) != "\"" And src.Get(i) != "\n") {
-					Set ch As String = src.Get(i)
-					If (ch == "\\") {
+				Set hasEsc As Boolean = False
+				While (i < n And src.Code(i) != 34 And src.Code(i) != 10) {
+					If (src.Code(i) == 92) {
+						hasEsc = True
 						i += 1
-						If (i >= n) Break
-						Set e As String = src.Get(i)
-						If (e == "n") {
-							ch = "\n"
-						} Else If (e == "t") {
-							ch = "\t"
-						} Else If (e == "r") {
-							ch = "\r"
-						} Else {
-							ch = e
-						}
+						If (i >= n Or src.Code(i) == 10) Break
 					}
-					word = word + ch
 					i += 1
 				}
-				If (i >= n Or src.Get(i) != "\"") {
+				If (i >= n Or src.Code(i) != 34) {
 					ErrLine = line
-					ErrCol = start - lineStart + 1
+					ErrCol = startCol
 					Throw Error.Create("line " + line As String + ": unterminated string")
 				}
+				If (Not hasEsc) {
+					Add("str", src.Substring(start + 1, i - start - 1), line, startCol)
+				} Else {
+					Set sParts As List As String
+					Set k As Integer = start + 1
+					While (k < i) {
+						Set sc As Integer = src.Code(k)
+						If (sc == 92 And k + 1 < i) {
+							k += 1
+							Set ec As Integer = src.Code(k)
+							If (ec == 110) { sParts.Add("\n") }
+							Else If (ec == 116) { sParts.Add("\t") }
+							Else If (ec == 114) { sParts.Add("\r") }
+							Else { sParts.Add(Text.FromCode(ec)) }
+							k += 1
+						} Else {
+							Set segS As Integer = k
+							k += 1
+							While (k < i And src.Code(k) != 92) k += 1
+							sParts.Add(src.Substring(segS, k - segS))
+						}
+					}
+					Add("str", Text.Join(sParts, ""), line, startCol)
+				}
 				i += 1
-				Add("str", word, line, start - lineStart + 1)
-			} Else If (c == "0" And i + 1 < n And (src.Get(i + 1) == "x" Or src.Get(i + 1) == "X")) {
+			} Else If (c == 48 And i + 1 < n And (src.Code(i + 1) == 120 Or src.Code(i + 1) == 88)) {
 				Set start As Integer = i
 				i += 2
 				Set hv As Long = 0L
@@ -163,13 +190,13 @@ Class Lexer {
 					ErrCol = start - lineStart + 1
 					Throw Error.Create("line " + line As String + ": invalid hexadecimal literal")
 				}
-				If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+				If (i < n And src.Code(i) == 76 And (i + 1 >= n Or Not IsWordCode(src.Code(i + 1)))) {
 					Add("long", hv As String, line, start - lineStart + 1)
 					i += 1
 				} Else {
 					Add("int", hv As String, line, start - lineStart + 1)
 				}
-			} Else If (c == "0" And i + 1 < n And (src.Get(i + 1) == "b" Or src.Get(i + 1) == "B")) {
+			} Else If (c == 48 And i + 1 < n And (src.Code(i + 1) == 98 Or src.Code(i + 1) == 66)) {
 				Set startB As Integer = i
 				i += 2
 				Set bv As Long = 0L
@@ -184,50 +211,50 @@ Class Lexer {
 						Throw Error.Create("line " + line As String + ": binary literal too large")
 					}
 					bv = Bits.Or(Bits.ShiftLeft(bv, 1), (bc - 48) As Long)
-					i += 1
+				i += 1
 				}
 				If (bdigits == 0) {
 					ErrLine = line
 					ErrCol = startB - lineStart + 1
 					Throw Error.Create("line " + line As String + ": invalid binary literal")
 				}
-				If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+				If (i < n And src.Code(i) == 76 And (i + 1 >= n Or Not IsWordCode(src.Code(i + 1)))) {
 					Add("long", bv As String, line, startB - lineStart + 1)
 					i += 1
 				} Else {
 					Add("int", bv As String, line, startB - lineStart + 1)
 				}
-			} Else If (Text.IsDigits(c)) {
+			} Else If (c >= 48 And c <= 57) {
 				Set start As Integer = i
-				While (i < n And Text.IsDigits(src.Get(i))) i += 1
+				While (i < n And IsDigitCode(src.Code(i))) i += 1
 				Set isFloat As Boolean = False
-				If (i + 1 < n And src.Get(i) == "." And Text.IsDigits(src.Get(i + 1))) {
+				If (i + 1 < n And src.Code(i) == 46 And IsDigitCode(src.Code(i + 1))) {
 					isFloat = True
 					i += 1
-					While (i < n And Text.IsDigits(src.Get(i))) i += 1
+					While (i < n And IsDigitCode(src.Code(i))) i += 1
 				}
-				If (i < n And (src.Get(i) == "e" Or src.Get(i) == "E")) {
+				If (i < n And (src.Code(i) == 101 Or src.Code(i) == 69)) {
 					Set expPos As Integer = i + 1
-					If (expPos < n And (src.Get(expPos) == "+" Or src.Get(expPos) == "-")) expPos += 1
-					If (expPos < n And Text.IsDigits(src.Get(expPos))) {
+					If (expPos < n And (src.Code(expPos) == 43 Or src.Code(expPos) == 45)) expPos += 1
+					If (expPos < n And IsDigitCode(src.Code(expPos))) {
 						isFloat = True
 						i = expPos
-						While (i < n And Text.IsDigits(src.Get(i))) i += 1
+						While (i < n And IsDigitCode(src.Code(i))) i += 1
 					}
 				}
-				Set hasSuffix As Boolean = i < n And (src.Get(i) == "F" Or src.Get(i) == "D") And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))
+				Set hasSuffix As Boolean = i < n And (src.Code(i) == 70 Or src.Code(i) == 68) And (i + 1 >= n Or Not IsWordCode(src.Code(i + 1)))
 				If (isFloat Or hasSuffix) {
 					If (hasSuffix) i += 1
 					Add("float", src.Substring(start, i - start), line, start - lineStart + 1)
-				} Else If (i < n And src.Get(i) == "L" And (i + 1 >= n Or Not IsWordChar(src.Get(i + 1)))) {
+				} Else If (i < n And src.Code(i) == 76 And (i + 1 >= n Or Not IsWordCode(src.Code(i + 1)))) {
 					Add("long", src.Substring(start, i - start), line, start - lineStart + 1)
 					i += 1
 				} Else {
 					Add("int", src.Substring(start, i - start), line, start - lineStart + 1)
 				}
-			} Else If (Text.IsLetter(c)) {
+			} Else If ((c >= 65 And c <= 90) Or (c >= 97 And c <= 122) Or c == 95 Or c > 127) {
 				Set start As Integer = i
-				While (i < n And IsWordChar(src.Get(i))) i += 1
+				While (i < n And IsWordCode(src.Code(i))) i += 1
 				Set w As String = src.Substring(start, i - start)
 				Set afterDot As Boolean = Kinds.Count() > 0 And Kinds[Kinds.Count() - 1] == "op" And Texts[Texts.Count() - 1] == "."
 				If (Not afterDot And OperatorWord(w) != "") {
@@ -236,31 +263,39 @@ Class Lexer {
 					Add("id", w, line, start - lineStart + 1)
 				}
 			} Else {
-				Set two As String = ""
-				If (i + 1 < n) two = c + src.Get(i + 1)
-				If (two == "+=" Or two == "-=" Or two == "*=" Or two == "/=" Or two == "&=" Or two == "|=" Or two == "^=" Or two == "<<" Or two == ">>" Or two == "==" Or two == "!=" Or two == "<=" Or two == ">=" Or two == "&&" Or two == "||") {
-					Add("op", two, line, i - lineStart + 1)
+				Set isTwo As Boolean = False
+				If (i + 1 < n) {
+					Set nc As Integer = src.Code(i + 1)
+					If (nc == 61 And (c == 43 Or c == 45 Or c == 42 Or c == 47 Or c == 38 Or c == 124 Or c == 94 Or c == 61 Or c == 33 Or c == 60 Or c == 62)) {
+						isTwo = True
+					} Else If ((c == 60 And nc == 60) Or (c == 62 And nc == 62) Or (c == 38 And nc == 38) Or (c == 124 And nc == 124)) {
+						isTwo = True
+					}
+				}
+				If (isTwo) {
+					Add("op", src.Substring(i, 2), line, i - lineStart + 1)
 					i += 2
-				} Else If ("+-*/%=<>!.,(){}[]:&|^~".Contains(c)) {
-					If (c == "(" Or c == "{" Or c == "[") Nest.Add(c)
-					If (c == ")" Or c == "}" Or c == "]") {
+				} Else If (c == 40 Or c == 41 Or c == 123 Or c == 125 Or c == 91 Or c == 93 Or c == 44 Or c == 46 Or c == 58 Or c == 43 Or c == 45 Or c == 42 Or c == 47 Or c == 37 Or c == 61 Or c == 60 Or c == 62 Or c == 33 Or c == 38 Or c == 124 Or c == 94 Or c == 126) {
+					Set chS As String = Text.FromCode(c)
+					If (c == 40 Or c == 123 Or c == 91) Nest.Add(chS)
+					If (c == 41 Or c == 125 Or c == 93) {
 						If (Nest.Count() > 0) {
 							Set openD As String = Nest[Nest.Count() - 1]
-							Set matchD As Boolean = (openD == "(" And c == ")") Or (openD == "{" And c == "}") Or (openD == "[" And c == "]")
+							Set matchD As Boolean = (openD == "(" And c == 41) Or (openD == "{" And c == 125) Or (openD == "[" And c == 93)
 							If (Not matchD) {
 								ErrLine = line
 								ErrCol = i - lineStart + 1
-								Throw Error.Create("line " + line As String + ": mismatched closing '" + c + "' for '" + openD + "'")
+								Throw Error.Create("line " + line As String + ": mismatched closing '" + chS + "' for '" + openD + "'")
 							}
 							Nest.RemoveAt(Nest.Count() - 1)
 						}
 					}
-					Add("op", c, line, i - lineStart + 1)
+					Add("op", chS, line, i - lineStart + 1)
 					i += 1
 				} Else {
 					ErrLine = line
 					ErrCol = i - lineStart + 1
-					Throw Error.Create("line " + line As String + ": unexpected character '" + c + "'")
+					Throw Error.Create("line " + line As String + ": unexpected character '" + Text.FromCode(c) + "'")
 				}
 			}
 		}

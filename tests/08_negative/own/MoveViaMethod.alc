@@ -1,0 +1,15 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains use of moved value #
+# @tags negative,memory,phase3 #
+
+Class MoveViaMethod {
+	Consume (xs As List As Integer) {}
+
+	Main () {
+		Set h As MoveViaMethod
+		Set a As List As Integer = [1, 2]
+		h.Consume(a)
+		Set n As Integer = a.Count()
+	}
+}

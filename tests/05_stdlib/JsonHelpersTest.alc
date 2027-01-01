@@ -1,0 +1,53 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use Json
+Use HttpRequest
+Use HttpResponse
+
+Class JsonHelpersTest {
+	Main () {
+		Set j As Json = Json.MakeObject()
+		Set u1 As Link As Json = j.SetString("title", "Release").SetInt("major", 2).SetLong("timestamp", 1700000000L).SetBool("stable", True).SetNull("deprecated")
+		Assert.Eq(j.Count(), 5, "fluent object count 5")
+		Assert.True(j.Has("major"), "j.Has major")
+		Assert.False(j.Has("missing"), "j.Has missing")
+		Assert.EqS(j.GetString("title"), "Release", "j.GetString")
+		Assert.Eq(j.GetInt("major"), 2, "j.GetInt")
+		Assert.EqL(j.GetLong("timestamp"), 1700000000L, "j.GetLong")
+		Assert.True(j.GetBool("stable"), "j.GetBool")
+		Assert.True((j.Get("deprecated") As NotMaybe).IsNull(), "j.Get null")
+
+		Set m As Map As String And String
+		m.Put("host", "127.0.0.1")
+		m.Put("port", "8080")
+		Set jMap As Json = Json.FromMap(m)
+		Assert.EqS(jMap.GetString("host"), "127.0.0.1", "FromMap host")
+		Assert.EqS(jMap.GetString("port"), "8080", "FromMap port")
+		Set mBack As Map As String And String = jMap.ToMap()
+		Assert.EqS(mBack.Get("host"), "127.0.0.1", "ToMap host")
+		Assert.EqS(mBack.Get("port"), "8080", "ToMap port")
+
+		Set tags As List As String = ["al", "v2", "native"]
+		Set jArr As Json = Json.FromList(tags)
+		Assert.Eq(jArr.Count(), 3, "FromList count")
+		Set tagsBack As List As String = jArr.ToList()
+		Assert.Eq(tagsBack.Count(), 3, "ToList count")
+		Assert.EqS(tagsBack[1], "v2", "ToList element")
+
+		Set req As HttpRequest
+		req.Body = "{\"action\":\"ping\"}"
+		Set reqJ As Maybe Json = req.Json()
+		Assert.True(reqJ IsNot Null, "req.Json() parsed")
+		Assert.EqS((reqJ As NotMaybe).GetString("action"), "ping", "req.Json action")
+
+		Set resp As HttpResponse
+		resp.Body = "{\"status\":\"ok\"}"
+		Set respJ As Maybe Json = resp.Json()
+		Assert.True(respJ IsNot Null, "resp.Json() parsed")
+		Assert.EqS((respJ As NotMaybe).GetString("status"), "ok", "resp.Json status")
+		Assert.Done()
+	}
+}

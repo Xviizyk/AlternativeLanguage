@@ -1,0 +1,128 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression #
+Use Assert
+Use System
+Use File
+Use Process
+Use ByteArray
+Use ../../compiler/Server
+Use ../../compiler/linker/Pe
+Use ../../compiler/backend/Bytes
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+
+Class V2Phase6Test {
+	Main () {
+		Set pe As Pe
+		Set impTxt As String = "kernel32 ExitProcess\nws2_32 WSAStartup\nkernel32 VirtualAlloc\nws2_32 socket\n"
+		Set impBytes As Bytes = pe.BuildImports(impTxt, 4096 + 8192, 4096, 4096 + 4096, 8)
+		Assert.Eq(pe.LastImportDirSize, 60, "2 DLLs => (2+1)*20 = 60B IDT")
+		Assert.Eq(pe.LastIatBytes.Count(), 48, "4 imports + 2 null terms * 8B = 48B IAT")
+		Assert.True(impBytes.Count() > 60, "PE import bytes emitted")
+		pe.LastIatBytes.Free()
+		impBytes.Data.Free()
+
+		Set srv As Server
+		srv.Docs["file:///app.alc"] = "Class App {\n\tMain () {\n\t\tSet b As ByteBuffer\n\t}\n}\n"
+		Set ca1 As String = srv.CodeActions("file:///app.alc", "cannot find the class ByteBuffer (did you mean 'Use ByteBuffer'?)")
+		Assert.True(ca1.Contains("Add 'Use ByteBuffer'"), "LSP codeAction suggests Use ByteBuffer")
+		Assert.True(srv.CachedAst("file:///app.alc", srv.Docs["file:///app.alc"]) IsNot Null, "LSP CachedAst populated")
+		Assert.True(srv.CachedAst("file:///app.alc", srv.Docs["file:///app.alc"]) IsNot Null, "LSP CachedAst hit")
+
+		Set loader As AstLoader
+		loader.Overrides["BaseObj.alc"] = "Class BaseObj {\n\tSet Tag As Public Integer = 1\n}\n"
+		loader.Overrides["SubObj.alc"] = "Use BaseObj\n\nClass SubObj By BaseObj {\n\tSet Extra As Public Integer = 2\n}\n"
+		loader.Overrides["PairS.alc"] = "Struct PairS {\n\tSet X As Public Integer = 0\n\tSet Y As Public Integer = 0\n}\n"
+		loader.Overrides["App.alc"] = "Use Terminal\nUse SubObj\nUse PairS\n\nClass App {\n\tMakeAdder (k As Integer) As Func As Integer To Integer {\n\t\tReturn Lambda (x As Integer) As Integer { Return k + x }\n\t}\n\tFinTest (flag As Boolean) As Integer {\n\t\tSet acc As Integer = 0\n\t\tTry {\n\t\t\tacc += 10\n\t\t\tIf (flag) Return acc\n\t\t} Finally {\n\t\t\tacc += 5\n\t\t}\n\t\tReturn acc\n\t}\n\tSum9 (a0 As Integer, a1 As Integer, a2 As Integer, a3 As Integer, a4 As Integer, a5 As Integer, a6 As Integer, a7 As Integer, a8 As Integer) As Integer {\n\t\tReturn a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8\n\t}\n\tMain () As Integer {\n\t\tSet xs As List As Integer = [10, 20, 30]\n\t\txs.Add(40)\n\t\txs.Put(1, 25)\n\t\tSet lsum As Integer = 0\n\t\tFor (v As Integer In xs) { lsum += v }\n\t\tSet m As Map As String And Integer = [\"alpha\": 7, \"beta\": 13]\n\t\tm.Put(\"gamma\", 20)\n\t\tSet msum As Integer = m.Get(\"alpha\") + m.Get(\"gamma\")\n\t\tSet s As String = \"v2-\" + (xs.Count() As String)\n\t\tSet sEq As Integer = 0\n\t\tIf (s == \"v2-4\" And s.Length() == 4) sEq = 1\n\t\tSet fn As Func As Integer To Integer = MakeAdder(10)\n\t\tSet cRes As Integer = fn(5)\n\t\tSet sub As SubObj\n\t\tSet b As BaseObj = sub\n\t\tSet isaOk As Integer = 0\n\t\tIf (b IsA SubObj) isaOk = 1\n\t\tSet p1 As PairS\n\t\tp1.X = 3\n\t\tSet p2 As PairS = p1\n\t\tp2.X = 99\n\t\tSet finV As Integer = FinTest(True)\n\t\tSet s9 As Integer = Sum9(1, 2, 3, 4, 5, 6, 7, 8, 9)\n\t\tTerminal.OutLine(s)\n\t\tReturn lsum + msum + sEq + cRes + isaOk + p1.X + finV + s9\n\t}\n}\n"
+
+		Set emptyDirs As List As String
+		Set astRoot As AstNode = loader.LoadProgram("App.alc", emptyDirs)
+		Set layout As AstLayout
+		layout.Build(loader)
+		Set tc As AstTypeCheck
+		Assert.True(tc.CheckProgram(loader, layout, "App.alc"), "CheckProgram passed v2 Phase6 app")
+
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerWithLayout(loader, layout, "App")
+		IrOpt2.Run(mod)
+
+		Set interp As Ir2Interp
+		interp.ResetRuntime(mod)
+		Set iRes As Long = interp.CallFunc(mod, "App_Main", [], 0)
+		Assert.EqL(iRes, 207L, "Ir2Interp Phase6 result 207")
+		Assert.True(interp.CapturedOut.Contains("v2-4"), "Ir2Interp captured Terminal.OutLine")
+
+		Set cgX As RegCodegenX64
+		cgX.EntryDesc = "D_App"
+		cgX.EntrySize = layout.SizeOf("App")
+		cgX.CompileModule(mod, "App_Main")
+		Assert.True(cgX.NeedsV2List, "x64 used v2 list stubs")
+		Assert.True(cgX.NeedsV2Map, "x64 used v2 map stubs")
+		Assert.True(cgX.NeedsV2Str, "x64 used v2 str stubs")
+		Assert.True(cgX.NeedsV2Io, "x64 used v2 io stubs")
+		Set dsX As DataSection
+		For (si As Integer In Range(mod.Strings.Count())) dsX.AddString("S_V2_" + si As String, mod.Strings[si])
+		For (di As Integer In Range(mod.DescNames.Count())) dsX.AddDesc(mod.DescNames[di], mod.DescWords[di].Split(" "))
+		dsX.AddGlobal("g_handlers")
+		dsX.AddGlobal("g_v2_hp")
+		dsX.AddGlobal("g_v2_end")
+		Set tX As Target
+		Assert.EqS(tX.Parse("linux-x64"), "", "linux-x64 target")
+		Set rtX As List As Integer
+		Set icX As List As Integer
+		Set lnkX As Linker
+		Set elfX As List As Integer = lnkX.Build(tX, cgX, dsX, rtX, "", "", icX, False)
+		Assert.Eq(elfX[0], 127, "x64 ELF magic")
+
+		Set cgA As RegCodegenA64
+		cgA.EntryDesc = "D_App"
+		cgA.EntrySize = layout.SizeOf("App")
+		cgA.CompileModule(mod, "App_Main")
+		Assert.True(cgA.NeedsV2List, "arm64 used v2 list stubs")
+		Assert.True(cgA.NeedsV2Map, "arm64 used v2 map stubs")
+		Assert.True(cgA.NeedsV2Str, "arm64 used v2 str stubs")
+		Assert.True(cgA.NeedsV2Io, "arm64 used v2 io stubs")
+		Set dsA As DataSection
+		For (si2 As Integer In Range(mod.Strings.Count())) dsA.AddString("S_V2_" + si2 As String, mod.Strings[si2])
+		For (di2 As Integer In Range(mod.DescNames.Count())) dsA.AddDesc(mod.DescNames[di2], mod.DescWords[di2].Split(" "))
+		dsA.AddGlobal("g_handlers")
+		dsA.AddGlobal("g_v2_hp")
+		dsA.AddGlobal("g_v2_end")
+		Set tA As Target
+		Assert.EqS(tA.Parse("linux-arm64"), "", "linux-arm64 target")
+		Set rtA As List As Integer
+		Set icA As List As Integer
+		Set lnkA As Linker
+		Set elfA As List As Integer = lnkA.Build(tA, cgA, dsA, rtA, "", "", icA, False)
+		Assert.Eq(elfA[0], 127, "arm64 ELF magic")
+
+		If (System.Target() == "linux-x64" Or System.Target() == "linux-arm64") {
+			Set binPath As String = System.TempDir() + "/al_v2_phase6_bin"
+			If (System.Target() == "linux-x64") {
+				File.WriteBytes(binPath, elfX)
+			} Else {
+				File.WriteBytes(binPath, elfA)
+			}
+			File.SetExecutable(binPath)
+			Set runOut As List As String
+			Set runEc As Integer = Process.Exec(binPath, [], runOut)
+			If (File.Exists(binPath)) File.Delete(binPath)
+			Assert.Eq(runEc, 207, "native v2 binary returned 207")
+			Assert.True(runOut.Count() > 0 And runOut[0].Contains("v2-4"), "native v2 binary printed v2-4")
+		}
+		Assert.Done()
+	}
+}

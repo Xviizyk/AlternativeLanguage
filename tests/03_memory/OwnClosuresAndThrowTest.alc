@@ -1,0 +1,39 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Memory
+
+Class OwnClosuresAndThrowTest {
+	Main () {
+		Set xs As List As Integer = [10, 20, 30]
+		Set getLen As Func To Integer = Lambda () { Return xs.Count() } As Integer
+		Assert.Eq(getLen(), 3, "closure captured own list")
+		xs = [1, 2, 3, 4]
+		Assert.Eq(getLen(), 4, "reassigned boxed own list")
+
+		Set outer As Func As Integer To Integer = Lambda (x As Integer) {
+			Set inner As Func As Integer To Integer = Lambda (d As Integer) {
+				x += d
+				Return x
+			} As Integer
+			Set u1 As Integer = inner(5)
+			Return inner(7)
+		} As Integer
+		Assert.Eq(outer(10), 22, "nested lambda mutates outer lambda param")
+
+		Set baseLive As Long = Memory.LiveObjects()
+		For (i As Integer In Range(20)) {
+			Try {
+				Set tmp As List As Integer = [i, i + 1]
+				If (tmp.Count() == 2) Throw Error.Create("boom")
+			} Catch (e As Error) {
+			}
+		}
+		If (Memory.Mode() == "own") {
+			Assert.EqL(Memory.LiveObjects(), baseLive, "throw inside Try dropped owned objects")
+		}
+		Assert.Done()
+	}
+}

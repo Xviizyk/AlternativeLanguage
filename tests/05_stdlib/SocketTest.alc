@@ -1,0 +1,75 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default #
+# @tags regression,network #
+Use Assert
+Use Socket
+Use System
+
+Class SocketTest {
+	Main () {
+		Set udpA As Maybe Socket = Null
+		Set udpB As Maybe Socket = Null
+		Set portB As Integer = 0
+		For (p As Integer In Range(19450, 19470)) {
+			Try {
+				udpB = Socket.UdpBind("127.0.0.1", p, True)
+				portB = p
+				Break
+			} Catch (e As Error) {
+				Continue
+			}
+		}
+		Assert.True(udpB IsNot Null, "udp bind B")
+		Set bSock As Socket = udpB As NotMaybe
+		udpA = Socket.UdpBind("127.0.0.1", 0, True)
+		Set aSock As Socket = udpA As NotMaybe
+		Assert.True(aSock.SendToText("ping-udp", "127.0.0.1", portB) > 0, "udp sendto")
+		Set gotUdp As String = ""
+		For (i As Integer In Range(100)) {
+			gotUdp = bSock.RecvFromText(256)
+			If (gotUdp != "") Break
+			System.Sleep(1L)
+		}
+		Assert.EqS(gotUdp, "ping-udp", "udp recvfrom")
+		Assert.EqS(bSock.LastPeerIp(), "127.0.0.1", "udp peer ip")
+		aSock.Shutdown()
+		bSock.Shutdown()
+
+		Set srv As Maybe Socket = Null
+		Set tcpPort As Integer = 0
+		For (tp As Integer In Range(19500, 19520)) {
+			Try {
+				srv = Socket.TcpListen("127.0.0.1", tp, 4, True)
+				tcpPort = tp
+				Break
+			} Catch (e2 As Error) {
+				Continue
+			}
+		}
+		Assert.True(srv IsNot Null, "tcp listen")
+		Set lSock As Socket = srv As NotMaybe
+		Set cli As Socket = Socket.TcpConnect("127.0.0.1", tcpPort, True)
+		Set acc As Maybe Socket = Null
+		For (ai As Integer In Range(200)) {
+			acc = lSock.AcceptClient()
+			If (acc IsNot Null) Break
+			System.Sleep(1L)
+		}
+		Assert.True(acc IsNot Null, "tcp accept")
+		Set peer As Socket = acc As NotMaybe
+		Set uTmo As Boolean = peer.SetRecvTimeout(500)
+		Assert.True(cli.SendText("hello-tcp") > 0, "tcp send")
+		Set gotTcp As String = ""
+		For (ti As Integer In Range(200)) {
+			gotTcp = peer.RecvText(256)
+			If (gotTcp != "") Break
+			System.Sleep(1L)
+		}
+		Assert.EqS(gotTcp, "hello-tcp", "tcp recv")
+		peer.Shutdown()
+		cli.Shutdown()
+		lSock.Shutdown()
+		Assert.Done()
+	}
+}

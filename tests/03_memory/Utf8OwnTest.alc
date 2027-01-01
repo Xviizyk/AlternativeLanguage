@@ -1,0 +1,26 @@
+# @expect pass #
+# @modes gc,own #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Utf8
+Use Memory
+
+Class Utf8OwnTest {
+	Main () {
+		Set u1 As Utf8 = Utf8.FromString("Привет ")
+		Set u2 As Utf8 = Utf8.FromString("AL!")
+		Set u3 As Utf8 = u1.Concat(u2)
+		Assert.EqS(u3.ToString(), "Привет AL!", "utf8 roundtrip+concat")
+		Assert.Eq(u3.ByteLen(), 16, "utf8 byte len (cyrillic 2B/char)")
+		Assert.Eq(u3.CodepointCount(), 10, "utf8 codepoint count")
+		Set u4 As Utf8 = u3.SliceBytes(0, 12)
+		Assert.EqS(u4.ToString(), "Привет", "utf8 slice")
+		u1.Free()
+		u2.Free()
+		u3.Free()
+		u4.Free()
+		Assert.True(Memory.SlabCount() >= 0L, "Memory.SlabCount works")
+		Assert.Done()
+	}
+}

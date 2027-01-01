@@ -1,0 +1,115 @@
+Use IrOp
+Use IrInst
+Use IrBlock
+Use IrFunc
+
+Class IrRegAlloc {
+	Set SlotOf As Public List As Integer
+	Set TotalSlots As Public Integer = 0
+	Set SavedRegs As Public Integer = 0
+
+	Allocate (fn As Link As IrFunc) {
+		SlotOf.Clear()
+		TotalSlots = 0
+		SavedRegs = 0
+		Set nRegs As Integer = fn.NextReg
+		If (nRegs <= 0) Return
+		Set defPos As List As Integer
+		Set endPos As List As Integer
+		For (ri As Integer In Range(nRegs)) {
+			defPos.Add(-1)
+			endPos.Add(-1)
+			SlotOf.Add(-1)
+		}
+
+		Set blkIdx As Map As String And Integer
+		Set blkStart As List As Integer
+		Set blkEnd As List As Integer
+		Set pos As Integer = 0
+		For (bi As Integer In Range(fn.Blocks.Count())) {
+			Set b As IrBlock = fn.Blocks[bi]
+			blkIdx[b.Label] = bi
+			blkStart.Add(pos)
+			For (inst As IrInst In b.Insts) {
+				If (inst.Dst >= 0 And inst.Dst < nRegs) {
+					If (defPos[inst.Dst] < 0) defPos[inst.Dst] = pos
+					If (endPos[inst.Dst] < pos) endPos[inst.Dst] = pos
+				}
+				If (inst.Src1 >= 0 And inst.Src1 < nRegs And endPos[inst.Src1] < pos) endPos[inst.Src1] = pos
+				If (inst.Src2 >= 0 And inst.Src2 < nRegs And endPos[inst.Src2] < pos) endPos[inst.Src2] = pos
+				For (ar As Integer In inst.Args) {
+					If (ar >= 0 And ar < nRegs And endPos[ar] < pos) endPos[ar] = pos
+				}
+				pos += 1
+			}
+			blkEnd.Add(pos - 1)
+		}
+
+		Set raChg As Boolean = True
+		While (raChg) {
+			raChg = False
+			For (bi2 As Integer In Range(fn.Blocks.Count())) {
+				Set b2 As IrBlock = fn.Blocks[bi2]
+				For (i2 As IrInst In b2.Insts) {
+					If ((i2.Op == IrOp.Jmp Or i2.Op == IrOp.BrZero Or i2.Op == IrOp.BrNonZero) And blkIdx.Has(i2.Sym)) {
+						Set tgtBi As Integer = blkIdx[i2.Sym]
+						If (tgtBi <= bi2) {
+							Set lStart As Integer = blkStart[tgtBi]
+							Set lEnd As Integer = blkEnd[bi2]
+							For (rv As Integer In Range(nRegs)) {
+								If (defPos[rv] >= 0 And defPos[rv] <= lStart And endPos[rv] >= lStart And endPos[rv] < lEnd) {
+									endPos[rv] = lEnd
+									raChg = True
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		Set activeEnd As List As Integer
+		Set activeSlot As List As Integer
+		Set freeSlots As List As Integer
+		Set order As List As Integer
+		For (oi As Integer In Range(nRegs)) {
+			If (defPos[oi] >= 0) order.Add(oi)
+		}
+		For (si As Integer In Range(1, order.Count())) {
+			Set cur As Integer = order[si]
+			Set j As Integer = si - 1
+			While (j >= 0 And defPos[order[j]] > defPos[cur]) {
+				order[j + 1] = order[j]
+				j -= 1
+			}
+			order[j + 1] = cur
+		}
+		For (reg As Integer In order) {
+			Set start As Integer = defPos[reg]
+			Set keepEnd As List As Integer
+			Set keepSlot As List As Integer
+			For (ai As Integer In Range(activeEnd.Count())) {
+				If (activeEnd[ai] < start) {
+					freeSlots.Add(activeSlot[ai])
+				} Else {
+					keepEnd.Add(activeEnd[ai])
+					keepSlot.Add(activeSlot[ai])
+				}
+			}
+			activeEnd = keepEnd
+			activeSlot = keepSlot
+			Set chosen As Integer = -1
+			If (freeSlots.Count() > 0) {
+				chosen = freeSlots[freeSlots.Count() - 1]
+				freeSlots.RemoveAt(freeSlots.Count() - 1)
+			} Else {
+				chosen = TotalSlots
+				TotalSlots += 1
+			}
+			SlotOf[reg] = chosen
+			activeEnd.Add(endPos[reg])
+			activeSlot.Add(chosen)
+		}
+		SavedRegs = order.Count() - TotalSlots
+	}
+} As Reference

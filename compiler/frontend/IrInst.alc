@@ -1,0 +1,53 @@
+Use IrOp
+Use Text
+
+Class IrInst {
+	Set Op As Public IrOp = IrOp.Nop
+	Set Dst As Public Integer = -1
+	Set Src1 As Public Integer = -1
+	Set Src2 As Public Integer = -1
+	Set Args As Public List As Integer
+	Set Imm As Public Long = 0L
+	Set Sym As Public String = ""
+	Set TypeName As Public String = ""
+	Set Line As Public Integer = 0
+	Set FileId As Public Integer = 0
+
+	HasSideEffect () As Boolean {
+		If (Op == IrOp.StoreLocal Or Op == IrOp.StoreGlobal Or Op == IrOp.StoreField Or Op == IrOp.IndexSet Or Op == IrOp.IndexGet) Return True
+		If (Op == IrOp.Store8 Or Op == IrOp.Store16 Or Op == IrOp.Store32 Or Op == IrOp.Store64) Return True
+		If (Op == IrOp.CpuPause Or Op == IrOp.AtomicCas64 Or Op == IrOp.Syscall Or Op == IrOp.WinCall Or Op == IrOp.CCall) Return True
+		If (Op == IrOp.Call Or Op == IrOp.CallVirt Or Op == IrOp.CallInd Or Op == IrOp.CallRt Or Op == IrOp.CallDtor) Return True
+		If (Op == IrOp.Jmp Or Op == IrOp.BrZero Or Op == IrOp.BrNonZero Or Op == IrOp.Ret Or Op == IrOp.Throw) Return True
+		If (Op == IrOp.TryBegin Or Op == IrOp.TryEnd Or Op == IrOp.Catch Or Op == IrOp.Unwrap Or Op == IrOp.Cast) Return True
+		If (Op == IrOp.Div Or Op == IrOp.Mod) Return True
+		If (Op == IrOp.AllocGc Or Op == IrOp.AllocNoScan Or Op == IrOp.AllocOwn Or Op == IrOp.FreeOwn Or Op == IrOp.MemFence) Return True
+		Return False
+	}
+
+	IsPure () As Boolean {
+		Return Not HasSideEffect() And Op != IrOp.LoadLocal And Op != IrOp.LoadGlobal And Op != IrOp.LoadField And Op != IrOp.IndexGet And Op != IrOp.NewObj And Op != IrOp.NewObjGc And Op != IrOp.NewList And Op != IrOp.NewMap And Op != IrOp.Closure And Op != IrOp.Phi And Op != IrOp.Nop And Op != IrOp.Load8 And Op != IrOp.Load16 And Op != IrOp.Load32 And Op != IrOp.Load32S And Op != IrOp.Load64 And Op != IrOp.WinImport And Op != IrOp.DynSym
+	}
+
+	Format () As String {
+		Set s As String = ""
+		If (Dst >= 0) s = "v" + Dst As String + " = "
+		s = s + Op.Name()
+		If (Sym != "") s = s + " " + Sym
+		If (Op == IrOp.Const) s = s + " " + Imm As String
+		If (Op == IrOp.LoadLocal Or Op == IrOp.StoreLocal) s = s + " slot=" + Imm As String
+		If (Src1 >= 0) s = s + " v" + Src1 As String
+		If (Src2 >= 0) {
+			s = s + ", v" + Src2 As String
+		} Else If (Op == IrOp.Shl Or Op == IrOp.Shr) {
+			s = s + ", " + Imm As String
+		}
+		If (Args.Count() > 0) {
+			Set ap As List As String
+			For (a As Integer In Args) ap.Add("v" + a As String)
+			s = s + " (" + Text.Join(ap, ", ") + ")"
+		}
+		If (TypeName != "") s = s + " :" + TypeName
+		Return s
+	}
+} As Reference

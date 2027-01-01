@@ -1,0 +1,9 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains does not implement #
+# @tags negative,phase2 #
+Use BadFish
+
+Class Main {
+	Main () {}
+}

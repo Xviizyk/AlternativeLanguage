@@ -1,0 +1,177 @@
+Use Unsafe
+Use Memory
+Use File
+Use Text
+
+Class ByteData {
+	Set Buf As Private Long = 0L
+	Set Len As Private Integer = 0
+	Set Cap As Private Integer = 0
+
+	CopyBytes (src As Long, dst As Long, n As Long) {
+		Set i As Long = 0L
+		If (src % 8L == 0L And dst % 8L == 0L) {
+			While (i + 8L <= n) {
+				Unsafe.Store64(dst + i, Unsafe.Load64(src + i))
+				i += 8L
+			}
+		}
+		While (i < n) {
+			Unsafe.Store8(dst + i, Unsafe.Load8(src + i))
+			i += 1L
+		}
+	} As Private
+
+	Init (initialCap As Integer = 64) {
+		If (Buf != 0L) Free()
+		Buf = 0L
+		Len = 0
+		Cap = 0
+		If (initialCap > 0) {
+			Cap = initialCap
+			Buf = Memory.AllocNoScan(Cap As Long)
+		}
+	}
+
+	Reserve (minCap As Integer) {
+		If (minCap <= Cap) Return
+		Set grown As Integer = Cap * 2
+		If (grown < 64) grown = 64
+		If (grown < minCap) grown = minCap
+		Set newBuf As Long = Memory.AllocNoScan(grown As Long)
+		If (Buf != 0L) {
+			If (Len > 0) CopyBytes(Buf, newBuf, Len As Long)
+			Memory.Free(Buf)
+		}
+		Buf = newBuf
+		Cap = grown
+	}
+
+	Resize (newLen As Integer) {
+		If (newLen < 0) Throw Error.Create("ByteData: negative length")
+		If (newLen > Cap) Reserve(newLen)
+		Len = newLen
+	}
+
+	Add (b As Integer) {
+		If (Len >= Cap) Reserve(Len + 1)
+		Unsafe.Store8(Buf + (Len As Long), b As Long)
+		Len += 1
+	}
+
+	Get (index As Integer) {
+		If (index < 0 Or index >= Len) Throw Error.Create("ByteData: index out of range")
+		Return Unsafe.Load8(Buf + (index As Long)) As Integer
+	} As Integer
+
+	SetAt (index As Integer, b As Integer) {
+		If (index < 0 Or index >= Len) Throw Error.Create("ByteData: index out of range")
+		Unsafe.Store8(Buf + (index As Long), b As Long)
+	}
+
+	AppendPtr (ptr As Long, count As Integer) {
+		If (ptr == 0L Or count <= 0) Return
+		If (Len + count > Cap) Reserve(Len + count)
+		CopyBytes(ptr, Buf + (Len As Long), count As Long)
+		Len += count
+	}
+
+	AppendData (other As Link As ByteData) {
+		AppendPtr(other.Ptr(), other.Count())
+	}
+
+	AppendUtf8 (s As String) {
+		Set n As Integer = Text.Utf8Length(s)
+		If (n <= 0) Return
+		Set ptr As Long = AlRuntime.ToUtf8Heap(s)
+		Try {
+			AppendPtr(ptr, n)
+		} Finally {
+			Memory.HeapFree(ptr)
+		}
+	}
+
+	Slice (start As Integer, count As Integer) {
+		If (start < 0 Or count < 0 Or start + count > Len) Throw Error.Create("ByteData: slice out of range")
+		Set out As ByteData
+		If (count > 0) out.AppendPtr(Buf + (start As Long), count)
+		Return out
+	} As ByteData
+
+	IndexOfByte (b As Integer, fromPos As Integer = 0) {
+		If (fromPos < 0) Return -1
+		Set target As Long = (b % 256) As Long
+		If (target < 0L) target += 256L
+		For (i As Integer In Range(fromPos, Len)) {
+			If (Unsafe.Load8(Buf + (i As Long)) == target) Return i
+		}
+		Return -1
+	} As Integer
+
+	IndexOfAscii (pat As String, fromPos As Integer = 0) {
+		Set m As Integer = pat.Length()
+		If (m == 0) Return fromPos
+		If (fromPos < 0 Or fromPos + m > Len) Return -1
+		Set first As Long = pat.Code(0) As Long
+		Set i As Integer = fromPos
+		Set limit As Integer = Len - m
+		While (i <= limit) {
+			If (Unsafe.Load8(Buf + (i As Long)) == first) {
+				Set ok As Boolean = True
+				Set j As Integer = 1
+				While (j < m) {
+					If (Unsafe.Load8(Buf + ((i + j) As Long)) != (pat.Code(j) As Long)) {
+						ok = False
+						Break
+					}
+					j += 1
+				}
+				If (ok) Return i
+			}
+			i += 1
+		}
+		Return -1
+	} As Integer
+
+	ToUtf8String (start As Integer = 0, count As Integer = -1) {
+		If (start < 0 Or start > Len) Throw Error.Create("ByteData: start out of range")
+		Set n As Integer = count
+		If (n < 0) n = Len - start
+		If (n == 0) Return ""
+		If (start + n > Len) Throw Error.Create("ByteData: slice out of range")
+		Return AlRuntime.FromUtf8(Buf + (start As Long), n As Long)
+	} As String
+
+	ReadFromFile (path As String) {
+		Free()
+		Set szSlot As Long = Memory.HeapAllocZero(8L)
+		Set ptr As Long = 0L
+		Try {
+			ptr = File.ReadPtr(path, szSlot)
+			Set n As Long = Unsafe.Load64(szSlot)
+			If (ptr != 0L And n > 0L) AppendPtr(ptr, n As Integer)
+		} Finally {
+			If (ptr != 0L) Memory.HeapFree(ptr)
+			Memory.HeapFree(szSlot)
+		}
+		Return ptr != 0L
+	} As Boolean
+
+	WriteToFile (path As String) {
+		File.WritePtr(path, Buf, Len As Long)
+	}
+
+	Clear () { Len = 0 }
+
+	Free () {
+		If (Buf != 0L) {
+			Memory.Free(Buf)
+			Buf = 0L
+		}
+		Len = 0
+		Cap = 0
+	}
+
+	Count () { Return Len } As Integer
+	Ptr () { Return Buf } As Long
+} As Reference

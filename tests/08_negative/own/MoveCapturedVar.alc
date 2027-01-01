@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains captured by a Lambda #
+# @tags negative,memory,phase3 #
+
+Class MoveCapturedVar {
+	Main () {
+		Set xs As List As Integer = [1]
+		Set f As Func To Integer = Lambda () As Integer { Return xs.Count() }
+		Set ys As List As Integer = xs
+	}
+}

@@ -10,7 +10,7 @@ Use System
 
 Class FileLoopLeakTest {
 	Main () {
-		Set dir As String = "al_leak_loop"
+		Set dir As String = System.TempDir() + "/al_leak_loop"
 		If (Directory.Exists(dir)) Directory.Delete(dir, True)
 		Directory.Create(dir)
 		Set fp As String = dir + "/data.txt"

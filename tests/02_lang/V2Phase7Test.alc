@@ -1,0 +1,131 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression #
+Use Assert
+Use System
+Use File
+Use Process
+Use ../../compiler/Server
+Use ../../compiler/backend/BuildSupport
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrOp
+Use ../../compiler/frontend/IrInst
+Use ../../compiler/frontend/IrFunc
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+
+Class V2Phase7Test {
+	Main () {
+		Set wImp As String = BuildSupport.WinImports()
+		Assert.True(wImp.Contains("kernel32 ExitProcess"), "winimp kernel32")
+		Assert.True(wImp.Contains("ws2_32 WSAStartup"), "winimp ws2_32")
+		Assert.True(wImp.Contains("bcrypt BCryptGenRandom"), "winimp bcrypt")
+		Set impCnt As Integer = 0
+		For (il As String In wImp.Split("\n")) {
+			If (il.Trim() != "") impCnt += 1
+		}
+		Assert.Eq(impCnt, 51, "31 kernel32 + 19 ws2_32 + 1 bcrypt = 51 imports")
+
+		Set srv As Server
+		srv.Docs["file:///s.alc"] = "Class S {\n\tAdd (a As Integer, b As Integer) As Integer {\n\t\tReturn a + b\n\t}\n\tUse () {\n\t\tSet x As Integer = Add(1, \n\t}\n}\n"
+		Set sh As String = srv.SignatureHelp("file:///s.alc", 5, 28)
+		Assert.True(sh.Contains("Add (a As Integer, b As Integer)"), "LSP signatureHelp found Add")
+		Assert.True(sh.Contains("\"activeParameter\":1"), "LSP signatureHelp activeParameter=1")
+		Assert.EqS(srv.ApplyEdit("hello world", 0, 6, 0, 11, "AL"), "hello AL", "LSP incremental ApplyEdit")
+
+		Set loader As AstLoader
+		loader.Overrides["Color.alc"] = "Enum Color {\n\tRed,\n\tGreen = 5,\n\tBlue\n}\n"
+		loader.Overrides["SubErr.alc"] = "Class SubErr By Error {\n\tSet Code As Public Integer = 0\n}\n"
+		loader.Overrides["App.alc"] = "Use Color\nUse SubErr\n\nClass App {\n\tDefAdd (a As Integer, b As Integer = 10) As Integer {\n\t\tReturn a + b\n\t}\n\tMutClosure () As Integer {\n\t\tSet k As Integer = 3\n\t\tSet fn As Func As Integer To Integer = Lambda (x As Integer) As Integer { Return k + x }\n\t\tk = 100\n\t\tReturn fn(4)\n\t}\n\tTypedCatch () As Integer {\n\t\tSet r As Integer = 0\n\t\tTry {\n\t\t\tSet se As SubErr\n\t\t\tse.Code = 17\n\t\t\tThrow se\n\t\t} Catch (e As SubErr) {\n\t\t\tr = e.Code\n\t\t} Catch (e2 As Error) {\n\t\t\tr = 99\n\t\t}\n\t\tReturn r\n\t}\n\tBadCastCatch () As Integer {\n\t\tSet e As Error\n\t\tTry {\n\t\t\tSet bad As SubErr = e As SubErr\n\t\t\tReturn 1\n\t\t} Catch (ex As Error) {\n\t\t\tReturn 7\n\t\t}\n\t\tReturn 0\n\t}\n\tEnumTest () As Integer {\n\t\tSet c As Color = Color.Parse(\"Green\")\n\t\tSet nmOk As Integer = 0\n\t\tIf (c.Name() == \"Green\" And Color.Values().Count() == 3) nmOk = 1\n\t\tReturn Color.Blue.Ordinal() + nmOk\n\t}\n\tOptTest () As Integer {\n\t\tSet k As Integer = 5\n\t\tIf (True) {\n\t\t\tReturn k + 1\n\t\t} Else {\n\t\t\tReturn 999\n\t\t}\n\t}\n\tMain () As Integer {\n\t\tReturn MutClosure() + TypedCatch() + BadCastCatch() + EnumTest() + DefAdd(5) + OptTest()\n\t}\n}\n"
+
+		Set emptyDirs As List As String
+		Set astRoot As AstNode = loader.LoadProgram("App.alc", emptyDirs)
+		Set layout As AstLayout
+		layout.Build(loader)
+		Set tc As AstTypeCheck
+		Assert.True(tc.CheckProgram(loader, layout, "App.alc"), "CheckProgram passed v2 Phase7 app")
+
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerWithLayout(loader, layout, "App")
+		IrOpt2.Run(mod)
+
+		For (fn As IrFunc In mod.Funcs) {
+			If (fn.Name == "App_OptTest") {
+				Assert.False(fn.Format().Contains("Const 999"), "IrOpt2 pruned dead branch 999")
+			}
+		}
+
+		Set interp As Ir2Interp
+		interp.ResetRuntime(mod)
+		Set iRes As Long = interp.CallFunc(mod, "App_Main", [], 0)
+		Assert.EqL(interp.CallFunc(mod, "App_MutClosure", [], 0), 104L, "MutClosure == 104")
+		Assert.EqL(interp.CallFunc(mod, "App_TypedCatch", [], 0), 17L, "TypedCatch == 17")
+		Assert.EqL(interp.CallFunc(mod, "App_BadCastCatch", [], 0), 7L, "BadCastCatch == 7")
+		Assert.EqL(interp.CallFunc(mod, "App_EnumTest", [], 0), 7L, "EnumTest == 7")
+		Assert.EqL(interp.CallFunc(mod, "App_DefAdd", [0L, 5L, 10L], 0), 15L, "DefAdd(5, 10) == 15")
+		Assert.EqL(interp.CallFunc(mod, "App_OptTest", [], 0), 6L, "OptTest == 6")
+		Assert.EqL(iRes, 156L, "Ir2Interp Phase7 result 156")
+
+		Set cgX As RegCodegenX64
+		cgX.EntryDesc = "D_App"
+		cgX.EntrySize = layout.SizeOf("App")
+		cgX.CompileModule(mod, "App_Main")
+		Assert.True(cgX.LinePos.Count() > 0, "x64 recorded debug LinePos")
+		Set dsX As DataSection
+		For (si As Integer In Range(mod.Strings.Count())) dsX.AddString("S_V2_" + si As String, mod.Strings[si])
+		For (di As Integer In Range(mod.DescNames.Count())) dsX.AddDesc(mod.DescNames[di], mod.DescWords[di].Split(" "))
+		dsX.AddGlobal("g_handlers")
+		dsX.AddGlobal("g_v2_hp")
+		dsX.AddGlobal("g_v2_end")
+		Set tX As Target
+		Assert.EqS(tX.Parse("linux-x64"), "", "linux-x64 target")
+		Set rtX As List As Integer
+		Set icX As List As Integer
+		Set lnkX As Linker
+		Set elfX As List As Integer = lnkX.Build(tX, cgX, dsX, rtX, "", "", icX, False)
+
+		Set cgA As RegCodegenA64
+		cgA.EntryDesc = "D_App"
+		cgA.EntrySize = layout.SizeOf("App")
+		cgA.CompileModule(mod, "App_Main")
+		Assert.True(cgA.LinePos.Count() > 0, "arm64 recorded debug LinePos")
+		Set dsA As DataSection
+		For (si2 As Integer In Range(mod.Strings.Count())) dsA.AddString("S_V2_" + si2 As String, mod.Strings[si2])
+		For (di2 As Integer In Range(mod.DescNames.Count())) dsA.AddDesc(mod.DescNames[di2], mod.DescWords[di2].Split(" "))
+		dsA.AddGlobal("g_handlers")
+		dsA.AddGlobal("g_v2_hp")
+		dsA.AddGlobal("g_v2_end")
+		Set tA As Target
+		Assert.EqS(tA.Parse("linux-arm64"), "", "linux-arm64 target")
+		Set rtA As List As Integer
+		Set icA As List As Integer
+		Set lnkA As Linker
+		Set elfA As List As Integer = lnkA.Build(tA, cgA, dsA, rtA, "", "", icA, False)
+
+		If (System.Target() == "linux-x64" Or System.Target() == "linux-arm64") {
+			Set binPath As String = System.TempDir() + "/al_v2_phase7_bin"
+			If (System.Target() == "linux-x64") {
+				File.WriteBytes(binPath, elfX)
+			} Else {
+				File.WriteBytes(binPath, elfA)
+			}
+			File.SetExecutable(binPath)
+			Set runOut As List As String
+			Set runEc As Integer = Process.Exec(binPath, [], runOut)
+			If (File.Exists(binPath)) File.Delete(binPath)
+			Assert.Eq(runEc, 156, "native v2 Phase7 binary returned 156")
+		}
+		Assert.Done()
+	}
+}

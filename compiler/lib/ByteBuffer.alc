@@ -79,8 +79,16 @@ Class ByteBuffer {
 		If (dstOff < 0L) Throw Error.Create("ByteBuffer: negative offset")
 		If (dstOff + byteCount > Cap) Reserve(dstOff + byteCount)
 		If (dstOff + byteCount > Len) Len = dstOff + byteCount
-		Set i As Long = 0L
 		Set dst As Long = Data + dstOff
+		If (srcPtr < dst And srcPtr + byteCount > dst) {
+			Set b As Long = byteCount - 1L
+			While (b >= 0L) {
+				Unsafe.Store8(dst + b, Unsafe.Load8(srcPtr + b))
+				b -= 1L
+			}
+			Return
+		}
+		Set i As Long = 0L
 		If (srcPtr % 8L == 0L And dst % 8L == 0L) {
 			While (i + 8L <= byteCount) {
 				Unsafe.Store64(dst + i, Unsafe.Load64(srcPtr + i))

@@ -1,0 +1,48 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/IrRegAlloc
+Use ../../compiler/frontend/Ir2Interp
+
+Class V2PipelineTest {
+	Main () {
+		Set progSrc As String = "Class MathProg {\n\tCalc (a As Integer, b As Integer) As Integer {\n\t\tSet k As Integer = 2 + 3 * 4\n\t\tSet s1 As Integer = a + b\n\t\tSet s2 As Integer = a + b\n\t\tReturn s1 + s2 + k\n\t}\n\tFact (n As Integer) As Integer {\n\t\tIf (n <= 1) Return 1\n\t\tReturn n * Fact(n - 1)\n\t}\n\tSumTo (n As Integer) As Integer {\n\t\tSet i As Integer = 1\n\t\tSet acc As Integer = 0\n\t\tWhile (i <= n) {\n\t\t\tacc += i\n\t\t\ti += 1\n\t\t}\n\t\tReturn acc\n\t}\n\tRangeSum (n As Integer) As Integer {\n\t\tSet acc As Integer = 0\n\t\tFor (i As Integer In Range(n)) {\n\t\t\tacc += i\n\t\t}\n\t\tReturn acc\n\t}\n\tMatchVal (x As Integer) As Integer {\n\t\tMatch (x) {\n\t\t\tWhen 1 { Return 10 }\n\t\t\tWhen 2 { Return 20 }\n\t\t\tDefault { Return 99 }\n\t\t}\n\t}\n}\n"
+		Set ap As AstParser
+		Set ast As AstNode = ap.Parse(progSrc, "MathProg.alc")
+		Set tc As AstTypeCheck
+		Assert.True(tc.Check(ast, "MathProg.alc"), "AstTypeCheck passes valid program")
+
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerProgram(ast, "MathProg")
+		IrOpt2.Run(mod)
+
+		Set interp As Ir2Interp
+		Assert.EqL(interp.CallFunc(mod, "Calc", [10L, 20L], 0), 74L, "v2 Calc(10,20)")
+		Assert.EqL(interp.CallFunc(mod, "Fact", [6L], 0), 720L, "v2 Fact(6)")
+		Assert.EqL(interp.CallFunc(mod, "SumTo", [10L], 0), 55L, "v2 SumTo(10)")
+		Assert.EqL(interp.CallFunc(mod, "RangeSum", [5L], 0), 10L, "v2 RangeSum(5)")
+		Assert.EqL(interp.CallFunc(mod, "MatchVal", [2L], 0), 20L, "v2 MatchVal(2)")
+		Assert.EqL(interp.CallFunc(mod, "MatchVal", [7L], 0), 99L, "v2 MatchVal(7)")
+
+		Set modTxt As String = mod.Format()
+		Assert.True(modTxt.Contains("fn MathProg.Fact"), "IR2 formatted Fact")
+		Set ra As IrRegAlloc
+		ra.Allocate(mod.Funcs[1])
+		Assert.True(ra.TotalSlots >= 1, "IrRegAlloc allocated slots")
+
+		Set badSrc As String = "Class Bad {\n\tF (m As Maybe String) As Integer {\n\t\tSet a As Integer = unknownVar\n\t\tSet b As Integer = m.Length()\n\t}\n}\n"
+		Set badAst As AstNode = ap.Parse(badSrc, "Bad.alc")
+		Set tcBad As AstTypeCheck
+		Assert.False(tcBad.Check(badAst, "Bad.alc"), "AstTypeCheck rejects bad program")
+		Assert.True(tcBad.Errors.Count() >= 3, "multi-error collected >= 3 errors")
+		Assert.Done()
+	}
+}

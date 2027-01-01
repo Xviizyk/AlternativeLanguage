@@ -16,7 +16,7 @@ Class Literals {
 line2\tX"""
 		Assert.True(multi.Contains("line1\nline2\tX"), "multiline string")
 		Assert.EqS("\"\\\t\r\n".Length() As String, "5", "escape lengths")
-		Assert.True(True And Not False, "word boolean ops") # inline comment #
+		Assert.True(True And Not False, "word boolean ops")
 		Assert.False(False Or (1 Is 2), "Is operator")
 		Assert.True(1 IsNot 2, "IsNot operator")
 		Assert.Done()

@@ -1,0 +1,50 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default,--fast #
+# @tags regression,phase1,memory #
+Use Assert
+Use P1Holder
+
+Class P1GcCopy {
+	Main () {
+		Set xs As List As Integer = [1, 2]
+		Set h As P1Holder
+		h.Items = xs
+		xs.Add(3)
+		Assert.Eq(h.Items.Count(), 2, "field assign copies list")
+
+		Set got As List As Integer = h.GetItems()
+		got.Add(99)
+		Assert.Eq(h.Items.Count(), 2, "Return field copies list")
+
+		Set nested As List As List As Integer
+		nested.Add(xs)
+		xs.Add(4)
+		Assert.Eq(nested[0].Count(), 3, "List.Add copies list")
+
+		Set mp As Map As String And List As Integer
+		mp.Put("k", xs)
+		xs.Add(5)
+		Assert.Eq(mp.Get("k").Count(), 4, "Map.Put copies list")
+
+		Set lit As List As List As Integer = [xs]
+		xs.Add(6)
+		Assert.Eq(lit[0].Count(), 5, "ListLit copies list")
+
+		Set mlit As Map As String And List As Integer = ["k": xs]
+		xs.Add(7)
+		Assert.Eq(mlit.Get("k").Count(), 6, "MapLit copies list")
+
+		Set idxList As List As List As Integer = [[]]
+		idxList[0] = xs
+		xs.Add(8)
+		Assert.Eq(idxList[0].Count(), 7, "list index assign copies list")
+
+		Set idxMap As Map As String And List As Integer
+		idxMap["k"] = xs
+		xs.Add(9)
+		Assert.Eq(idxMap.Get("k").Count(), 8, "map index assign copies list")
+
+		Assert.Done()
+	}
+}

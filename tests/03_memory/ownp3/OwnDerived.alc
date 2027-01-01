@@ -1,0 +1,14 @@
+Use OwnBase
+Use OwnIface
+
+Class OwnDerived By OwnBase Implements OwnIface {
+	Set Extra As Public List As Integer
+
+	Kind () As Override Integer {
+		Return 2
+	}
+
+	Tag () As Integer {
+		Return Extra.Count()
+	}
+} As Reference

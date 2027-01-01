@@ -1,0 +1,5 @@
+Use P1Animal
+
+Class P1Cat By P1Animal {
+	Set Meow As Public Integer = 3
+}

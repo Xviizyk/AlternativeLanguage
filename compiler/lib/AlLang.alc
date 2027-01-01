@@ -4,7 +4,7 @@ Class AlLang {
 	} As List As String
 
 	Types () {
-		Return "Integer,Long,Float,Double,Boolean,String,List,Map,Func,Void,Error,Terminal,System,File,Directory,Path,Text,Math,MathI,MathL,MathF,MathD,Bits,Unsafe,Memory,Graphics,GraphicsEvent,Audio,Font,TtfFont,Svg,Theme,Process,Clipboard,Assets,StringBuilder,Random,Vector2F,Vector2I,Vector3F,Vector3I,Vector4F,Vector4I,Float32Array,Int32Array,Socket,AudioMixer,PngDecoder,JpegDecoder,Image,OggDecoder,AlLang,AlFormat,AlSyntax,Gpu,GpuShaders,Spirv,SpirvCompiler,Thread,Mutex,AtomicLong,ProcessJob".Split(",")
+		Return "Integer,Long,Float,Double,Boolean,String,List,Map,Func,Void,Error,Terminal,System,File,Directory,Path,Text,Math,MathI,MathL,MathF,MathD,Bits,Unsafe,Memory,Graphics,GraphicsEvent,Audio,Font,TtfFont,Svg,Theme,Process,Clipboard,Assets,StringBuilder,Random,Vector2F,Vector2I,Vector3F,Vector3I,Vector4F,Vector4I,Float32Array,Int32Array,ByteArray,Utf8,Socket,TlsSocket,HttpClient,HttpServer,HttpRequest,HttpResponse,AudioMixer,PngDecoder,JpegDecoder,Image,OggDecoder,AlLang,AlFormat,AlSyntax,Gpu,GpuShaders,Spirv,SpirvCompiler,Thread,Mutex,CondVar,AtomicLong,WaitGroup,RwLock,Channel,ProcessJob".Split(",")
 	} As List As String
 
 	Constants () {

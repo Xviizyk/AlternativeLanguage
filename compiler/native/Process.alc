@@ -1,6 +1,4 @@
-Use AlLinux
-Use AlWindows
-Use AlDarwin
+Use AlPlatform
 
 Class Process {
 	RunShell (cmd As String) As Boolean
@@ -17,8 +15,6 @@ Class Process {
 		Return "'" + s.Replace("'", "'\\''") + "'"
 	} As String
 	Exec (exe As String, args As Link As List As String, outBox As Link As List As String) {
-		If (System.OsName() == "Windows") Return AlWindows.Process_Exec(exe, args, outBox)
-		If (System.OsName() == "macOS") Return AlDarwin.Process_Exec(exe, args, outBox)
-		Return AlLinux.Process_Exec(exe, args, outBox)
+		Return AlPlatform.Process_Exec(exe, args, outBox)
 	} As Integer
 } As Static

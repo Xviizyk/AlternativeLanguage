@@ -1,0 +1,119 @@
+Use Unsafe
+Use AlHeap
+
+Class ByteArray {
+	Set Data As Private Long = 0L
+	Set Len As Private Integer = 0
+	Set Cap As Private Integer = 0
+
+	Init (initialCap As Integer = 16) {
+		If (Data != 0L) Free()
+		Data = 0L
+		Len = 0
+		Cap = 0
+		If (initialCap > 0) {
+			Cap = initialCap
+			Data = AlHeap.AllocZero(Cap As Long)
+		}
+	}
+
+	Reserve (newCap As Integer) {
+		If (newCap <= Cap) Return
+		Set grown As Integer = Cap * 2
+		If (grown < 64) grown = 64
+		If (grown < newCap) grown = newCap
+		Data = AlHeap.Realloc(Data, grown As Long)
+		Cap = grown
+	}
+
+	Add (b As Integer) {
+		If (Len >= Cap) Reserve(Len + 1)
+		Unsafe.Store8(Data + (Len As Long), b As Long)
+		Len += 1
+	}
+
+	Get (index As Integer) {
+		If (index < 0 Or index >= Len) Throw Error.Create("ByteArray: index out of range")
+		Return Unsafe.Load8(Data + (index As Long)) As Integer
+	} As Integer
+
+	SetAt (index As Integer, b As Integer) {
+		If (index < 0 Or index >= Len) Throw Error.Create("ByteArray: index out of range")
+		Unsafe.Store8(Data + (index As Long), b As Long)
+	}
+
+	AppendPtr (ptr As Long, count As Integer) {
+		If (ptr == 0L Or count <= 0) Return
+		If (Len + count > Cap) Reserve(Len + count)
+		Set dst As Long = Data + (Len As Long)
+		Set i As Long = 0L
+		Set n As Long = count As Long
+		If (ptr % 8L == 0L And dst % 8L == 0L) {
+			While (i + 8L <= n) {
+				Unsafe.Store64(dst + i, Unsafe.Load64(ptr + i))
+				i += 8L
+			}
+		}
+		While (i < n) {
+			Unsafe.Store8(dst + i, Unsafe.Load8(ptr + i))
+			i += 1L
+		}
+		Len += count
+	}
+
+	Clear () { Len = 0 }
+
+	Free () {
+		If (Data != 0L) {
+			AlHeap.Free(Data)
+			Data = 0L
+		}
+		Len = 0
+		Cap = 0
+	}
+
+	AppendByteArray (src As Link As ByteArray) {
+		AppendPtr(src.Ptr(), src.Count())
+	}
+
+	AppendRange (src As Link As ByteArray, off As Integer, count As Integer) {
+		If (off < 0 Or count <= 0 Or off + count > src.Count()) Return
+		AppendPtr(src.Ptr() + (off As Long), count)
+	}
+
+	Truncate (newLen As Integer) {
+		If (newLen < 0) {
+			Len = 0
+		} Else If (newLen < Len) {
+			Len = newLen
+		}
+	}
+
+	ZeroPadTo (targetLen As Integer) {
+		If (targetLen <= Len) Return
+		If (targetLen > Cap) Reserve(targetLen)
+		Set p As Long = Data + (Len As Long)
+		Set rem As Long = (targetLen - Len) As Long
+		Set i As Long = 0L
+		While (i + 8L <= rem) {
+			Unsafe.Store64(p + i, 0L)
+			i += 8L
+		}
+		While (i < rem) {
+			Unsafe.Store8(p + i, 0L)
+			i += 1L
+		}
+		Len = targetLen
+	}
+
+	ToList () {
+		Set out As List As Integer
+		For (i As Integer In Range(Len)) {
+			out.Add(Unsafe.Load8(Data + (i As Long)) As Integer)
+		}
+		Return out
+	} As List As Integer
+
+	Count () { Return Len } As Integer
+	Ptr () { Return Data } As Long
+} As Reference

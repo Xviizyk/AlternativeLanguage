@@ -1,0 +1,30 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression #
+Use Assert
+Use ../../compiler/frontend/AstKind
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+
+Class AstParserTest {
+	Main () {
+		Set src As String = "Use Terminal\n\nClass Sample Of T {\n\tSet X As Public Integer = 1\n\tFoo (a As Integer) As Private Integer {\n\t\tSet x As Integer = a + 2\n\t\tIf (x > 0) Return x\n\t\tReturn 0\n\t}\n\tBar (a As Integer) {\n\t\tSet x As Integer = a * 3\n\t\tReturn x\n\t} As Integer\n}\n"
+		Set ap As AstParser
+		Set root As AstNode = ap.Parse(src, "Sample.alc")
+		Assert.EqS(root.Kind.Name(), "Program", "ast root is Program")
+		Assert.Eq(root.Children.Count(), 2, "use + class")
+		Set cls As AstNode = root.Children[1]
+		Assert.EqS(cls.Name, "Sample", "class name")
+		Assert.Eq(cls.TypeArgs.Count(), 1, "generic class param")
+		Assert.Eq(cls.Children.Count(), 3, "1 field + 2 methods")
+		Set foo As AstNode = cls.Children[1]
+		Assert.EqS(foo.TypeName, "Integer", "leading method return type")
+		Assert.EqS(ap.FormatMethodSig(foo), "Foo (a As Integer) As Private Integer", "formatted sig")
+		Set sr As List As Integer
+		Assert.True(ap.FindEnclosingLocalScope(root, 6, "x", sr), "found local x scope in Foo")
+		Assert.Eq(sr[0], 5, "Foo start line")
+		Assert.Eq(sr[1], 9, "Foo end line")
+		Assert.Done()
+	}
+}

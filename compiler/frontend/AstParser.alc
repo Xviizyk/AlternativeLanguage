@@ -1,0 +1,1196 @@
+Use Lexer
+Use AstKind
+Use AstNode
+Use Text
+Use ../diag/Diag
+Use ../diag/Diagnostic
+Use ../diag/DiagnosticBag
+
+Class AstParser {
+	Set Kinds As Private List As String
+	Set Texts As Private List As String
+	Set Lines As Private List As Integer
+	Set Cols As Private List As Integer
+	Set Pos As Private Integer = 0
+	Set FilePath As Public String = "<input>"
+	Set Stop As Private Integer = 1000000000
+	Set Diagnostics As Public DiagnosticBag
+
+	Kind () As String { Return Kinds[Pos] }
+	Tok () As String { Return Texts[Pos] }
+	Line () As Integer { Return Lines[Pos] }
+	Col () As Integer { Return Cols[Pos] }
+	IsOp (s As String) As Boolean { Return Kinds[Pos] == "op" And Texts[Pos] == s }
+	IsWord (s As String) As Boolean { Return Kinds[Pos] == "id" And Texts[Pos] == s }
+	OpAt (i As Integer, s As String) As Boolean { Return i < Kinds.Count() And Kinds[i] == "op" And Texts[i] == s }
+	Next () { If (Pos < Kinds.Count() - 1) Pos += 1 }
+	SkipNl () { While (Kind() == "nl") Next() }
+
+	Fail (msg As String) {
+		Diagnostics.AddError(Diag.CodeFor(msg), FilePath, Line(), Col(), Tok().Length(), msg, Diag.HintFor(msg))
+		Diag.SetLocation(FilePath, Line(), Col(), Tok().Length(), msg)
+		Throw Error.Create(FilePath + ":" + Line() As String + ":" + Col() As String + ": " + msg)
+	}
+
+	ExpectOp (s As String) {
+		If (Not IsOp(s)) Fail("expected '" + s + "' but found '" + Tok() + "'")
+		Next()
+	}
+
+	ExpectWord (s As String) {
+		If (Not IsWord(s)) Fail("expected '" + s + "' but found '" + Tok() + "'")
+		Next()
+	}
+
+	TryOp (s As String) As Boolean {
+		If (IsOp(s)) {
+			Next()
+			Return True
+		}
+		Return False
+	}
+
+	TryWord (s As String) As Boolean {
+		If (IsWord(s)) {
+			Next()
+			Return True
+		}
+		Return False
+	}
+
+	Ident () As String {
+		If (Kind() == "op" And (Texts[Pos] == "&&" Or Texts[Pos] == "||" Or Texts[Pos] == "!")) {
+			Set w As String = "And"
+			If (Texts[Pos] == "||") w = "Or"
+			If (Texts[Pos] == "!") w = "Not"
+			Next()
+			Return w
+		}
+		If (Kind() != "id") Fail("expected a name but found '" + Tok() + "'")
+		Set t As String = Tok()
+		Next()
+		Return t
+	}
+
+	UseSeg () As String {
+		If (IsOp(".")) {
+			Next()
+			If (IsOp(".")) {
+				Next()
+				Return ".."
+			}
+			Return "."
+		}
+		Return Ident()
+	}
+
+	EndOfStmt () {
+		If (Kind() == "nl") {
+			SkipNl()
+			Return
+		}
+		If (Kind() == "eof" Or IsOp("}") Or IsWord("Else")) Return
+		Fail("expected end of statement but found '" + Tok() + "'")
+	}
+
+	IsPrimType (n As String) As Boolean {
+		Return n == "Integer" Or n == "Long" Or n == "Float" Or n == "Double" Or n == "Boolean" Or n == "String" Or n == "Void" Or n == "Error"
+	}
+
+	IsModWord () As Boolean {
+		Return Kind() == "id" And (IsWord("Public") Or IsWord("Private") Or IsWord("Protected") Or IsWord("Static") Or IsWord("Override") Or IsWord("Abstract"))
+	}
+
+	ParseMods () As String {
+		Set m As String = ""
+		While (IsModWord()) {
+			m = m + Tok() + " "
+			Next()
+		}
+		Return m
+	}
+
+	ParseType () As String {
+		Set pfx As String = ""
+		If (IsWord("Maybe")) {
+			Next()
+			pfx = "Maybe "
+		} Else If (IsWord("NotMaybe")) {
+			Next()
+		}
+		If (IsWord("Link")) {
+			Next()
+			ExpectWord("As")
+			pfx = pfx + "Link "
+		}
+		Set name As String = Ident()
+		While (IsOp("/") And Pos + 1 < Kinds.Count() And Kinds[Pos + 1] == "id") {
+			Next()
+			name = name + "/" + Ident()
+		}
+		If (name == "List" And IsWord("As")) {
+			Next()
+			Return pfx + "List As " + ParseType()
+		}
+		If (name == "Map" And IsWord("As")) {
+			Next()
+			Set k As String = ParseType()
+			If (Not IsOp("&&")) Fail("Map type needs 'As Key And Value'")
+			Next()
+			Set v As String = ParseType()
+			Return pfx + "Map As " + k + " And " + v
+		}
+		If (name == "Func") {
+			Set ps As List As String
+			Set fret As String = ""
+			If (IsWord("As")) {
+				Next()
+				ps.Add(ParseType())
+				While (IsOp("&&")) {
+					Next()
+					ps.Add(ParseType())
+				}
+			}
+			If (IsWord("To")) {
+				Next()
+				fret = ParseType()
+			}
+			Set ft As String = "Func"
+			If (ps.Count() > 0) ft = ft + " As " + Text.Join(ps, " And ")
+			If (fret != "") ft = ft + " To " + fret
+			Return pfx + ft
+		}
+		If (Not IsPrimType(name) And IsWord("As") And Kinds[Pos + 1] != "nl" And Not (Kinds[Pos + 1] == "id" And (Texts[Pos + 1] == "Public" Or Texts[Pos + 1] == "Private" Or Texts[Pos + 1] == "Protected" Or Texts[Pos + 1] == "Static" Or Texts[Pos + 1] == "Override" Or Texts[Pos + 1] == "Abstract" Or Texts[Pos + 1] == "NotMaybe"))) {
+			Next()
+			Set targs As List As String
+			targs.Add(ParseType())
+			While (IsOp("&&")) {
+				Next()
+				targs.Add(ParseType())
+			}
+			Return pfx + name + " As " + Text.Join(targs, " And ")
+		}
+		Return pfx + name
+	}
+
+	Parse (src As String, path As String = "<input>") As AstNode {
+		FilePath = path
+		Diagnostics.Clear()
+		Set lx As Lexer
+		Try {
+			lx.Tokenize(src)
+		} Catch (le As Error) {
+			Set lmsg As String = le.Message
+			Set cIdx As Integer = lmsg.IndexOf(": ", 0)
+			If (cIdx >= 0) lmsg = lmsg.Substring(cIdx + 2)
+			Diagnostics.AddError(Diag.CodeFor(lmsg), path, lx.ErrLine, lx.ErrCol, 1, lmsg, Diag.HintFor(lmsg))
+			Diag.SetLocation(path, lx.ErrLine, lx.ErrCol, 1, lmsg)
+			Throw Error.Create(path + ":" + lx.ErrLine As String + ":" + lx.ErrCol As String + ": " + lmsg)
+		}
+		Return ParseLoaded(lx.Kinds, lx.Texts, lx.Lines, lx.Cols, path)
+	}
+
+	ParseTokens (inKinds As Link As List As String, inTexts As Link As List As String, inLines As Link As List As Integer, inCols As Link As List As Integer, path As String = "<input>") As AstNode {
+		FilePath = path
+		Diagnostics.Clear()
+		Return ParseLoaded(inKinds, inTexts, inLines, inCols, path)
+	}
+
+	ParseLoaded (inKinds As Link As List As String, inTexts As Link As List As String, inLines As Link As List As Integer, inCols As Link As List As Integer, path As String) As AstNode {
+		Kinds = inKinds.Clone()
+		Texts = inTexts.Clone()
+		Lines = inLines.Clone()
+		Cols = inCols.Clone()
+		If (Kinds.Count() == 0 Or Kinds[Kinds.Count() - 1] != "eof") {
+			Kinds.Add("eof")
+			Texts.Add("")
+			Lines.Add(1)
+			Cols.Add(1)
+		}
+		Pos = 0
+		Stop = 1000000000
+		Set prog As AstNode = AstNode.Make(AstKind.Program, 1, 1)
+		SkipNl()
+		While (IsWord("Use") Or IsWord("Embed")) {
+			If (IsWord("Embed")) {
+				Set el As Integer = Line()
+				Set ec As Integer = Col()
+				Next()
+				If (Kind() != "str") Fail("Embed expects a string path")
+				Set rawP As String = Tok()
+				Next()
+				Set keyP As String = rawP
+				If (TryWord("As")) {
+					If (Kind() != "str") Fail("Embed ... As expects a string")
+					keyP = Tok()
+					Next()
+				}
+				Set en As AstNode = AstNode.Make(AstKind.EmbedDecl, el, ec)
+				en.Name = keyP
+				en.SVal = rawP
+				prog.Children.Add(en)
+				EndOfStmt()
+				Continue
+			}
+			Set ul As Integer = Line()
+			Set uc As Integer = Col()
+			Next()
+			Set u As String = UseSeg()
+			While (TryOp("/")) u = u + "/" + UseSeg()
+			Set al As String = ""
+			If (TryWord("As")) al = Ident()
+			Set un As AstNode = AstNode.Make(AstKind.UseDecl, ul, uc)
+			un.Name = u
+			un.SVal = al
+			prog.Children.Add(un)
+			EndOfStmt()
+		}
+		If (Kind() != "eof") prog.Children.Add(ParseTypeDecl())
+		SkipNl()
+		If (Kind() != "eof") Fail("unexpected token after type declaration: '" + Tok() + "'")
+		Return prog
+	}
+
+	ParseTypeDecl () As AstNode {
+		Set tl As Integer = Line()
+		Set tc As Integer = Col()
+		If (IsWord("Enum")) {
+			Next()
+			Set ed As AstNode = AstNode.Make(AstKind.EnumDecl, tl, tc)
+			ed.Name = Ident()
+			SkipNl()
+			ExpectOp("{")
+			SkipNl()
+			While (Not IsOp("}")) {
+				If (Kind() == "eof") Fail("missing '}' at end of enum " + ed.Name)
+				Set ml As Integer = Line()
+				Set mc As Integer = Col()
+				Set mn As String = Ident()
+				Set mv As String = ""
+				If (TryOp("=")) {
+					If (TryOp("-")) mv = "-"
+					If (Kind() != "int") Fail("expected integer enum value")
+					mv = mv + Tok()
+					Next()
+				}
+				Set mem As AstNode = AstNode.Make(AstKind.EnumMember, ml, mc)
+				mem.Name = mn
+				mem.SVal = mv
+				ed.Children.Add(mem)
+				TryOp(",")
+				SkipNl()
+			}
+			ed.EndLine = Line()
+			ExpectOp("}")
+			Return ed
+		}
+		Set ckind As String = "Class"
+		If (IsWord("Struct")) {
+			ckind = "Struct"
+			Next()
+		} Else If (IsWord("Interface")) {
+			ckind = "Interface"
+			Next()
+		} Else {
+			ExpectWord("Class")
+		}
+		Set cd As AstNode = AstNode.Make(AstKind.ClassDecl, tl, tc)
+		cd.SVal = ckind
+		cd.Name = Ident()
+		If (TryWord("Of")) {
+			cd.TypeArgs.Add(Ident())
+			While (IsOp("&&")) {
+				Next()
+				cd.TypeArgs.Add(Ident())
+			}
+		}
+		If (TryWord("By")) cd.SVal2 = ParseType()
+		If (TryWord("Implements")) {
+			cd.Items.Add(Ident())
+			While (IsOp("&&")) {
+				Next()
+				cd.Items.Add(Ident())
+			}
+		}
+		SkipNl()
+		ExpectOp("{")
+		SkipNl()
+		While (Not IsOp("}")) {
+			If (Kind() == "eof") Fail("missing '}' at end of " + ckind + " " + cd.Name)
+			If (IsWord("Set")) {
+				cd.Children.Add(ParseFieldDecl())
+			} Else {
+				cd.Children.Add(ParseMethodDecl())
+			}
+			SkipNl()
+		}
+		cd.EndLine = Line()
+		ExpectOp("}")
+		If (TryWord("As")) {
+			Set cm As String = ""
+			While (Kind() == "id" And (IsWord("Static") Or IsWord("Abstract") Or IsWord("Public") Or IsWord("Private") Or IsWord("Maybe") Or IsWord("Reference"))) {
+				cm = cm + Tok() + " "
+				Next()
+			}
+			cd.Mods = cm
+		}
+		Return cd
+	}
+
+	ParseFieldDecl () As AstNode {
+		Set fl As Integer = Line()
+		Set fc As Integer = Col()
+		Next()
+		Set fn As AstNode = AstNode.Make(AstKind.FieldDecl, fl, fc)
+		fn.Name = Ident()
+		ExpectWord("As")
+		fn.Mods = ParseMods()
+		fn.TypeName = ParseType()
+		If (TryOp("=")) fn.InitExpr = ParseExpr()
+		fn.EndLine = Line()
+		EndOfStmt()
+		Return fn
+	}
+
+	ParseMethodDecl () As AstNode {
+		Set ml As Integer = Line()
+		Set mc As Integer = Col()
+		Set md As AstNode = AstNode.Make(AstKind.MethodDecl, ml, mc)
+		md.Name = Ident()
+		If (TryWord("Of")) {
+			md.TypeArgs.Add(Ident())
+			While (IsOp("&&")) {
+				Next()
+				md.TypeArgs.Add(Ident())
+			}
+		}
+		ExpectOp("(")
+		While (Not IsOp(")")) {
+			Set pl As Integer = Line()
+			Set pc As Integer = Col()
+			Set prm As AstNode = AstNode.Make(AstKind.ParamDecl, pl, pc)
+			prm.Name = Ident()
+			ExpectWord("As")
+			prm.TypeName = ParseType()
+			If (TryOp("=")) prm.InitExpr = ParseExpr()
+			md.Params.Add(prm)
+			If (Not IsOp(")")) ExpectOp(",")
+		}
+		ExpectOp(")")
+		Set hasLead As Boolean = False
+		md.TypeName = "Void"
+		If (TryWord("As")) {
+			hasLead = True
+			md.Mods = ParseMods()
+			If (Kind() == "id" Or IsWord("Maybe")) md.TypeName = ParseType()
+		}
+		Set save As Integer = Pos
+		SkipNl()
+		If (IsOp("{")) {
+			Set blk As AstNode = ParseBlock()
+			md.Left = blk
+			md.EndLine = blk.EndLine
+		} Else {
+			Pos = save
+			md.EndLine = Line()
+		}
+		If (Not hasLead And TryWord("As")) {
+			md.Mods = ParseMods()
+			If (Kind() == "id" Or IsWord("Maybe")) md.TypeName = ParseType()
+		}
+		EndOfStmt()
+		Return md
+	}
+
+	ParseBlock () As AstNode {
+		Set bl As Integer = Line()
+		Set bc As Integer = Col()
+		ExpectOp("{")
+		SkipNl()
+		Set blk As AstNode = AstNode.Make(AstKind.BlockStmt, bl, bc)
+		While (Not IsOp("}")) {
+			If (Kind() == "eof") Fail("missing '}'")
+			blk.Children.Add(ParseStmt())
+			EndOfStmt()
+			SkipNl()
+		}
+		blk.EndLine = Line()
+		Next()
+		Return blk
+	}
+
+	ParseBody () As AstNode {
+		If (Kind() == "nl") {
+			Set i As Integer = Pos
+			While (Kinds[i] == "nl") i += 1
+			If (OpAt(i, "{")) Pos = i
+		}
+		If (IsOp("{")) Return ParseBlock()
+		Return ParseStmt()
+	}
+
+	FindAssign () As Integer {
+		Set i As Integer = Pos
+		Set depth As Integer = 0
+		While (Kinds[i] != "nl" And Kinds[i] != "eof") {
+			If (Kinds[i] == "op") {
+				Set s As String = Texts[i]
+				If (s == "(" Or s == "[" Or s == "{") {
+					depth += 1
+				} Else If (s == ")" Or s == "]") {
+					depth -= 1
+				} Else If (s == "}") {
+					If (depth == 0) Return -1
+					depth -= 1
+				} Else If (depth == 0 And (s == "=" Or s == "+=" Or s == "-=" Or s == "*=" Or s == "/=" Or s == "&=" Or s == "|=" Or s == "^=")) {
+					Return i
+				}
+			}
+			i += 1
+		}
+		Return -1
+	}
+
+	SkipMatchExpr () {
+		Set depth As Integer = 0
+		While (Kind() != "eof") {
+			If (depth == 0 And (IsOp(",") Or IsOp(":") Or IsOp("{") Or IsOp("}"))) Return
+			If (IsOp("(") Or IsOp("[") Or IsOp("{")) {
+				depth += 1
+			} Else If (IsOp(")") Or IsOp("]") Or IsOp("}")) {
+				If (depth > 0) depth -= 1
+			}
+			Next()
+		}
+	}
+
+	IsColonMatch (bodyStart As Integer) As Boolean {
+		Set save As Integer = Pos
+		Pos = bodyStart
+		SkipNl()
+		Set res As Boolean = False
+		If (IsWord("When")) {
+			Next()
+			If (IsOp(":")) {
+				res = True
+			} Else If (IsWord("As")) {
+				res = False
+			} Else {
+				SkipMatchExpr()
+				While (TryOp(",")) SkipMatchExpr()
+				res = IsOp(":")
+			}
+		} Else If (IsWord("Default") Or IsWord("Else")) {
+			Next()
+			SkipNl()
+			res = Not IsOp("{")
+		}
+		Pos = save
+		Return res
+	}
+
+	ParseStmt () As AstNode {
+		Set sl As Integer = Line()
+		Set sc As Integer = Col()
+		If (Kind() == "id") {
+			Set w As String = Tok()
+			If (w == "Set") {
+				Next()
+				Set st As AstNode = AstNode.Make(AstKind.SetStmt, sl, sc)
+				st.Name = Ident()
+				ExpectWord("As")
+				st.TypeName = ParseType()
+				If (TryOp("=")) st.InitExpr = ParseExpr()
+				st.EndLine = Line()
+				Return st
+			}
+			If (w == "If") {
+				Next()
+				ExpectOp("(")
+				Set cond As AstNode = ParseExpr()
+				ExpectOp(")")
+				Set thenB As AstNode = ParseBody()
+				Set ifn As AstNode = AstNode.Make(AstKind.IfStmt, sl, sc)
+				ifn.Cond = cond
+				ifn.Left = thenB
+				ifn.EndLine = thenB.EndLine
+				Set save As Integer = Pos
+				SkipNl()
+				If (TryWord("Else")) {
+					Set elsB As AstNode = ParseBody()
+					ifn.Right = elsB
+					ifn.EndLine = elsB.EndLine
+				} Else {
+					Pos = save
+				}
+				Return ifn
+			}
+			If (w == "While") {
+				Next()
+				ExpectOp("(")
+				Set condW As AstNode = ParseExpr()
+				ExpectOp(")")
+				Set bodyW As AstNode = ParseBody()
+				Set wn As AstNode = AstNode.Make(AstKind.WhileStmt, sl, sc)
+				wn.Cond = condW
+				wn.Left = bodyW
+				wn.EndLine = bodyW.EndLine
+				Return wn
+			}
+			If (w == "For") {
+				Next()
+				ExpectOp("(")
+				Set fn As AstNode = AstNode.Make(AstKind.ForStmt, sl, sc)
+				fn.Name = Ident()
+				ExpectWord("As")
+				fn.TypeName = ParseType()
+				ExpectWord("In")
+				fn.Cond = ParseExpr()
+				ExpectOp(")")
+				Set bodyF As AstNode = ParseBody()
+				fn.Left = bodyF
+				fn.EndLine = bodyF.EndLine
+				Return fn
+			}
+			If (w == "Return") {
+				Next()
+				Set rn As AstNode = AstNode.Make(AstKind.ReturnStmt, sl, sc)
+				If (Kind() != "nl" And Kind() != "eof" And Not IsOp("}") And Not IsWord("Else")) {
+					rn.Left = ParseExpr()
+				}
+				rn.EndLine = Line()
+				Return rn
+			}
+			If (w == "Break") {
+				Next()
+				Return AstNode.Make(AstKind.BreakStmt, sl, sc)
+			}
+			If (w == "Continue") {
+				Next()
+				Return AstNode.Make(AstKind.ContinueStmt, sl, sc)
+			}
+			If (w == "Throw") {
+				Next()
+				Set tn As AstNode = AstNode.Make(AstKind.ThrowStmt, sl, sc)
+				tn.Left = ParseExpr()
+				tn.EndLine = Line()
+				Return tn
+			}
+			If (w == "Try") {
+				Next()
+				Set tr As AstNode = AstNode.Make(AstKind.TryStmt, sl, sc)
+				Set tb As AstNode = ParseBlock()
+				tr.Left = tb
+				tr.EndLine = tb.EndLine
+				Set saveT As Integer = Pos
+				SkipNl()
+				While (IsWord("Catch")) {
+					Set cl As Integer = Line()
+					Set cc As Integer = Col()
+					Next()
+					ExpectOp("(")
+					Set ca As AstNode = AstNode.Make(AstKind.CatchArm, cl, cc)
+					ca.Name = Ident()
+					ExpectWord("As")
+					ca.TypeName = ParseType()
+					ExpectOp(")")
+					SkipNl()
+					Set cb As AstNode = ParseBlock()
+					ca.Left = cb
+					ca.EndLine = cb.EndLine
+					tr.Children.Add(ca)
+					tr.EndLine = cb.EndLine
+					saveT = Pos
+					SkipNl()
+				}
+				If (IsWord("Finally")) {
+					Next()
+					SkipNl()
+					Set fb As AstNode = ParseBlock()
+					tr.Right = fb
+					tr.EndLine = fb.EndLine
+				} Else {
+					Pos = saveT
+				}
+				Return tr
+			}
+			If (w == "Match") {
+				Return ParseMatchStmt(sl, sc)
+			}
+		}
+		Set ap As Integer = FindAssign()
+		If (ap < 0) {
+			If (Kind() == "id") {
+				Set kw As String = Tok()
+				If ((kw == "if" Or kw == "while" Or kw == "for" Or kw == "match") And OpAt(Pos + 1, "(")) Fail("keywords in AL are PascalCase: use '" + kw.Substring(0, 1).ToUpper() + kw.Substring(1) + "' instead of '" + kw + "'")
+				If ((kw == "try" Or kw == "finally") And OpAt(Pos + 1, "{")) Fail("keywords in AL are PascalCase: use '" + kw.Substring(0, 1).ToUpper() + kw.Substring(1) + "' instead of '" + kw + "'")
+				If ((kw == "break" Or kw == "continue") And (Kinds[Pos + 1] == "nl" Or Kinds[Pos + 1] == "eof" Or OpAt(Pos + 1, "}"))) Fail("keywords in AL are PascalCase: use '" + kw.Substring(0, 1).ToUpper() + kw.Substring(1) + "' instead of '" + kw + "'")
+				If (kw == "set" And Kinds[Pos + 1] == "id") Fail("keywords in AL are PascalCase: use 'Set' instead of 'set'")
+				If ((kw == "return" Or kw == "throw") And (Kinds[Pos + 1] == "nl" Or Kinds[Pos + 1] == "eof" Or Kinds[Pos + 1] == "id" Or Kinds[Pos + 1] == "int" Or Kinds[Pos + 1] == "long" Or Kinds[Pos + 1] == "float" Or Kinds[Pos + 1] == "str" Or OpAt(Pos + 1, "(") Or OpAt(Pos + 1, "[") Or OpAt(Pos + 1, "-") Or OpAt(Pos + 1, "!") Or OpAt(Pos + 1, "~") Or OpAt(Pos + 1, "}"))) Fail("keywords in AL are PascalCase: use '" + kw.Substring(0, 1).ToUpper() + kw.Substring(1) + "' instead of '" + kw + "'")
+			}
+			Set es As AstNode = AstNode.Make(AstKind.ExprStmt, sl, sc)
+			es.Left = ParseExpr()
+			es.EndLine = Line()
+			Return es
+		}
+		Set savedStop As Integer = Stop
+		Stop = ap
+		Set lhs As AstNode = ParseExpr()
+		Stop = savedStop
+		If (Pos != ap) Fail("cannot assign to this expression")
+		Set aop As String = Tok()
+		Next()
+		Set rhs As AstNode = ParseExpr()
+		Set an As AstNode = AstNode.Make(AstKind.AssignStmt, sl, sc)
+		an.Op = aop
+		an.Left = lhs
+		an.Right = rhs
+		an.EndLine = Line()
+		Return an
+	}
+
+	ParseMatchStmt (sl As Integer, sc As Integer) As AstNode {
+		Next()
+		ExpectOp("(")
+		Set mn As AstNode = AstNode.Make(AstKind.MatchStmt, sl, sc)
+		mn.Cond = ParseExpr()
+		ExpectOp(")")
+		SkipNl()
+		ExpectOp("{")
+		Set bodyStart As Integer = Pos
+		If (IsColonMatch(bodyStart)) {
+			SkipNl()
+			Set curArm As Maybe AstNode = Null
+			While (Not IsOp("}")) {
+				If (Kind() == "eof") Fail("missing '}' of Match")
+				If (IsWord("When")) {
+					Set wl As Integer = Line()
+					Set wc As Integer = Col()
+					Next()
+					Set arm As AstNode = AstNode.Make(AstKind.MatchArm, wl, wc)
+					If (IsOp(":")) {
+						arm.Name = "Default"
+						Next()
+					} Else {
+						arm.Name = "When"
+						arm.Children.Add(ParseExpr())
+						While (TryOp(",")) arm.Children.Add(ParseExpr())
+						ExpectOp(":")
+					}
+					arm.Left = AstNode.Make(AstKind.BlockStmt, wl, wc)
+					mn.Children.Add(arm)
+					curArm = arm
+					SkipNl()
+				} Else If ((IsWord("Default") Or IsWord("Else")) And OpAt(Pos + 1, ":")) {
+					Set dl As Integer = Line()
+					Set dc As Integer = Col()
+					Next()
+					Next()
+					Set darm As AstNode = AstNode.Make(AstKind.MatchArm, dl, dc)
+					darm.Name = "Default"
+					darm.Left = AstNode.Make(AstKind.BlockStmt, dl, dc)
+					mn.Children.Add(darm)
+					curArm = darm
+					SkipNl()
+				} Else {
+					Set st As AstNode = ParseBody()
+					If (curArm IsNot Null) {
+						Set ca As AstNode = curArm As NotMaybe
+						(ca.Left As NotMaybe).Children.Add(st)
+						(ca.Left As NotMaybe).EndLine = st.EndLine
+						ca.EndLine = st.EndLine
+					}
+					EndOfStmt()
+					SkipNl()
+				}
+			}
+			mn.EndLine = Line()
+			ExpectOp("}")
+			Return mn
+		}
+		SkipNl()
+		While (Not IsOp("}")) {
+			If (Kind() == "eof") Fail("missing '}' of Match")
+			Set al As Integer = Line()
+			Set ac As Integer = Col()
+			If (IsWord("When")) {
+				Next()
+				Set warm As AstNode = AstNode.Make(AstKind.MatchArm, al, ac)
+				If (IsWord("As")) {
+					Next()
+					warm.Name = "WhenAs"
+					warm.TypeName = ParseType()
+					warm.SVal = Ident()
+				} Else {
+					warm.Name = "When"
+					warm.Children.Add(ParseExpr())
+					While (TryOp(",")) warm.Children.Add(ParseExpr())
+				}
+				SkipNl()
+				Set wb As AstNode = ParseBlock()
+				warm.Left = wb
+				warm.EndLine = wb.EndLine
+				mn.Children.Add(warm)
+			} Else If (IsWord("Default") Or IsWord("Else")) {
+				Next()
+				TryOp(":")
+				SkipNl()
+				Set db As AstNode = ParseBlock()
+				Set darm2 As AstNode = AstNode.Make(AstKind.MatchArm, al, ac)
+				darm2.Name = "Default"
+				darm2.Left = db
+				darm2.EndLine = db.EndLine
+				mn.Children.Add(darm2)
+			} Else {
+				Fail("expected When, Default or Else in Match")
+			}
+			SkipNl()
+		}
+		mn.EndLine = Line()
+		Next()
+		Return mn
+	}
+
+	ParseExpr () As AstNode {
+		Set e As AstNode = ParseOr()
+		While (IsWord("Otherwise") And Pos < Stop) {
+			Set ol As Integer = Line()
+			Set oc As Integer = Col()
+			Next()
+			Set r As AstNode = ParseOr()
+			Set ow As AstNode = AstNode.Make(AstKind.OtherwiseExpr, ol, oc)
+			ow.Left = e
+			ow.Right = r
+			ow.EndLine = r.EndLine
+			e = ow
+		}
+		Return e
+	}
+
+	ParseOr () As AstNode {
+		Set e As AstNode = ParseAnd()
+		While (IsOp("||") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = "||"
+			b.Left = e
+			b.Right = ParseAnd()
+			e = b
+		}
+		Return e
+	}
+
+	ParseAnd () As AstNode {
+		Set e As AstNode = ParseNot()
+		While (IsOp("&&") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = "&&"
+			b.Left = e
+			b.Right = ParseNot()
+			e = b
+		}
+		Return e
+	}
+
+	ParseNot () As AstNode {
+		If (IsOp("!") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set u As AstNode = AstNode.Make(AstKind.UnaryExpr, l, c)
+			u.Op = "!"
+			u.Left = ParseNot()
+			Return u
+		}
+		Return ParseBitOr()
+	}
+
+	ParseBitOr () As AstNode {
+		Set e As AstNode = ParseBitXor()
+		While (IsOp("|") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = "|"
+			b.Left = e
+			b.Right = ParseBitXor()
+			e = b
+		}
+		Return e
+	}
+
+	ParseBitXor () As AstNode {
+		Set e As AstNode = ParseBitAnd()
+		While (IsOp("^") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = "^"
+			b.Left = e
+			b.Right = ParseBitAnd()
+			e = b
+		}
+		Return e
+	}
+
+	ParseBitAnd () As AstNode {
+		Set e As AstNode = ParseCmp()
+		While (IsOp("&") And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = "&"
+			b.Left = e
+			b.Right = ParseCmp()
+			e = b
+		}
+		Return e
+	}
+
+	ParseCmp () As AstNode {
+		Set e As AstNode = ParseShift()
+		If (Pos < Stop And Kind() == "op" And (Tok() == "==" Or Tok() == "!=" Or Tok() == "<" Or Tok() == ">" Or Tok() == "<=" Or Tok() == ">=")) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Set op As String = Tok()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = op
+			b.Left = e
+			b.Right = ParseShift()
+			Return b
+		}
+		If (IsWord("IsA") And Pos < Stop) {
+			Set il As Integer = Line()
+			Set ic As Integer = Col()
+			Next()
+			Set ia As AstNode = AstNode.Make(AstKind.IsAExpr, il, ic)
+			ia.Left = e
+			ia.TypeName = ParseType()
+			Return ia
+		}
+		Return e
+	}
+
+	ParseShift () As AstNode {
+		Set e As AstNode = ParseAdd()
+		While ((IsOp("<<") Or IsOp(">>")) And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Set op As String = Tok()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = op
+			b.Left = e
+			b.Right = ParseAdd()
+			e = b
+		}
+		Return e
+	}
+
+	ParseAdd () As AstNode {
+		Set e As AstNode = ParseMul()
+		While ((IsOp("+") Or IsOp("-")) And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Set op As String = Tok()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = op
+			b.Left = e
+			b.Right = ParseMul()
+			e = b
+		}
+		Return e
+	}
+
+	ParseMul () As AstNode {
+		Set e As AstNode = ParseUnary()
+		While ((IsOp("*") Or IsOp("/") Or IsOp("%")) And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Set op As String = Tok()
+			Next()
+			Set b As AstNode = AstNode.Make(AstKind.BinaryExpr, l, c)
+			b.Op = op
+			b.Left = e
+			b.Right = ParseUnary()
+			e = b
+		}
+		Return e
+	}
+
+	ParseUnary () As AstNode {
+		If ((IsOp("-") Or IsOp("~")) And Pos < Stop) {
+			Set l As Integer = Line()
+			Set c As Integer = Col()
+			Set op As String = Tok()
+			Next()
+			Set u As AstNode = AstNode.Make(AstKind.UnaryExpr, l, c)
+			u.Op = op
+			u.Left = ParseUnary()
+			Return u
+		}
+		Return ParsePostfix()
+	}
+
+	ParsePostfix () As AstNode {
+		Set e As AstNode = ParsePrimary()
+		While (Pos < Stop) {
+			If (IsOp(".")) {
+				Set l As Integer = Line()
+				Set c As Integer = Col()
+				Next()
+				Set m As AstNode = AstNode.Make(AstKind.MemberExpr, l, c)
+				m.Left = e
+				m.Name = Ident()
+				e = m
+			} Else If (IsOp("(")) {
+				Set cl As Integer = Line()
+				Set cc As Integer = Col()
+				Next()
+				Set callN As AstNode = AstNode.Make(AstKind.CallExpr, cl, cc)
+				callN.Left = e
+				Set saved As Integer = Stop
+				Stop = 1000000000
+				If (Not TryOp(")")) {
+					callN.Children.Add(ParseExpr())
+					While (TryOp(",")) callN.Children.Add(ParseExpr())
+					ExpectOp(")")
+				}
+				Stop = saved
+				e = callN
+			} Else If (IsOp("[")) {
+				Set xl As Integer = Line()
+				Set xc As Integer = Col()
+				Next()
+				Set saved2 As Integer = Stop
+				Stop = 1000000000
+				Set idxE As AstNode = ParseExpr()
+				Stop = saved2
+				ExpectOp("]")
+				Set ix As AstNode = AstNode.Make(AstKind.IndexExpr, xl, xc)
+				ix.Left = e
+				ix.Right = idxE
+				e = ix
+			} Else If (IsWord("As")) {
+				Set asl As Integer = Line()
+				Set asc As Integer = Col()
+				Next()
+				Set cn As AstNode = AstNode.Make(AstKind.CastExpr, asl, asc)
+				cn.Left = e
+				If (IsWord("NotMaybe")) {
+					Next()
+					cn.TypeName = "NotMaybe"
+				} Else {
+					cn.TypeName = ParseType()
+				}
+				e = cn
+			} Else {
+				Return e
+			}
+		}
+		Return e
+	}
+
+	LooksLikeMap () As Boolean {
+		Set i As Integer = Pos
+		Set depth As Integer = 0
+		While (Kinds[i] != "eof") {
+			If (Kinds[i] == "op") {
+				Set s As String = Texts[i]
+				If (s == "(" Or s == "[" Or s == "{") depth += 1
+				If (s == ")" Or s == "]" Or s == "}") {
+					If (depth == 0) Return False
+					depth -= 1
+				}
+				If (s == ":" And depth == 0) Return True
+			}
+			i += 1
+		}
+		Return False
+	}
+
+	ParsePrimary () As AstNode {
+		Set k As String = Kind()
+		Set l As Integer = Line()
+		Set c As Integer = Col()
+		If (k == "int" Or k == "long" Or k == "float" Or k == "str") {
+			Set lit As AstNode = AstNode.Make(AstKind.LiteralExpr, l, c)
+			lit.Op = k
+			lit.SVal = Tok()
+			Next()
+			Return lit
+		}
+		If (IsOp("(")) {
+			Next()
+			Set saved As Integer = Stop
+			Stop = 1000000000
+			Set inner As AstNode = ParseExpr()
+			Stop = saved
+			ExpectOp(")")
+			Return inner
+		}
+		If (IsOp("[")) {
+			Next()
+			Set saved2 As Integer = Stop
+			Stop = 1000000000
+			If (LooksLikeMap()) {
+				Set mn As AstNode = AstNode.Make(AstKind.MapLit, l, c)
+				While (Not IsOp("]")) {
+					mn.Children.Add(ParseExpr())
+					ExpectOp(":")
+					mn.Children.Add(ParseExpr())
+					If (Not TryOp(",")) {
+						ExpectOp("]")
+						Break
+					}
+				}
+				Stop = saved2
+				Return mn
+			}
+			Set ln As AstNode = AstNode.Make(AstKind.ListLit, l, c)
+			If (Not TryOp("]")) {
+				ln.Children.Add(ParseExpr())
+				While (TryOp(",")) ln.Children.Add(ParseExpr())
+				ExpectOp("]")
+			}
+			Stop = saved2
+			Return ln
+		}
+		If (k != "id") Fail("expected expression but found '" + Tok() + "'")
+		Set w As String = Tok()
+		If (w == "Lambda" And OpAt(Pos + 1, "(")) {
+			Next()
+			Next()
+			Set lam As AstNode = AstNode.Make(AstKind.LambdaExpr, l, c)
+			Set saved3 As Integer = Stop
+			Stop = 1000000000
+			While (Not IsOp(")")) {
+				Set pl As Integer = Line()
+				Set pc As Integer = Col()
+				Set prm As AstNode = AstNode.Make(AstKind.ParamDecl, pl, pc)
+				prm.Name = Ident()
+				ExpectWord("As")
+				prm.TypeName = ParseType()
+				lam.Params.Add(prm)
+				If (Not IsOp(")")) ExpectOp(",")
+			}
+			ExpectOp(")")
+			Set hasLeadL As Boolean = False
+			lam.TypeName = "Void"
+			If (IsWord("As")) {
+				hasLeadL = True
+				Next()
+				lam.TypeName = ParseType()
+			}
+			SkipNl()
+			Set lb As AstNode = ParseBlock()
+			lam.Left = lb
+			lam.EndLine = lb.EndLine
+			If (Not hasLeadL And IsWord("As")) {
+				Next()
+				lam.TypeName = ParseType()
+			}
+			Stop = saved3
+			Return lam
+		}
+		If (w == "True" Or w == "False") {
+			Set bl As AstNode = AstNode.Make(AstKind.LiteralExpr, l, c)
+			bl.Op = "bool"
+			bl.SVal = w
+			Next()
+			Return bl
+		}
+		If (w == "Null") {
+			Set nl As AstNode = AstNode.Make(AstKind.LiteralExpr, l, c)
+			nl.Op = "null"
+			nl.SVal = "Null"
+			Next()
+			Return nl
+		}
+		Set id As AstNode = AstNode.Make(AstKind.IdentExpr, l, c)
+		id.Name = w
+		Next()
+		Return id
+	}
+
+	HasLocalDecl (node As Link As AstNode, varName As String) As Boolean {
+		For (p As AstNode In node.Params) {
+			If (p.Name == varName) Return True
+		}
+		If (node.Left IsNot Null) {
+			If (BlockHasSet(node.Left As NotMaybe, varName)) Return True
+		}
+		Return False
+	}
+
+	BlockHasSet (node As Link As AstNode, varName As String) As Boolean {
+		If (node.Kind == AstKind.SetStmt And node.Name == varName) Return True
+		If (node.Kind == AstKind.ForStmt And node.Name == varName) Return True
+		If (node.Kind == AstKind.CatchArm And node.Name == varName) Return True
+		If (node.Kind == AstKind.MatchArm And node.Name == "WhenAs" And node.SVal == varName) Return True
+		If (node.Kind == AstKind.LambdaExpr) Return False
+		If (node.Left IsNot Null) {
+			If (BlockHasSet(node.Left As NotMaybe, varName)) Return True
+		}
+		If (node.Right IsNot Null) {
+			If (BlockHasSet(node.Right As NotMaybe, varName)) Return True
+		}
+		For (c As AstNode In node.Children) {
+			If (BlockHasSet(c, varName)) Return True
+		}
+		Return False
+	}
+
+	FindEnclosingLocalScope (prog As Link As AstNode, line1 As Integer, varName As String, outRange As Link As List As Integer) As Boolean {
+		outRange.Clear()
+		For (c As AstNode In prog.Children) {
+			If (c.Kind == AstKind.ClassDecl) {
+				For (m As AstNode In c.Children) {
+					If (m.Kind == AstKind.MethodDecl And line1 >= m.Line And line1 <= m.EndLine) {
+						If (HasLocalDecl(m, varName)) {
+							outRange.Add(m.Line)
+							outRange.Add(m.EndLine)
+							Return True
+						}
+					}
+				}
+			}
+		}
+		Return False
+	}
+
+	FormatMethodSig (m As Link As AstNode) As String {
+		Set ps As List As String
+		For (p As AstNode In m.Params) {
+			ps.Add(p.Name + " As " + p.TypeName)
+		}
+		Set sig As String = m.Name
+		If (m.TypeArgs.Count() > 0) sig = sig + " Of " + Text.Join(m.TypeArgs, " And ")
+		sig = sig + " (" + Text.Join(ps, ", ") + ")"
+		If (m.Mods != "" Or m.TypeName != "Void") {
+			sig = sig + " As " + m.Mods + m.TypeName
+		}
+		Return sig.Trim()
+	}
+
+	FindMethodSig (prog As Link As AstNode, name As String) As String {
+		For (c As AstNode In prog.Children) {
+			If (c.Kind == AstKind.ClassDecl) {
+				For (m As AstNode In c.Children) {
+					If (m.Kind == AstKind.MethodDecl And m.Name == name) Return FormatMethodSig(m)
+				}
+			}
+		}
+		Return ""
+	}
+} As Reference

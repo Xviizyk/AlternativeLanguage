@@ -1,8 +1,9 @@
 # @expect pass #
-# @modes gc,arena #
+# @modes gc,own,arena #
 # @flags default,--fast #
 # @tags regression #
 Use Assert
+Use System
 Use File
 Use Directory
 Use Path
@@ -11,7 +12,7 @@ Use Text
 
 Class FileDirTest {
 	Main () {
-		Set root As String = "al_file_test_dir"
+		Set root As String = System.TempDir() + "/al_fdt_" + Path.FileName(System.ExecutablePath())
 		If (Directory.Exists(root)) Directory.Delete(root, True)
 		Directory.Create(root + "/sub")
 		Assert.True(Directory.Exists(root + "/sub"), "dir created")

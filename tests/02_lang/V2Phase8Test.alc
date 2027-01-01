@@ -1,0 +1,50 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression #
+Use Assert
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+
+Class V2Phase8Test {
+	Main () {
+		Set loader As AstLoader
+		loader.Overrides["TargetModule.alc"] = "Class TargetModule {\n\tFoo () As Integer { Return 42 }\n}\n"
+		loader.Overrides["App.alc"] = "Use TargetModule As AliasMod\n\nClass App {\n\tUseAlias () As Integer {\n\t\tSet obj As AliasMod\n\t\tReturn obj.Foo()\n\t}\n\tTestIntrinsics () As Integer {\n\t\tSet p As Long = Memory.AllocNoScan(16L)\n\t\tUnsafe.Store64(p, 1000L)\n\t\tSet a As Long = Unsafe.Load64(p)\n\t\tSet old As Long = Unsafe.AtomicCas64(p, 1000L, 2000L)\n\t\tSet updated As Long = Unsafe.Load64(p)\n\t\tUnsafe.CpuPause()\n\t\tUnsafe.MemFence()\n\t\tMemory.Free(p)\n\t\tReturn (a As Integer) + (old As Integer) + (updated As Integer)\n\t}\n\tMain () As Integer {\n\t\tReturn UseAlias() + TestIntrinsics()\n\t}\n}\n"
+
+		Set emptyDirs As List As String
+		Set astRoot As AstNode = loader.LoadProgram("App.alc", emptyDirs)
+		Set layout As AstLayout
+		layout.Build(loader)
+		Set tc As AstTypeCheck
+		Assert.True(tc.CheckProgram(loader, layout, "App.alc"), "CheckProgram passed with Use Alias and Intrinsics")
+
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerWithLayout(loader, layout, "App")
+		IrOpt2.Run(mod)
+
+		Set cgX As RegCodegenX64
+		cgX.CompileModule(mod, "App_Main")
+		Assert.True(cgX.FnNames.Count() >= 3, "x64 tracked multiple function boundaries")
+		Assert.True(cgX.FnEnds[0] > cgX.FnStarts[0], "valid function bounds")
+
+		Set cgA As RegCodegenA64
+		cgA.CompileModule(mod, "App_Main")
+		Assert.True(cgA.FnNames.Count() >= 3, "arm64 tracked multiple function boundaries")
+
+		Set interp As Ir2Interp
+		interp.ResetRuntime(mod)
+		Set res As Long = interp.CallFunc(mod, "App_Main", [], 0)
+		Assert.EqL(res, 4042L, "v2 intrinsics and alias execution matched")
+
+		Assert.Done()
+	}
+}

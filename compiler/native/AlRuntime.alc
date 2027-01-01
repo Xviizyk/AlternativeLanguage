@@ -1,9 +1,9 @@
 Use Unsafe
 Use Bits
 Use Memory
-Use AlLinux
-Use AlWindows
-Use AlDarwin
+Use AlHeap
+Use AlMemory
+Use AlPlatform
 
 Class AlRuntime {
 	Copy (from As Long, to As Long, bytes As Long) {
@@ -23,7 +23,7 @@ Class AlRuntime {
 	}
 
 	NewString (length As Long) {
-		Set p As Long = Unsafe.Alloc(8L + 2L * length)
+		Set p As Long = Memory.AllocStr(8L + 2L * length)
 		Unsafe.Store64(p, length)
 		Return p
 	} As Long
@@ -99,7 +99,25 @@ Class AlRuntime {
 	} As String
 
 	list_new () {
-		Return Unsafe.Alloc(24L)
+		Return Memory.Alloc(32L)
+	} As Long
+
+	list_new_gc () {
+		Set l As Long = AlMemory.GcAllocLocked(32L)
+		Unsafe.Store64(l + 24L, 2L)
+		Return l
+	} As Long
+
+	list_new_noscan () {
+		Set l As Long = Memory.Alloc(32L)
+		Unsafe.Store64(l + 24L, 1L)
+		Return l
+	} As Long
+
+	list_new_noscan_gc () {
+		Set l As Long = AlMemory.GcAllocLocked(32L)
+		Unsafe.Store64(l + 24L, 3L)
+		Return l
 	} As Long
 
 	list_clear (list As Long) {
@@ -123,12 +141,28 @@ Class AlRuntime {
 			Set oldItems As Long = items
 			capacity = capacity * 2L
 			If (capacity == 0L) capacity = 4L
-			Set bigger As Long = Unsafe.Alloc(capacity * 8L)
+			Set lFlags As Long = Unsafe.Load64(list + 24L)
+			Set isNoScan As Boolean = Bits.And(lFlags, 1L) != 0L
+			Set useGc As Boolean = Bits.And(lFlags, 2L) != 0L
+			Set bigger As Long = 0L
+			If (useGc) {
+				If (isNoScan) {
+					bigger = AlMemory.GcAllocNoScanLocked(capacity * 8L)
+				} Else {
+					bigger = AlMemory.GcAllocLocked(capacity * 8L)
+				}
+			} Else {
+				If (isNoScan) {
+					bigger = Memory.AllocNoScan(capacity * 8L)
+				} Else {
+					bigger = Memory.Alloc(capacity * 8L)
+				}
+			}
 			Copy(oldItems, bigger, count * 8L)
 			items = bigger
 			Unsafe.Store64(list + 16L, items)
 			Unsafe.Store64(list + 8L, capacity)
-			If (oldItems != 0L) Memory.Free(oldItems)
+			If (Not useGc And oldItems != 0L) Memory.Free(oldItems)
 		}
 		Unsafe.Store64(items + 8L * count, value)
 		Unsafe.Store64(list, count + 1L)
@@ -176,8 +210,14 @@ Class AlRuntime {
 	}
 
 	map_new (kind As Long) {
-		Set m As Long = Unsafe.Alloc(56L)
+		Set m As Long = Memory.Alloc(64L)
 		Unsafe.Store64(m + 16L, kind)
+		Return m
+	} As Long
+
+	map_new_gc (kind As Long) {
+		Set m As Long = AlMemory.GcAllocLocked(64L)
+		Unsafe.Store64(m + 16L, Bits.Or(kind, 2L))
 		Return m
 	} As Long
 
@@ -185,23 +225,27 @@ Class AlRuntime {
 	Set HashSeedReady As Private Boolean = False
 
 	InitHashSeed () {
-		If (HashSeedReady) Return
-		HashSeedReady = True
-		Set s As Long = 2166136261L
-		If (System.OsName() == "Windows") {
-			s = Bits.Xor(s, AlWindows.RandomSeed())
-		} Else If (System.OsName() == "macOS") {
-			s = Bits.Xor(s, AlDarwin.RandomSeed())
-		} Else {
-			s = Bits.Xor(s, AlLinux.RandomSeed())
+		If (HashSeedReady) {
+			Unsafe.MemFence()
+			Return
 		}
+		Set s As Long = 2166136261L
+		s = Bits.Xor(s, AlPlatform.RandomSeed())
 		s = Bits.And(s, 4294967295L)
 		If (s == 0L) s = 2166136261L
-		HashSeed = s
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Not HashSeedReady) {
+			HashSeed = s
+			Unsafe.MemFence()
+			HashSeedReady = True
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
 	}
 
 	Hash (m As Long, key As Long) {
-		If (Unsafe.Load64(m + 16L) != 1L) {
+		If (Bits.And(Unsafe.Load64(m + 16L), 1L) != 1L) {
 			Set rest As Long = key % 1000000007L
 			If (rest < 0L) rest += 1000000007L
 			Return rest * 40503L % 1000000007L
@@ -219,7 +263,7 @@ Class AlRuntime {
 
 	SameKey (m As Long, a As Long, b As Long) {
 		If (a == b) Return True
-		If (Unsafe.Load64(m + 16L) != 1L) Return False
+		If (Bits.And(Unsafe.Load64(m + 16L), 1L) != 1L) Return False
 		Return str_eq(Unsafe.AsString(a), Unsafe.AsString(b))
 	} As Boolean
 
@@ -228,22 +272,41 @@ Class AlRuntime {
 		If (size == 0L) Return -1L
 		Set index As Long = Unsafe.Load64(m + 40L)
 		Set keys As Long = Unsafe.Load64(m + 24L)
-		Set h As Long = Hash(m, key) % size
+		Set mask As Long = size - 1L
+		Set h As Long = Bits.And(Hash(m, key), mask)
 		While (True) {
-			Set e As Long = Unsafe.Load64(index + 8L * h) - 1L
-			If (e < 0L) Break
-			If (SameKey(m, Unsafe.Load64(keys + 8L * e), key)) Return e
-			h = (h + 1L) % size
+			Set slotVal As Long = Unsafe.Load64(index + 8L * h)
+			If (slotVal == 0L) Break
+			If (slotVal > 0L) {
+				Set e As Long = slotVal - 1L
+				If (SameKey(m, Unsafe.Load64(keys + 8L * e), key)) Return e
+			}
+			h = Bits.And(h + 1L, mask)
 		}
 		Return -1L
 	} As Long
 
 	MapIndex (m As Long, e As Long) {
-		Set size As Long = Unsafe.Load64(m + 48L)
+		Set mask As Long = Unsafe.Load64(m + 48L) - 1L
 		Set index As Long = Unsafe.Load64(m + 40L)
-		Set h As Long = Hash(m, Unsafe.Load64(Unsafe.Load64(m + 24L) + 8L * e)) % size
-		While (Unsafe.Load64(index + 8L * h) != 0L) h = (h + 1L) % size
+		Set h As Long = Bits.And(Hash(m, Unsafe.Load64(Unsafe.Load64(m + 24L) + 8L * e)), mask)
+		While (Unsafe.Load64(index + 8L * h) > 0L) h = Bits.And(h + 1L, mask)
+		If (Unsafe.Load64(index + 8L * h) == -1L) {
+			Set tb As Long = Unsafe.Load64(m + 56L)
+			If (tb > 0L) Unsafe.Store64(m + 56L, tb - 1L)
+		}
 		Unsafe.Store64(index + 8L * h, e + 1L)
+	}
+
+	MapReindex (m As Long) {
+		ClearIndex(m)
+		Unsafe.Store64(m + 56L, 0L)
+		Set count As Long = Unsafe.Load64(m)
+		Set i As Long = 0L
+		While (i < count) {
+			MapIndex(m, i)
+			i += 1L
+		}
 	}
 
 	map_put (m As Long, key As Long, value As Long) {
@@ -254,29 +317,57 @@ Class AlRuntime {
 		}
 		Set count As Long = Unsafe.Load64(m)
 		Set capacity As Long = Unsafe.Load64(m + 8L)
+		Set tombs As Long = Unsafe.Load64(m + 56L)
+		Set size As Long = Unsafe.Load64(m + 48L)
 		If (count == capacity) {
 			Set oldKeys As Long = Unsafe.Load64(m + 24L)
 			Set oldValues As Long = Unsafe.Load64(m + 32L)
 			Set oldIndex As Long = Unsafe.Load64(m + 40L)
 			capacity = capacity * 2L
 			If (capacity == 0L) capacity = 8L
-			Set keys As Long = Unsafe.Alloc(8L * capacity)
-			Set values As Long = Unsafe.Alloc(8L * capacity)
+			Set mFlags As Long = Unsafe.Load64(m + 16L)
+			Set isStrM As Boolean = Bits.And(mFlags, 1L) == 1L
+			Set useGcM As Boolean = Bits.And(mFlags, 2L) != 0L
+			Set keys As Long = 0L
+			Set values As Long = 0L
+			Set newIdx As Long = 0L
+			If (useGcM) {
+				If (Not isStrM) {
+					keys = AlMemory.GcAllocNoScanLocked(8L * capacity)
+				} Else {
+					keys = AlMemory.GcAllocLocked(8L * capacity)
+				}
+				values = AlMemory.GcAllocLocked(8L * capacity)
+				newIdx = AlMemory.GcAllocNoScanLocked(16L * capacity)
+			} Else {
+				If (Not isStrM) {
+					keys = Memory.AllocNoScan(8L * capacity)
+				} Else {
+					keys = Memory.Alloc(8L * capacity)
+				}
+				values = Memory.Alloc(8L * capacity)
+				newIdx = Memory.AllocNoScan(16L * capacity)
+			}
 			Copy(oldKeys, keys, 8L * count)
 			Copy(oldValues, values, 8L * count)
 			Unsafe.Store64(m + 8L, capacity)
 			Unsafe.Store64(m + 24L, keys)
 			Unsafe.Store64(m + 32L, values)
 			Unsafe.Store64(m + 48L, 2L * capacity)
-			Unsafe.Store64(m + 40L, Unsafe.Alloc(16L * capacity))
+			Unsafe.Store64(m + 40L, newIdx)
+			Unsafe.Store64(m + 56L, 0L)
 			Set i As Long = 0L
 			While (i < count) {
 				MapIndex(m, i)
 				i += 1L
 			}
-			If (oldKeys != 0L) Memory.Free(oldKeys)
-			If (oldValues != 0L) Memory.Free(oldValues)
-			If (oldIndex != 0L) Memory.Free(oldIndex)
+			If (Not useGcM) {
+				If (oldKeys != 0L) Memory.Free(oldKeys)
+				If (oldValues != 0L) Memory.Free(oldValues)
+				If (oldIndex != 0L) Memory.Free(oldIndex)
+			}
+		} Else If ((count + tombs) * 2L >= size) {
+			MapReindex(m)
 		}
 		Unsafe.Store64(Unsafe.Load64(m + 24L) + 8L * count, key)
 		Unsafe.Store64(Unsafe.Load64(m + 32L) + 8L * count, value)
@@ -320,35 +411,66 @@ Class AlRuntime {
 			i += 1L
 		}
 		Unsafe.Store64(m, 0L)
+		Unsafe.Store64(m + 56L, 0L)
 		ClearIndex(m)
 	}
 
 	map_remove (m As Long, key As Long) {
-		Set e As Long = MapEntry(m, key)
-		If (e < 0L) Return False
-		Set count As Long = Unsafe.Load64(m) - 1L
+		Set size As Long = Unsafe.Load64(m + 48L)
+		If (size == 0L) Return False
+		Set index As Long = Unsafe.Load64(m + 40L)
 		Set keys As Long = Unsafe.Load64(m + 24L)
 		Set values As Long = Unsafe.Load64(m + 32L)
-		Set i As Long = e
-		While (i < count) {
-			Unsafe.Store64(keys + 8L * i, Unsafe.Load64(keys + 8L * i + 8L))
-			Unsafe.Store64(values + 8L * i, Unsafe.Load64(values + 8L * i + 8L))
-			i += 1L
+		Set mask As Long = size - 1L
+		Set h As Long = Bits.And(Hash(m, key), mask)
+		Set foundH As Long = -1L
+		Set e As Long = -1L
+		While (True) {
+			Set slotVal As Long = Unsafe.Load64(index + 8L * h)
+			If (slotVal == 0L) Break
+			If (slotVal > 0L) {
+				Set cand As Long = slotVal - 1L
+				If (SameKey(m, Unsafe.Load64(keys + 8L * cand), key)) {
+					foundH = h
+					e = cand
+					Break
+				}
+			}
+			h = Bits.And(h + 1L, mask)
+		}
+		If (e < 0L) Return False
+		Set count As Long = Unsafe.Load64(m) - 1L
+		Unsafe.Store64(index + 8L * foundH, -1L)
+		Set tombs As Long = Unsafe.Load64(m + 56L) + 1L
+		Unsafe.Store64(m + 56L, tombs)
+		If (e != count) {
+			Set lastKey As Long = Unsafe.Load64(keys + 8L * count)
+			Set lastVal As Long = Unsafe.Load64(values + 8L * count)
+			Unsafe.Store64(keys + 8L * e, lastKey)
+			Unsafe.Store64(values + 8L * e, lastVal)
+			Set lh As Long = Bits.And(Hash(m, lastKey), mask)
+			Set maxProbes As Long = size
+			While (maxProbes > 0L) {
+				Set lv As Long = Unsafe.Load64(index + 8L * lh)
+				If (lv == 0L) Break
+				If (lv == count + 1L) {
+					Unsafe.Store64(index + 8L * lh, e + 1L)
+					Break
+				}
+				lh = Bits.And(lh + 1L, mask)
+				maxProbes -= 1L
+			}
 		}
 		Unsafe.Store64(keys + 8L * count, 0L)
 		Unsafe.Store64(values + 8L * count, 0L)
 		Unsafe.Store64(m, count)
-		ClearIndex(m)
-		i = 0L
-		While (i < count) {
-			MapIndex(m, i)
-			i += 1L
-		}
+		If (tombs * 2L >= size) MapReindex(m)
 		Return True
 	} As Boolean
 
 	map_keys (m As Long) {
-		Set result As Long = list_new()
+		Set result As Long = 0L
+		If (Bits.And(Unsafe.Load64(m + 16L), 2L) != 0L) { result = list_new_gc() } Else { result = list_new() }
 		Set keys As Long = Unsafe.Load64(m + 24L)
 		Set i As Long = 0L
 		While (i < Unsafe.Load64(m)) {
@@ -360,7 +482,10 @@ Class AlRuntime {
 
 	map_copy (m As Long) {
 		If (m == 0L) Return 0L
-		Set result As Long = map_new(Unsafe.Load64(m + 16L))
+		Set result As Long = 0L
+		Set mFlagsC As Long = Unsafe.Load64(m + 16L)
+		Set mKindC As Long = Bits.And(mFlagsC, 1L)
+		If (Bits.And(mFlagsC, 2L) != 0L) { result = map_new_gc(mKindC) } Else { result = map_new(mKindC) }
 		Set keys As Long = Unsafe.Load64(m + 24L)
 		Set values As Long = Unsafe.Load64(m + 32L)
 		Set i As Long = 0L
@@ -426,6 +551,7 @@ Class AlRuntime {
 		Set p As Long = Unsafe.AddressOf(a)
 		Set q As Long = Unsafe.AddressOf(b)
 		If (p == q) Return True
+		If (p == 0L Or q == 0L) Return False
 		Set n As Long = Unsafe.Load64(p)
 		If (n != Unsafe.Load64(q)) Return False
 		Set end As Long = p + 8L + n * 2L
@@ -447,6 +573,9 @@ Class AlRuntime {
 	str_cmp (a As String, b As String) {
 		Set p As Long = Unsafe.AddressOf(a)
 		Set q As Long = Unsafe.AddressOf(b)
+		If (p == q) Return 0
+		If (p == 0L) Return -1
+		If (q == 0L) Return 1
 		Set na As Long = Unsafe.Load64(p)
 		Set nb As Long = Unsafe.Load64(q)
 		Set n As Long = na
@@ -476,6 +605,7 @@ Class AlRuntime {
 		If (code == 2L) Throw Error.Create("Division by zero")
 		If (code == 3L) Throw Error.Create("Value is Null: cannot unwrap with 'As NotMaybe'")
 		If (code == 4L) Throw Error.Create("Key not found")
+		If (code == 5L) Throw Error.Create("Invalid cast")
 		Throw Error.Create("Runtime error")
 	}
 
@@ -1103,15 +1233,15 @@ Class AlRuntime {
 			For (i As Integer In Range(drop As Integer)) f = f / 2L
 			e += drop
 		}
-		Set buffer As Long = Unsafe.Alloc(8L + 128L)
+		Set buffer As Long = Memory.AllocStr(8L + 128L)
 		Set start As Long = buffer + 8L
 		Set to As Long = start
 		If (negative) to = Append(to, 45L)
 		If (f == 0L) {
 			to = Append(to, 48L)
 		} Else {
-			Set digits As Long = Unsafe.Alloc(64L)
-			Set kout As Long = Unsafe.Alloc(8L)
+			Set digits As Long = AlHeap.Alloc(64L)
+			Set kout As Long = AlHeap.Alloc(8L)
 			Set n As Long = Dragon(f, e, p, emin, digits, kout)
 			Set sci As Long = Unsafe.Load64(kout) - 1L
 			Set i As Long = 0L
@@ -1161,6 +1291,8 @@ Class AlRuntime {
 					i += 1L
 				}
 			}
+			AlHeap.Free(digits)
+			AlHeap.Free(kout)
 		}
 		Unsafe.Store64(buffer, (to - start) / 2L)
 		Return Unsafe.AsString(buffer)
@@ -1250,7 +1382,7 @@ Class AlRuntime {
 				}
 			}
 			If (pass == 0) {
-				r = Unsafe.Alloc(8L + 2L * units)
+				r = Memory.AllocStr(8L + 2L * units)
 				Unsafe.Store64(r, units)
 			}
 		}
@@ -1303,10 +1435,12 @@ Class AlRuntime {
 		Set fpAddr As Long = Unsafe.LastFpAddr()
 		Set tab As Long = Unsafe.FnTableAddr()
 		If (fpAddr == 0L Or tab == 0L) Return
+		Set topSp As Long = Unsafe.InitialStack()
 		Set fp As Long = Unsafe.Load64(fpAddr)
 		Set depth As Integer = 0
 		Set prevFp As Long = 0L
-		While (fp != 0L And depth < 32) {
+		Set isMainStk As Boolean = topSp != 0L And fp < topSp And topSp - fp < 67108864L
+		While (fp > 4096L And Bits.And(fp, 7L) == 0L And (Not isMainStk Or fp < topSp) And depth < 32) {
 			If (prevFp != 0L And (fp <= prevFp Or fp - prevFp > 67108864L)) Break
 			Set retAddr As Long = Unsafe.Load64(fp + 8L)
 			If (retAddr == 0L) Break
@@ -1329,6 +1463,26 @@ Class AlRuntime {
 			fp = Unsafe.Load64(fp)
 			depth += 1
 		}
+	}
+
+	Set InCrash As Private Boolean = False
+
+	crash_handler (sig As Long) {
+		If (AlRuntime.InCrash) System.Exit(139)
+		AlRuntime.InCrash = True
+		Unsafe.Store64(Unsafe.IoLockAddr(), 0L)
+		Unsafe.Store64(Unsafe.AllocLockAddr(), 0L)
+		Unsafe.Store64(Unsafe.MemLockAddr(), 0L)
+		Unsafe.Store64(Unsafe.RtLockAddr(), 0L)
+		Unsafe.MemFence()
+		Terminal.Err("Fatal error: ")
+		If (sig == 11L) { Terminal.ErrLine("segmentation fault (SIGSEGV - invalid memory access or null pointer dereference)") }
+		Else If (sig == 4L) { Terminal.ErrLine("illegal instruction (SIGILL)") }
+		Else If (sig == 8L) { Terminal.ErrLine("arithmetic exception (SIGFPE)") }
+		Else If (sig == 7L) { Terminal.ErrLine("bus error (SIGBUS)") }
+		Else { Terminal.ErrLine("fatal signal " + sig As String) }
+		PrintTrace()
+		System.Exit(139)
 	}
 
 	unhandled (obj As Long) {
@@ -1596,6 +1750,31 @@ Class AlRuntime {
 		Set n As Long = Unsafe.Load64(p)
 		Set end As Long = p + 8L + 2L * n
 		Set buf As Long = Unsafe.Alloc(3L * n + 1L)
+		Set to As Long = buf
+		p += 8L
+		While (p < end) {
+			Set c As Long = Unsafe.Load16(p)
+			p += 2L
+			If (c >= 55296L And c < 57344L) {
+				Set low As Long = 0L
+				If (p < end) low = Unsafe.Load16(p)
+				If (c < 56320L And low >= 56320L And low < 57344L) {
+					c = 65536L + (c - 55296L) * 1024L + (low - 56320L)
+					p += 2L
+				} Else {
+					c = 65533L
+				}
+			}
+			to = PutCode(to, c)
+		}
+		Return buf
+	} As Long
+
+	ToUtf8Heap (s As String) {
+		Set p As Long = Unsafe.AddressOf(s)
+		Set n As Long = Unsafe.Load64(p)
+		Set end As Long = p + 8L + 2L * n
+		Set buf As Long = AlHeap.AllocZero(3L * n + 1L)
 		Set to As Long = buf
 		p += 8L
 		While (p < end) {

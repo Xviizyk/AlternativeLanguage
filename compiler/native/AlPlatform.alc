@@ -1,0 +1,20 @@
+Class AlPlatform {
+	File_AppendText (path As String, text As String)
+	Process_Exec (exe As String, args As Link As List As String, outBox As Link As List As String) As Integer
+	RandomSeed () As Long
+	Tls_Load (name As String) As Long
+	Tls_Sym (handle As Long, name As String) As Long
+	Tls_Call0 (fn As Long) As Long
+	Tls_Call1 (fn As Long, a1 As Long) As Long
+	Tls_Call1Safe (fn As Long, a1 As Long) As Long
+	Tls_Call2 (fn As Long, a1 As Long, a2 As Long) As Long
+	Tls_Call3 (fn As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	Tls_Call3Safe (fn As Long, a1 As Long, a2 As Long, a3 As Long) As Long
+	Tls_Call4 (fn As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) As Long
+	Pipe_Start (cmd As String) As Long
+	Pipe_Write (handle As Long, ptr As Long, len As Long) As Long
+	Pipe_ReadBytes (handle As Long) As List As Integer
+	Pipe_IsAlive (handle As Long) As Boolean
+	Pipe_Stop (handle As Long)
+	SetEnv (name As String, value As String) As Boolean
+} As Static

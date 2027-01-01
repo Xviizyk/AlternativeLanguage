@@ -1,0 +1,22 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression,phase1 #
+Use Assert
+Use ../../../compiler/arch/RegCodegenA64
+
+Class P1Arm64FarBranchTest {
+	Main () {
+		Set cg As RegCodegenA64
+		cg.Label("__v2_ovf")
+		cg.RetReg()
+		For (i As Integer In Range(300000)) cg.Word(3573751839L)
+		cg.Label("far_fn")
+		cg.BcondFar(6, "__v2_ovf")
+		For (fi As Integer In Range(cg.FixPos.Count())) {
+			cg.Apply(cg.FixKind[fi], cg.FixPos[fi], cg.Labels[cg.FixName[fi]], 0)
+		}
+		Assert.True(cg.Count() > 1200000, "arm64 BcondFar links cleanly past 1MB")
+		Assert.Done()
+	}
+}

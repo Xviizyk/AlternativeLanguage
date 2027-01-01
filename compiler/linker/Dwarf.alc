@@ -4,6 +4,7 @@ Use ../backend/Target
 Use ../arch/Arch
 Use Bits
 Use DebugData
+Use ByteArray
 
 Class Dwarf {
 	Uleb128 (out As Link As Bytes, v As Long) {
@@ -60,8 +61,8 @@ Class Dwarf {
 	} As Static
 
 	PatchU16 (out As Link As Bytes, pos As Integer, value As Integer) {
-		out.Data.Put(pos, Bits.And(value, 255))
-		out.Data.Put(pos + 1, Bits.And(Bits.ShiftRight(value, 8), 255))
+		out.Data.SetAt(pos, Bits.And(value, 255))
+		out.Data.SetAt(pos + 1, Bits.And(Bits.ShiftRight(value, 8), 255))
 	} As Static
 
 	FrameRegOp (arch As String) {
@@ -278,7 +279,8 @@ Class Dwarf {
 		loc.Byte(145)
 		Sleb128(loc, disp As Long)
 		Uleb128(info, loc.Count() As Long)
-		For (b As Integer In loc.Data) info.Data.Add(b)
+		info.Data.AppendByteArray(loc.Data)
+		loc.Data.Free()
 	} As Static
 
 	BuildDebugInfo (dbg As Link As DebugData, codeBase As Integer, codeSize As Integer, strTab As Link As Bytes, strMap As Link As Map As String And Integer) {
@@ -347,18 +349,22 @@ Class Dwarf {
 			Uleb128(info, 1L)
 			info.Byte(fpOp)
 
-			If (Not dbg.FnHasEnv[fni] And Not dbg.FnHasHot[fni]) {
+			If (Not dbg.FnHasEnv[fni]) {
+				Set hotMask As String = ""
+				If (fni < dbg.FnHotMask.Count()) hotMask = dbg.FnHotMask[fni]
 				Set vs As Integer = dbg.FnVarStart[fni]
 				Set vc As Integer = dbg.FnVarCount[fni]
 				Set np As Integer = dbg.FnNParams[fni]
 				For (vi As Integer In Range(vc)) {
 					Set idx As Integer = vs + vi
+					If (DebugData.IsHot(hotMask, dbg.VarSlot[idx])) Continue
 					Set tk As Integer = DebugData.TypeKind(dbg.VarType[idx])
 					Set tRef As Integer = tPtr
 					If (tk == 1) tRef = tI64
 					If (tk == 2) tRef = tF64
 					If (tk == 3) tRef = tBool
-					Set disp As Integer = DebugData.SlotDisp(np, dbg.VarSlot[idx])
+					Set disp As Integer = 0
+					If (dbg.VarDisp.Count() > idx) { disp = dbg.VarDisp[idx] } Else { disp = DebugData.SlotDisp(np, dbg.VarSlot[idx]) }
 					If (dbg.VarIsParam[idx]) {
 						Uleb128(info, 4L)
 						info.U32(AddStr(strTab, strMap, dbg.VarName[idx]))
@@ -473,27 +479,42 @@ Class Dwarf {
 		Set shStrN As Integer = AddStr(shStr, shStrMap, ".strtab")
 		Set shShStr As Integer = AddStr(shStr, shStrMap, ".shstrtab")
 
+		Set szAbbrev As Integer = abbrev.Count()
+		Set szInfo As Integer = info.Count()
+		Set szDStr As Integer = debugStr.Count()
+		Set szLine As Integer = lineSec.Count()
+		Set szSym As Integer = symTab.Count()
+		Set szStr As Integer = symStr.Count()
+		Set szShStr As Integer = shStr.Count()
+
 		Set offAbbrev As Integer = out.Count()
-		For (b As Integer In abbrev.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(abbrev.Data)
+		abbrev.Data.Free()
 
 		Set offInfo As Integer = out.Count()
-		For (b As Integer In info.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(info.Data)
+		info.Data.Free()
 
 		Set offDStr As Integer = out.Count()
-		For (b As Integer In debugStr.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(debugStr.Data)
+		debugStr.Data.Free()
 
 		Set offLine As Integer = out.Count()
-		For (b As Integer In lineSec.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(lineSec.Data)
+		lineSec.Data.Free()
 
 		out.Pad(8)
 		Set offSym As Integer = out.Count()
-		For (b As Integer In symTab.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(symTab.Data)
+		symTab.Data.Free()
 
 		Set offStr As Integer = out.Count()
-		For (b As Integer In symStr.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(symStr.Data)
+		symStr.Data.Free()
 
 		Set offShStr As Integer = out.Count()
-		For (b As Integer In shStr.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(shStr.Data)
+		shStr.Data.Free()
 
 		out.Pad(8)
 		Set shOff As Integer = out.Count()
@@ -503,13 +524,13 @@ Class Dwarf {
 		WriteShdr(out, wide, shEmpty, 0, 0L, 0L, 0L, 0L, 0, 0, 0L, 0L)
 		WriteShdr(out, wide, shText, 1, 6L, codeBase As Long, (codeBase - image) As Long, codeSize As Long, 0, 0, 16L, 0L)
 		WriteShdr(out, wide, shData, 1, 3L, dataBase As Long, (dataBase - image) As Long, ds.Count() As Long, 0, 0, 8L, 0L)
-		WriteShdr(out, wide, shAbbrev, 1, 0L, 0L, offAbbrev As Long, abbrev.Count() As Long, 0, 0, 1L, 0L)
-		WriteShdr(out, wide, shInfo, 1, 0L, 0L, offInfo As Long, info.Count() As Long, 0, 0, 1L, 0L)
-		WriteShdr(out, wide, shDStr, 1, 0L, 0L, offDStr As Long, debugStr.Count() As Long, 0, 0, 1L, 0L)
-		WriteShdr(out, wide, shLine, 1, 0L, 0L, offLine As Long, lineSec.Count() As Long, 0, 0, 1L, 0L)
-		WriteShdr(out, wide, shSym, 2, 0L, 0L, offSym As Long, symTab.Count() As Long, 8, 1, 8L, symEnt)
-		WriteShdr(out, wide, shStrN, 3, 0L, 0L, offStr As Long, symStr.Count() As Long, 0, 0, 1L, 0L)
-		WriteShdr(out, wide, shShStr, 3, 0L, 0L, offShStr As Long, shStr.Count() As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shAbbrev, 1, 0L, 0L, offAbbrev As Long, szAbbrev As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shInfo, 1, 0L, 0L, offInfo As Long, szInfo As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shDStr, 1, 0L, 0L, offDStr As Long, szDStr As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shLine, 1, 0L, 0L, offLine As Long, szLine As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shSym, 2, 0L, 0L, offSym As Long, szSym As Long, 8, 1, 8L, symEnt)
+		WriteShdr(out, wide, shStrN, 3, 0L, 0L, offStr As Long, szStr As Long, 0, 0, 1L, 0L)
+		WriteShdr(out, wide, shShStr, 3, 0L, 0L, offShStr As Long, szShStr As Long, 0, 0, 1L, 0L)
 
 		If (wide) {
 			out.PatchU64(40, shOff As Long)

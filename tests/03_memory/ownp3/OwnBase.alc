@@ -1,0 +1,7 @@
+Class OwnBase {
+	Set BaseData As Public List As Integer
+
+	Kind () As Integer {
+		Return 1
+	}
+} As Reference

@@ -1,5 +1,5 @@
 # @expect pass #
-# @modes gc,arena #
+# @modes gc,own,arena #
 # @flags default,--fast,-g #
 Use Assert
 Use SubError

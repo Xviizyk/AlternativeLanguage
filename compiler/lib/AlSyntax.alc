@@ -162,7 +162,7 @@ Class AlSyntax {
 		}
 		Set kStr As String = line.Substring(i, eq - i).Trim().ToLower()
 		Set kKind As Integer = 0
-		If ("|name|version|type|entry|output|out|mem|target|fast|cache|header|icon|file|embed|".Contains("|" + kStr + "|")) kKind = 1
+		If ("|name|version|type|entry|output|out|mem|target|fast|cache|debug|header|icon|file|lib|dep|ondemand|embed|".Contains("|" + kStr + "|")) kKind = 1
 		Push(i, eq - i, kKind)
 		Push(eq, 1, 6)
 		Set vStart As Integer = eq + 1

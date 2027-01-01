@@ -1,0 +1,2309 @@
+Use Arch
+Use Bits
+Use ../frontend/IrOp
+Use ../frontend/IrInst
+Use ../frontend/IrBlock
+Use ../frontend/IrFunc
+Use ../frontend/IrModule
+Use ../frontend/IrRegAlloc
+
+Class RegCodegenA64 By Arch {
+	Set EmittedInsts As Public Integer = 0
+	Set TotalVregs As Public Integer = 0
+	Set TotalHwRegs As Public Integer = 0
+	Set TotalSpills As Public Integer = 0
+	Set HasExceptions As Public Boolean = False
+	Set NeedsBumpAlloc As Public Boolean = False
+	Set NeedsV2List As Public Boolean = False
+	Set NeedsV2Map As Public Boolean = False
+	Set NeedsV2Str As Public Boolean = False
+	Set NeedsV2Io As Public Boolean = False
+	Set EntryDesc As Public String = ""
+	Set EntrySize As Public Integer = 0
+	Set EntryCId As Public String = ""
+	Set EntryHasArgs As Public Boolean = False
+	Set FastModeFlag As Public Boolean = False
+	Set AllocGcLabel As Public String = ""
+	Set AllocNoScanLabel As Public String = ""
+	Set AllocOwnLabel As Public String = ""
+	Set FreeOwnLabel As Public String = ""
+	Set AllocArenaLabel As Public String = ""
+	Set UseRealRuntime As Public Boolean = False
+	Set MemModeFlag As Public String = "gc"
+	Set UsesDyn As Public Boolean = False
+	Set UsesEmbed As Public Boolean = False
+	Set UsesAssets As Public Boolean = False
+	Set InitFuncLabel As Public String = ""
+	Set PortedRt As Public Map As String And String
+
+	RtSym (name As String, fallback As String) As String {
+		If (PortedRt.Has(name)) Return PortedRt[name]
+		Return fallback
+	}
+	Set CurUsedCallee As Private Integer = 0
+	Set CurFrameBytes As Private Integer = 0
+	Set CurFnLabel As Private String = ""
+	Set CurNoHw As Private Boolean = False
+	Set HasGcAlloc As Private Boolean = False
+	Set HasOverflowCheck As Private Boolean = False
+	Set FnLabels As Public List As String
+	Set FnNames As Public List As String
+	Set FnStarts As Public List As Integer
+	Set FnEnds As Public List As Integer
+	Set FnFiles As Public List As Integer
+	Set FnLines As Public List As Integer
+	Set FnNParams As Public List As Integer
+	Set FnVarStarts As Public List As Integer
+	Set FnVarCounts As Public List As Integer
+	Set DbgVarIsParam As Public List As Boolean
+	Set DbgVarSlot As Public List As Integer
+	Set DbgVarName As Public List As String
+	Set DbgVarType As Public List As String
+	Set DbgVarFile As Public List As Integer
+	Set DbgVarLine As Public List As Integer
+	Set DbgVarDisp As Public List As Integer
+
+	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) {
+		Set w As Long = GetWord(pos)
+		Set delta As Integer = target - (codeBase + pos)
+		If (kind == 2) {
+			PatchWord(pos, w + (Bits.And(Bits.ShiftRight(delta, 2), 67108863) As Long))
+		} Else If (kind == 3) {
+			If (delta > 1048575 Or delta < -1048576) Throw Error.Create("branch out of range in " + CurFnLabel)
+			PatchWord(pos, w + (Bits.And(Bits.ShiftRight(delta, 2), 524287) As Long) * 32L)
+		} Else If (kind == 4) {
+			Set pages As Integer = Bits.ShiftRight(target, 12) - Bits.ShiftRight(codeBase + pos, 12)
+			PatchWord(pos, w + (Bits.And(pages, 3) As Long) * 536870912L + (Bits.And(Bits.ShiftRight(pages, 2), 524287) As Long) * 32L)
+		} Else If (kind == 5) {
+			PatchWord(pos, w + (Bits.And(target, 4095) As Long) * 1024L)
+		} Else If (kind == 6) {
+			PatchWord(pos, w + (Bits.ShiftRight(Bits.And(target, 4095), 3) As Long) * 1024L)
+		} Else {
+			PatchWord(pos, w + (Bits.And(delta, 3) As Long) * 536870912L + (Bits.And(Bits.ShiftRight(delta, 2), 524287) As Long) * 32L)
+		}
+	}
+	BeginFunc (name As String, nparams As Integer, nlocals As Integer) {}
+	Finish (entry As String, errorDesc As String) {}
+	PushConst (value As Long) {}
+	PushAddr (symbol As String) {}
+	LoadLocal (index As Integer) {}
+	StoreLocal (index As Integer) {}
+	LoadGlobal (symbol As String) {}
+	StoreGlobal (symbol As String) {}
+	DupTop () {}
+	DropTop () {}
+	SwapTop () {}
+	Arith (kind As String, w As Integer) {}
+	Negate (w As Integer) {}
+	Divide (isMod As Boolean, w As Integer) {}
+	Compare (op As String) {}
+	Bitwise (op As String) {}
+	Shift (op As String) {}
+	LogicalNot () {}
+	PushFrame () {}
+	FloatArith (op As String) {}
+	FloatCompare (op As String) {}
+	Convert (op As String) {}
+	PlaceLabel (name As String) {}
+	Jump (name As String) {}
+	JumpIfZero (name As String) {}
+	JumpIfNotZero (name As String) {}
+	CallFunc (name As String, n As Integer) {}
+	CallRuntime (name As String, n As Integer) {}
+	CallIndirect (n As Integer) {}
+	CallVirtual (slot As Integer, n As Integer) {}
+	EmitReturn () {}
+	LoadField (disp As Integer) {}
+	StoreField (disp As Integer) {}
+	NewObject (size As Integer, desc As String) {}
+	TryBlock (handler As String) {}
+	EndTry () {}
+	CatchValue () {}
+	ThrowValue () {}
+	ExportThunk (label As String, desc As String) {}
+	DllMainThunk (label As String, desc As String) {}
+	LoadMem (size As Integer, signed As Boolean) {}
+	StoreMem (size As Integer) {}
+	SysCall (nargs As Integer) {}
+
+	Rrr (base As Long, rd As Integer, rn As Integer, rm As Integer) {
+		Word(base + (rm As Long) * 65536L + (rn As Long) * 32L + (rd As Long))
+	}
+	Rri (base As Long, rd As Integer, rn As Integer, imm12 As Integer) {
+		Word(base + (imm12 As Long) * 1024L + (rn As Long) * 32L + (rd As Long))
+	}
+	Mov (rd As Integer, rm As Integer) {
+		If (rd == rm) Return
+		Rrr(2852126720L, rd, 31, rm)
+	}
+	MovSp (rd As Integer, rn As Integer) { Rri(2432696320L, rd, rn, 0) }
+	SubSpImm (n As Integer) {
+		If (n < 4096) {
+			Rri(3506438144L, 31, 31, n)
+		} Else {
+			MovSp(16, 31)
+			MovImm(17, n As Long)
+			Rrr(3405774848L, 16, 16, 17)
+			MovSp(31, 16)
+		}
+	}
+	Piece (v As Long, i As Integer) As Integer { Return Bits.And(Bits.ShiftRight(v, 16 * i), 65535L) As Integer }
+	MovImm (rd As Integer, v As Long) {
+		Set first As Boolean = True
+		For (i As Integer In Range(4)) {
+			Set p As Integer = Piece(v, i)
+			If (p != 0) {
+				If (first) {
+					Word(3531603968L + (i As Long) * 2097152L + (p As Long) * 32L + (rd As Long))
+					first = False
+				} Else {
+					Word(4068474880L + (i As Long) * 2097152L + (p As Long) * 32L + (rd As Long))
+				}
+			}
+		}
+		If (first) Word(3531603968L + (rd As Long))
+	}
+	MemOp (load As Boolean, rt As Integer, rn As Integer, disp As Integer) {
+		If (disp >= 0 And disp % 8 == 0 And disp < 32768) {
+			If (load) { Rri(4181721088L, rt, rn, disp / 8) } Else { Rri(4177526784L, rt, rn, disp / 8) }
+		} Else If (disp >= -256 And disp <= 255) {
+			Set base As Long = 4160749568L
+			If (load) base = 4164943872L
+			Word(base + (Bits.And(disp, 511) As Long) * 4096L + (rn As Long) * 32L + (rt As Long))
+		} Else {
+			MovImm(16, disp As Long)
+			Rrr(2332033024L, 16, rn, 16)
+			If (load) { Rri(4181721088L, rt, 16, 0) } Else { Rri(4177526784L, rt, 16, 0) }
+		}
+	}
+	B (lbl As String) { Fix(lbl, 2)
+		Word(335544320L) }
+	Bl (lbl As String) { Fix(lbl, 2)
+		Word(2483027968L) }
+	Cbz (r As Integer, lbl As String) { Fix(lbl, 3)
+		Word(3019898880L + (r As Long)) }
+	Cbnz (r As Integer, lbl As String) { Fix(lbl, 3)
+		Word(3036676096L + (r As Long)) }
+	Cset (rd As Integer, cc As Integer) { Word(2594113504L + (Bits.Xor(cc, 1) As Long) * 4096L + (rd As Long)) }
+	Bcond (cond As Integer, lbl As String) { Fix(lbl, 3)
+		Word(1409286144L + (cond As Long)) }
+	BcondFar (cc As Integer, lbl As String) {
+		Set skipL As String = CurFnLabel + ":bf_" + Data.Count() As String
+		Bcond(Bits.Xor(cc, 1), skipL)
+		B(lbl)
+		Label(skipL)
+	}
+	Adrp (rd As Integer, sym As String) { Fix(sym, 4)
+		Word(2415919104L + (rd As Long)) }
+	AddLo12 (rd As Integer, rn As Integer, sym As String) { Fix(sym, 5)
+		Word(2432696320L + (rn As Long) * 32L + (rd As Long)) }
+	Adr (rd As Integer, lbl As String) { Fix(lbl, 7)
+		Word(268435456L + (rd As Long)) }
+	LeaSym (rd As Integer, sym As String) {
+		Adrp(rd, sym)
+		AddLo12(rd, rd, sym)
+	}
+	LoadSym (rd As Integer, sym As String) {
+		Adrp(16, sym)
+		Fix(sym, 6)
+		Word(4181721088L + 16L * 32L + (rd As Long))
+	}
+	StoreSym (rs As Integer, sym As String) {
+		Adrp(16, sym)
+		Fix(sym, 6)
+		Word(4177526784L + 16L * 32L + (rs As Long))
+	}
+	AddSpImm (n As Integer) {
+		If (n < 4096) {
+			Rri(2432696320L, 31, 31, n)
+		} Else {
+			MovSp(16, 31)
+			MovImm(17, n As Long)
+			Rrr(2332033024L, 16, 16, 17)
+			MovSp(31, 16)
+		}
+	}
+	StpPre (rt As Integer, rt2 As Integer, rn As Integer, imm7 As Integer) {
+		Word(2843738112L + (Bits.And(imm7, 127) As Long) * 32768L + (rt2 As Long) * 1024L + (rn As Long) * 32L + (rt As Long))
+	}
+	LdpPost (rt As Integer, rt2 As Integer, rn As Integer, imm7 As Integer) {
+		Word(2831155200L + (Bits.And(imm7, 127) As Long) * 32768L + (rt2 As Long) * 1024L + (rn As Long) * 32L + (rt As Long))
+	}
+	LslImm (rd As Integer, rn As Integer, sh As Integer) {
+		Word(3544186880L + ((64 - sh) As Long) * 65536L + ((63 - sh) As Long) * 1024L + (rn As Long) * 32L + (rd As Long))
+	}
+	LsrImm (rd As Integer, rn As Integer, sh As Integer) {
+		Word(3544186880L + (sh As Long) * 65536L + 63L * 1024L + (rn As Long) * 32L + (rd As Long))
+	}
+	MemOp8 (load As Boolean, rt As Integer, rn As Integer, disp As Integer) {
+		Set base As Long = 956301312L
+		If (load) base = 960495616L
+		Word(base + (disp As Long) * 1024L + (rn As Long) * 32L + (rt As Long))
+	}
+	MemOp16 (load As Boolean, rt As Integer, rn As Integer, disp As Integer) {
+		Set base As Long = 2030043136L
+		If (load) base = 2034237440L
+		Word(base + ((disp / 2) As Long) * 1024L + (rn As Long) * 32L + (rt As Long))
+	}
+	BlrReg (rn As Integer) { Word(3594452992L + (rn As Long) * 32L) }
+	BrReg (rn As Integer) { Word(3592355840L + (rn As Long) * 32L) }
+	RetReg () { Word(3596551104L) }
+	SvcWrite () {
+		If (Darwin) {
+			MovImm(16, 4L)
+			Word(3556773889L)
+		} Else {
+			MovImm(8, 64L)
+			Word(3556769793L)
+		}
+	}
+
+	EmitV2AllocStub () {
+		Label("al_v2_alloc")
+		Rri(2432696320L, 0, 0, 15)
+		MovImm(10, -16L)
+		Rrr(2315255808L, 0, 0, 10)
+		LoadSym(9, "g_v2_hp")
+		LoadSym(10, "g_v2_end")
+		Cbz(9, "al_v2_alloc:slow")
+		Rrr(2332033024L, 11, 9, 0)
+		Rrr(3942645760L, 31, 11, 10)
+		Bcond(9, "al_v2_alloc:ok")
+		Label("al_v2_alloc:slow")
+		SubSpImm(32)
+		MemOp(False, 0, 31, 0)
+		Mov(1, 0)
+		MovImm(10, 1048576L)
+		Rrr(3942645760L, 31, 1, 10)
+		Bcond(2, "al_v2_alloc:big")
+		Mov(1, 10)
+		Label("al_v2_alloc:big")
+		MemOp(False, 1, 31, 8)
+		MemOp(False, 30, 31, 16)
+		MovImm(0, 0L)
+		MovImm(2, 3L)
+		If (Darwin) {
+			MovImm(3, 4098L)
+			MovImm(4, -1L)
+			MovImm(5, 0L)
+			MovImm(16, 197L)
+			Word(3556773889L)
+		} Else {
+			MovImm(3, 34L)
+			MovImm(4, -1L)
+			MovImm(5, 0L)
+			MovImm(8, 222L)
+			Word(3556769793L)
+		}
+		MovImm(10, -4096L)
+		Rrr(3942645760L, 31, 0, 10)
+		Bcond(8, "al_v2_alloc:oom")
+		MemOp(True, 12, 31, 0)
+		MemOp(True, 13, 31, 8)
+		MemOp(True, 30, 31, 16)
+		AddSpImm(32)
+		Rrr(2332033024L, 11, 0, 13)
+		StoreSym(11, "g_v2_end")
+		Mov(9, 0)
+		Rrr(2332033024L, 11, 9, 12)
+		Label("al_v2_alloc:ok")
+		StoreSym(11, "g_v2_hp")
+		Mov(0, 9)
+		Word(3596551104L)
+		Label("al_v2_alloc:oom")
+		MovImm(0, 137L)
+		If (Darwin) {
+			MovImm(16, 1L)
+			Word(3556773889L)
+		} Else {
+			MovImm(8, 93L)
+			Word(3556769793L)
+		}
+	}
+
+	EmitV2ListStubs () {
+		Label("al_v2_list_new")
+		MovImm(0, 24L)
+		B("al_v2_alloc")
+
+		Label("al_v2_list_add")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		MemOp(True, 9, 19, 0)
+		MemOp(True, 10, 19, 8)
+		Rrr(3942645760L, 31, 9, 10)
+		Bcond(11, "al_v2_list_add:ok")
+		Mov(21, 9)
+		Rrr(2332033024L, 22, 10, 10)
+		Cbnz(22, "al_v2_list_add:nz")
+		MovImm(22, 8L)
+		Label("al_v2_list_add:nz")
+		LslImm(0, 22, 3)
+		Bl("al_v2_alloc")
+		MemOp(True, 10, 19, 16)
+		MovImm(11, 0L)
+		Label("al_v2_list_add:cp")
+		Rrr(3942645760L, 31, 11, 21)
+		Bcond(10, "al_v2_list_add:cpdn")
+		LslImm(12, 11, 3)
+		Rrr(2332033024L, 13, 10, 12)
+		MemOp(True, 14, 13, 0)
+		Rrr(2332033024L, 13, 0, 12)
+		MemOp(False, 14, 13, 0)
+		Rri(2432696320L, 11, 11, 1)
+		B("al_v2_list_add:cp")
+		Label("al_v2_list_add:cpdn")
+		MemOp(False, 0, 19, 16)
+		MemOp(False, 22, 19, 8)
+		Label("al_v2_list_add:ok")
+		MemOp(True, 9, 19, 0)
+		MemOp(True, 10, 19, 16)
+		LslImm(11, 9, 3)
+		Rrr(2332033024L, 10, 10, 11)
+		MemOp(False, 20, 10, 0)
+		Rri(2432696320L, 9, 9, 1)
+		MemOp(False, 9, 19, 0)
+		Mov(0, 19)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_list_get")
+		MemOp(True, 9, 0, 16)
+		LslImm(10, 1, 3)
+		Rrr(2332033024L, 9, 9, 10)
+		MemOp(True, 0, 9, 0)
+		RetReg()
+
+		Label("al_v2_list_set")
+		MemOp(True, 9, 0, 16)
+		LslImm(10, 1, 3)
+		Rrr(2332033024L, 9, 9, 10)
+		MemOp(False, 2, 9, 0)
+		MovImm(0, 0L)
+		RetReg()
+
+		Label("al_v2_list_clear")
+		MemOp(False, 31, 0, 0)
+		MovImm(0, 0L)
+		RetReg()
+
+		Label("al_v2_list_rem")
+		MemOp(True, 9, 0, 0)
+		Rri(3506438144L, 9, 9, 1)
+		MemOp(False, 9, 0, 0)
+		MemOp(True, 10, 0, 16)
+		Label("al_v2_list_rem:lp")
+		Rrr(3942645760L, 31, 1, 9)
+		Bcond(10, "al_v2_list_rem:dn")
+		LslImm(11, 1, 3)
+		Rrr(2332033024L, 12, 10, 11)
+		MemOp(True, 13, 12, 8)
+		MemOp(False, 13, 12, 0)
+		Rri(2432696320L, 1, 1, 1)
+		B("al_v2_list_rem:lp")
+		Label("al_v2_list_rem:dn")
+		MovImm(0, 0L)
+		RetReg()
+	}
+
+	EmitV2StrStubs () {
+		Label("al_v2_str_eq")
+		Rrr(3942645760L, 31, 0, 1)
+		Bcond(0, "al_v2_streq:y")
+		Cbz(0, "al_v2_streq:n")
+		Cbz(1, "al_v2_streq:n")
+		MemOp(True, 9, 0, 0)
+		MemOp(True, 10, 1, 0)
+		Rrr(3942645760L, 31, 9, 10)
+		Bcond(1, "al_v2_streq:n")
+		Rri(2432696320L, 0, 0, 8)
+		Rri(2432696320L, 1, 1, 8)
+		Label("al_v2_streq:lp")
+		Cbz(9, "al_v2_streq:y")
+		MemOp16(True, 11, 0, 0)
+		MemOp16(True, 12, 1, 0)
+		Rrr(3942645760L, 31, 11, 12)
+		Bcond(1, "al_v2_streq:n")
+		Rri(2432696320L, 0, 0, 2)
+		Rri(2432696320L, 1, 1, 2)
+		Rri(3506438144L, 9, 9, 1)
+		B("al_v2_streq:lp")
+		Label("al_v2_streq:y")
+		MovImm(0, 1L)
+		RetReg()
+		Label("al_v2_streq:n")
+		MovImm(0, 0L)
+		RetReg()
+
+		Label("al_v2_str_concat")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		MemOp(True, 21, 19, 0)
+		MemOp(True, 22, 20, 0)
+		Rrr(2332033024L, 9, 21, 22)
+		LslImm(0, 9, 1)
+		Rri(2432696320L, 0, 0, 8)
+		Bl("al_v2_alloc")
+		Rrr(2332033024L, 9, 21, 22)
+		MemOp(False, 9, 0, 0)
+		Rri(2432696320L, 10, 0, 8)
+		Rri(2432696320L, 11, 19, 8)
+		MovImm(12, 0L)
+		Label("al_v2_scat:la")
+		Rrr(3942645760L, 31, 12, 21)
+		Bcond(10, "al_v2_scat:lb0")
+		MemOp16(True, 13, 11, 0)
+		MemOp16(False, 13, 10, 0)
+		Rri(2432696320L, 11, 11, 2)
+		Rri(2432696320L, 10, 10, 2)
+		Rri(2432696320L, 12, 12, 1)
+		B("al_v2_scat:la")
+		Label("al_v2_scat:lb0")
+		Rri(2432696320L, 11, 20, 8)
+		MovImm(12, 0L)
+		Label("al_v2_scat:lb")
+		Rrr(3942645760L, 31, 12, 22)
+		Bcond(10, "al_v2_scat:dn")
+		MemOp16(True, 13, 11, 0)
+		MemOp16(False, 13, 10, 0)
+		Rri(2432696320L, 11, 11, 2)
+		Rri(2432696320L, 10, 10, 2)
+		Rri(2432696320L, 12, 12, 1)
+		B("al_v2_scat:lb")
+		Label("al_v2_scat:dn")
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_str_i64")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		SubSpImm(32)
+		Mov(19, 0)
+		Rrr(3942645760L, 31, 0, 31)
+		Bcond(13, "al_v2_si:neg")
+		Rrr(3405774848L, 0, 31, 0)
+		Label("al_v2_si:neg")
+		MovImm(20, 0L)
+		MovImm(11, 10L)
+		Label("al_v2_si:lp")
+		Rrr(2596277248L, 12, 0, 11)
+		Word(2600501248L + 11L * 65536L + 0L * 1024L + 12L * 32L + 13L)
+		MovImm(14, 48L)
+		Rrr(3405774848L, 14, 14, 13)
+		MovSp(15, 31)
+		Rri(2432696320L, 15, 15, 31)
+		Rrr(3405774848L, 15, 15, 20)
+		MemOp8(False, 14, 15, 0)
+		Rri(2432696320L, 20, 20, 1)
+		Mov(0, 12)
+		Cbnz(0, "al_v2_si:lp")
+		Rrr(3942645760L, 31, 19, 31)
+		Bcond(10, "al_v2_si:alloc")
+		MovImm(14, 45L)
+		MovSp(15, 31)
+		Rri(2432696320L, 15, 15, 31)
+		Rrr(3405774848L, 15, 15, 20)
+		MemOp8(False, 14, 15, 0)
+		Rri(2432696320L, 20, 20, 1)
+		Label("al_v2_si:alloc")
+		LslImm(0, 20, 1)
+		Rri(2432696320L, 0, 0, 8)
+		Bl("al_v2_alloc")
+		MemOp(False, 20, 0, 0)
+		MovImm(12, 0L)
+		Label("al_v2_si:cp")
+		Rrr(3942645760L, 31, 12, 20)
+		Bcond(10, "al_v2_si:dn")
+		MovSp(15, 31)
+		Rri(2432696320L, 15, 15, 32)
+		Rrr(3405774848L, 15, 15, 20)
+		Rrr(2332033024L, 15, 15, 12)
+		MemOp8(True, 14, 15, 0)
+		LslImm(13, 12, 1)
+		Rrr(2332033024L, 13, 0, 13)
+		MemOp16(False, 14, 13, 8)
+		Rri(2432696320L, 12, 12, 1)
+		B("al_v2_si:cp")
+		Label("al_v2_si:dn")
+		AddSpImm(32)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_str_bool")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		Mov(19, 0)
+		MovImm(0, 24L)
+		Bl("al_v2_alloc")
+		Cbz(19, "al_v2_sb:f")
+		MovImm(9, 4L)
+		MemOp(False, 9, 0, 0)
+		MovImm(9, 84L)
+		MemOp16(False, 9, 0, 8)
+		MovImm(9, 114L)
+		MemOp16(False, 9, 0, 10)
+		MovImm(9, 117L)
+		MemOp16(False, 9, 0, 12)
+		MovImm(9, 101L)
+		MemOp16(False, 9, 0, 14)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+		Label("al_v2_sb:f")
+		MovImm(9, 5L)
+		MemOp(False, 9, 0, 0)
+		MovImm(9, 70L)
+		MemOp16(False, 9, 0, 8)
+		MovImm(9, 97L)
+		MemOp16(False, 9, 0, 10)
+		MovImm(9, 108L)
+		MemOp16(False, 9, 0, 12)
+		MovImm(9, 115L)
+		MemOp16(False, 9, 0, 14)
+		MovImm(9, 101L)
+		MemOp16(False, 9, 0, 16)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+	}
+
+	EmitV2MapStubs () {
+		Label("al_v2_map_new")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		Mov(19, 0)
+		MovImm(0, 40L)
+		Bl("al_v2_alloc")
+		MemOp(False, 19, 0, 32)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_map_find_idx")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		MemOp(True, 21, 19, 0)
+		MovImm(22, 0L)
+		Label("al_v2_mfi:lp")
+		Rrr(3942645760L, 31, 22, 21)
+		Bcond(10, "al_v2_mfi:no")
+		MemOp(True, 9, 19, 16)
+		LslImm(10, 22, 3)
+		Rrr(2332033024L, 9, 9, 10)
+		MemOp(True, 0, 9, 0)
+		MemOp(True, 11, 19, 32)
+		Cbnz(11, "al_v2_mfi:str")
+		Rrr(3942645760L, 31, 0, 20)
+		Bcond(0, "al_v2_mfi:hit")
+		B("al_v2_mfi:nx")
+		Label("al_v2_mfi:str")
+		Mov(1, 20)
+		Bl("al_v2_str_eq")
+		Cbnz(0, "al_v2_mfi:hit")
+		Label("al_v2_mfi:nx")
+		Rri(2432696320L, 22, 22, 1)
+		B("al_v2_mfi:lp")
+		Label("al_v2_mfi:hit")
+		Mov(0, 22)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+		Label("al_v2_mfi:no")
+		MovImm(0, -1L)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_map_has")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		Bl("al_v2_map_find_idx")
+		Rrr(3942645760L, 31, 0, 31)
+		Bcond(11, "al_v2_mhas:n")
+		MovImm(0, 1L)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+		Label("al_v2_mhas:n")
+		MovImm(0, 0L)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_map_find")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		Mov(19, 0)
+		Bl("al_v2_map_find_idx")
+		Rrr(3942645760L, 31, 0, 31)
+		Bcond(11, "al_v2_mfnd:n")
+		MemOp(True, 9, 19, 24)
+		LslImm(10, 0, 3)
+		Rrr(2332033024L, 9, 9, 10)
+		MemOp(True, 0, 9, 0)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+		Label("al_v2_mfnd:n")
+		MovImm(0, 0L)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_map_get")
+		B("al_v2_map_find")
+
+		Label("al_v2_map_put")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		StpPre(23, 24, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		Mov(21, 2)
+		Bl("al_v2_map_find_idx")
+		Rrr(3942645760L, 31, 0, 31)
+		Bcond(11, "al_v2_mput:ins")
+		MemOp(True, 9, 19, 24)
+		LslImm(10, 0, 3)
+		Rrr(2332033024L, 9, 9, 10)
+		MemOp(False, 21, 9, 0)
+		B("al_v2_mput:ret")
+		Label("al_v2_mput:ins")
+		MemOp(True, 9, 19, 0)
+		MemOp(True, 10, 19, 8)
+		Rrr(3942645760L, 31, 9, 10)
+		Bcond(11, "al_v2_mput:ok")
+		Rrr(2332033024L, 22, 10, 10)
+		Cbnz(22, "al_v2_mput:nz")
+		MovImm(22, 8L)
+		Label("al_v2_mput:nz")
+		LslImm(0, 22, 3)
+		Bl("al_v2_alloc")
+		Mov(23, 0)
+		LslImm(0, 22, 3)
+		Bl("al_v2_alloc")
+		Mov(24, 0)
+		MemOp(True, 9, 19, 0)
+		MemOp(True, 10, 19, 16)
+		MemOp(True, 11, 19, 24)
+		MovImm(12, 0L)
+		Label("al_v2_mput:cp")
+		Rrr(3942645760L, 31, 12, 9)
+		Bcond(10, "al_v2_mput:cpdn")
+		LslImm(13, 12, 3)
+		Rrr(2332033024L, 14, 10, 13)
+		MemOp(True, 15, 14, 0)
+		Rrr(2332033024L, 14, 23, 13)
+		MemOp(False, 15, 14, 0)
+		Rrr(2332033024L, 14, 11, 13)
+		MemOp(True, 15, 14, 0)
+		Rrr(2332033024L, 14, 24, 13)
+		MemOp(False, 15, 14, 0)
+		Rri(2432696320L, 12, 12, 1)
+		B("al_v2_mput:cp")
+		Label("al_v2_mput:cpdn")
+		MemOp(False, 23, 19, 16)
+		MemOp(False, 24, 19, 24)
+		MemOp(False, 22, 19, 8)
+		Label("al_v2_mput:ok")
+		MemOp(True, 9, 19, 0)
+		LslImm(10, 9, 3)
+		MemOp(True, 11, 19, 16)
+		Rrr(2332033024L, 11, 11, 10)
+		MemOp(False, 20, 11, 0)
+		MemOp(True, 11, 19, 24)
+		Rrr(2332033024L, 11, 11, 10)
+		MemOp(False, 21, 11, 0)
+		Rri(2432696320L, 9, 9, 1)
+		MemOp(False, 9, 19, 0)
+		Label("al_v2_mput:ret")
+		MovImm(0, 0L)
+		LdpPost(23, 24, 31, 2)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+	}
+
+	EmitV2IoStubs () {
+		Label("al_v2_out")
+		MovImm(1, 0L)
+		B("al_v2_out_impl")
+		Label("al_v2_out_line")
+		MovImm(1, 1L)
+		Label("al_v2_out_impl")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		StpPre(23, 24, 31, -2)
+		SubSpImm(256)
+		Mov(19, 0)
+		Mov(20, 1)
+		MovImm(23, 0L)
+		Cbz(19, "al_v2_out:nl")
+		MemOp(True, 21, 19, 0)
+		Rri(2432696320L, 22, 19, 8)
+		Label("al_v2_out:lp")
+		Cbz(21, "al_v2_out:nl")
+		MemOp16(True, 9, 22, 0)
+		Rri(4043309056L, 31, 9, 128)
+		Bcond(2, "al_v2_out:u2")
+		MovSp(10, 31)
+		Rrr(2332033024L, 10, 10, 23)
+		MemOp8(False, 9, 10, 0)
+		Rri(2432696320L, 23, 23, 1)
+		B("al_v2_out:chk")
+		Label("al_v2_out:u2")
+		MovImm(11, 2048L)
+		Rrr(3942645760L, 31, 9, 11)
+		Bcond(2, "al_v2_out:u3")
+		LsrImm(11, 9, 6)
+		Rri(2432696320L, 11, 11, 192)
+		MovSp(10, 31)
+		Rrr(2332033024L, 10, 10, 23)
+		MemOp8(False, 11, 10, 0)
+		MovImm(12, 63L)
+		Rrr(2315255808L, 11, 9, 12)
+		Rri(2432696320L, 11, 11, 128)
+		MemOp8(False, 11, 10, 1)
+		Rri(2432696320L, 23, 23, 2)
+		B("al_v2_out:chk")
+		Label("al_v2_out:u3")
+		LsrImm(11, 9, 12)
+		Rri(2432696320L, 11, 11, 224)
+		MovSp(10, 31)
+		Rrr(2332033024L, 10, 10, 23)
+		MemOp8(False, 11, 10, 0)
+		LsrImm(11, 9, 6)
+		MovImm(12, 63L)
+		Rrr(2315255808L, 11, 11, 12)
+		Rri(2432696320L, 11, 11, 128)
+		MemOp8(False, 11, 10, 1)
+		Rrr(2315255808L, 11, 9, 12)
+		Rri(2432696320L, 11, 11, 128)
+		MemOp8(False, 11, 10, 2)
+		Rri(2432696320L, 23, 23, 3)
+		Label("al_v2_out:chk")
+		Rri(2432696320L, 22, 22, 2)
+		Rri(3506438144L, 21, 21, 1)
+		Rri(4043309056L, 31, 23, 240)
+		Bcond(3, "al_v2_out:lp")
+		MovImm(0, 1L)
+		MovSp(1, 31)
+		Mov(2, 23)
+		SvcWrite()
+		MovImm(23, 0L)
+		B("al_v2_out:lp")
+		Label("al_v2_out:nl")
+		Cbz(20, "al_v2_out:fl")
+		MovSp(10, 31)
+		Rrr(2332033024L, 10, 10, 23)
+		MovImm(11, 10L)
+		MemOp8(False, 11, 10, 0)
+		Rri(2432696320L, 23, 23, 1)
+		Label("al_v2_out:fl")
+		Cbz(23, "al_v2_out:dn")
+		MovImm(0, 1L)
+		MovSp(1, 31)
+		Mov(2, 23)
+		SvcWrite()
+		Label("al_v2_out:dn")
+		AddSpImm(256)
+		MovImm(0, 0L)
+		LdpPost(23, 24, 31, 2)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+	}
+
+	EmitLockedWrapperA64 (name As String, lockSym As String, inner As String, allowSp As Boolean) {
+		Set spin As String = name + ":spin"
+		Set wait As String = name + ":wait"
+		Set got As String = name + ":got"
+		Label(name)
+		StpPre(0, 30, 31, -2)
+		LeaSym(0, lockSym)
+		Label(spin)
+		Word(3361733635L)
+		Cbnz(3, wait)
+		MovImm(2, 1L)
+		Word(3355769858L)
+		Cbnz(4, spin)
+		B(got)
+		Label(wait)
+		Word(3573751871L)
+		If (allowSp) Bl("al_safepoint")
+		LeaSym(0, lockSym)
+		B(spin)
+		Label(got)
+		Word(3573758879L)
+		MemOp(True, 0, 31, 0)
+		Bl(inner)
+		LeaSym(1, lockSym)
+		Word(3573758879L)
+		MemOp(False, 31, 1, 0)
+		MemOp(True, 30, 31, 8)
+		AddSpImm(16)
+		RetReg()
+	}
+
+	EmitRealRtStubs () {
+		Label("al_save_regs")
+		LeaSym(0, "g_gc_regs")
+		MemOp(False, 19, 0, 0)
+		MemOp(False, 20, 0, 8)
+		MemOp(False, 21, 0, 16)
+		MemOp(False, 22, 0, 24)
+		MemOp(False, 23, 0, 32)
+		MovSp(9, 31)
+		MemOp(False, 9, 0, 40)
+		RetReg()
+
+		Label("al_handler_slot")
+		LeaSym(11, "g_handlers")
+		LoadSym(10, "g_thread_count")
+		Cbz(10, "al_hs_done")
+		LeaSym(10, "g_thread_slots")
+		MovImm(12, 256L)
+		MovSp(13, 31)
+		Label("al_hs_loop")
+		MemOp(True, 9, 10, 0)
+		Rrr(3942645760L, 31, 13, 9)
+		Bcond(3, "al_hs_next")
+		MemOp(True, 9, 10, 8)
+		Rrr(3942645760L, 31, 13, 9)
+		Bcond(2, "al_hs_next")
+		Rri(2432696320L, 11, 10, 16)
+		B("al_hs_done")
+		Label("al_hs_next")
+		Rri(2432696320L, 10, 10, 96)
+		Rri(4043309056L, 12, 12, 1)
+		Bcond(1, "al_hs_loop")
+		Label("al_hs_done")
+		RetReg()
+
+		Label("al_safepoint")
+		LoadSym(10, "g_gc_park_req")
+		Cbz(10, "al_sp_ret")
+		For (spPi As Integer In Range(9)) StpPre(spPi * 2, spPi * 2 + 1, 31, -2)
+		StpPre(30, 9, 31, -2)
+		Bl("al_handler_slot")
+		LeaSym(10, "g_handlers")
+		Rrr(3942645760L, 31, 11, 10)
+		Bcond(1, "al_sp_notmain")
+		LeaSym(11, "g_main_slot")
+		B("al_sp_park")
+		Label("al_sp_notmain")
+		Rri(2432696320L, 11, 11, 8)
+		Label("al_sp_park")
+		MemOp(False, 19, 11, 16)
+		MemOp(False, 20, 11, 24)
+		MemOp(False, 21, 11, 32)
+		MemOp(False, 22, 11, 40)
+		MemOp(False, 23, 11, 48)
+		MovSp(9, 31)
+		MemOp(False, 9, 11, 8)
+		Word(3573758879L)
+		MovImm(10, 1L)
+		MemOp(False, 10, 11, 0)
+		Word(3573758879L)
+		Label("al_sp_wait")
+		LoadSym(10, "g_gc_park_req")
+		Cbz(10, "al_sp_wake")
+		Word(3573751871L)
+		B("al_sp_wait")
+		Label("al_sp_wake")
+		MemOp(False, 31, 11, 0)
+		Word(3573758879L)
+		LdpPost(30, 9, 31, 2)
+		For (spPo As Integer In Range(8, -1, -1)) LdpPost(spPo * 2, spPo * 2 + 1, 31, 2)
+		Label("al_sp_ret")
+		RetReg()
+
+		Label("al_gc_safe_enter")
+		StpPre(9, 10, 31, -2)
+		StpPre(11, 12, 31, -2)
+		StpPre(13, 30, 31, -2)
+		Bl("al_handler_slot")
+		LeaSym(10, "g_handlers")
+		Rrr(3942645760L, 31, 11, 10)
+		Bcond(1, "al_gse_notmain")
+		LeaSym(11, "g_main_slot")
+		B("al_gse_save")
+		Label("al_gse_notmain")
+		Rri(2432696320L, 11, 11, 8)
+		Label("al_gse_save")
+		MemOp(False, 19, 11, 16)
+		MemOp(False, 20, 11, 24)
+		MemOp(False, 21, 11, 32)
+		MemOp(False, 22, 11, 40)
+		MemOp(False, 23, 11, 48)
+		MovSp(9, 31)
+		MemOp(False, 9, 11, 8)
+		Word(3573758879L)
+		MovImm(10, 2L)
+		MemOp(False, 10, 11, 0)
+		Word(3573758879L)
+		LdpPost(13, 30, 31, 2)
+		LdpPost(11, 12, 31, 2)
+		LdpPost(9, 10, 31, 2)
+		RetReg()
+
+		Label("al_gc_safe_exit")
+		StpPre(9, 10, 31, -2)
+		StpPre(11, 12, 31, -2)
+		StpPre(13, 30, 31, -2)
+		Bl("al_handler_slot")
+		LeaSym(10, "g_handlers")
+		Rrr(3942645760L, 31, 11, 10)
+		Bcond(1, "al_gsx_notmain")
+		LeaSym(11, "g_main_slot")
+		B("al_gsx_loop")
+		Label("al_gsx_notmain")
+		Rri(2432696320L, 11, 11, 8)
+		Label("al_gsx_loop")
+		LoadSym(10, "g_gc_park_req")
+		Cbz(10, "al_gsx_try")
+		Word(3573751871L)
+		B("al_gsx_loop")
+		Label("al_gsx_try")
+		MemOp(False, 31, 11, 0)
+		Word(3573758879L)
+		LoadSym(10, "g_gc_park_req")
+		Cbz(10, "al_gsx_done")
+		MovImm(10, 2L)
+		MemOp(False, 10, 11, 0)
+		Word(3573758879L)
+		B("al_gsx_loop")
+		Label("al_gsx_done")
+		LdpPost(13, 30, 31, 2)
+		LdpPost(11, 12, 31, 2)
+		LdpPost(9, 10, 31, 2)
+		RetReg()
+
+		If (Windows Or Darwin) {
+			Label("al_win_thread_thunk")
+			StpPre(29, 30, 31, -2)
+			StpPre(19, 20, 31, -2)
+			Mov(19, 0)
+			MovSp(29, 31)
+			MemOp(True, 10, 19, 16)
+			Cbz(10, "al_win_thread_go")
+			MovSp(11, 31)
+			MovImm(12, 2031616L)
+			Rrr(3405774848L, 11, 11, 12)
+			MemOp(False, 11, 10, 0)
+			MovSp(11, 31)
+			MemOp(False, 11, 10, 8)
+			MemOp(False, 31, 10, 16)
+			Label("al_win_thread_go")
+			MemOp(True, 9, 19, 0)
+			MemOp(True, 0, 19, 8)
+			BlrReg(9)
+			MemOp(True, 10, 19, 16)
+			Cbz(10, "al_win_thread_end")
+			MemOp(False, 31, 10, 0)
+			MemOp(False, 31, 10, 8)
+			Word(3573758879L)
+			MemOp(False, 31, 10, 32)
+			MemOp(False, 31, 10, 16)
+			MovImm(11, 2L)
+			MemOp(False, 11, 10, 24)
+			Label("al_win_thread_end")
+			MovImm(0, 0L)
+			LdpPost(19, 20, 31, 2)
+			LdpPost(29, 30, 31, 2)
+			RetReg()
+			If (Darwin) {
+				Label("al_crash_thunk")
+				Cbz(2, "al_d_ct_noctx")
+				MemOp(True, 9, 2, 48)
+				Cbz(9, "al_d_ct_noctx")
+				MemOp(True, 9, 9, 248)
+				StoreSym(9, "g_last_fp")
+				Label("al_d_ct_noctx")
+				If (PortedRt.Has("rt_crash_handler")) Bl(PortedRt["rt_crash_handler"])
+				MovImm(0, 139L)
+				MovImm(16, 1L)
+				Word(3556773889L)
+			}
+		} Else {
+			Label("al_sigreturn")
+			MovImm(8, 139L)
+			Word(3556769793L)
+			Label("al_crash_thunk")
+			Cbz(2, "al_ct_noctx")
+			MemOp(True, 9, 2, 416)
+			StoreSym(9, "g_last_fp")
+			Label("al_ct_noctx")
+			If (PortedRt.Has("rt_crash_handler")) Bl(PortedRt["rt_crash_handler"])
+			MovImm(0, 139L)
+			MovImm(8, 93L)
+			Word(3556769793L)
+			Label("al_thread_spawn")
+			Rri(3506438144L, 9, 0, 16)
+			Word(2835349504L + 0L * 32768L + 2L * 1024L + 9L * 32L + 1L)
+			Mov(1, 9)
+			Mov(2, 3)
+			Mov(4, 3)
+			MovImm(3, 0L)
+			MovImm(0, 3215104L)
+			MovImm(8, 220L)
+			Word(3556769793L)
+			Cbz(0, "al_thread_child")
+			RetReg()
+			Label("al_thread_child")
+			MovImm(29, 0L)
+			LdpPost(9, 0, 31, 2)
+			BlrReg(9)
+			MovImm(0, 0L)
+			Label("al_thread_exit")
+			MovImm(8, 93L)
+			Word(3556769793L)
+			B("al_thread_exit")
+		}
+		Label("al_call_al")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		Mov(21, 2)
+		Cbz(21, "al_caa_call")
+		MemOp(True, 0, 20, 0)
+		Rri(4043309056L, 31, 21, 1)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 1, 20, 8)
+		Rri(4043309056L, 31, 21, 2)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 2, 20, 16)
+		Rri(4043309056L, 31, 21, 3)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 3, 20, 24)
+		Rri(4043309056L, 31, 21, 4)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 4, 20, 32)
+		Rri(4043309056L, 31, 21, 5)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 5, 20, 40)
+		Rri(4043309056L, 31, 21, 6)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 6, 20, 48)
+		Rri(4043309056L, 31, 21, 7)
+		Bcond(0, "al_caa_call")
+		MemOp(True, 7, 20, 56)
+		Label("al_caa_call")
+		BlrReg(19)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		If (RawAllocInnerLabel != "") EmitLockedWrapperA64("al_raw_alloc_locked", "g_alloc_lock", RawAllocInnerLabel, False)
+		If (GcAllocInnerLabel != "") EmitLockedWrapperA64("al_gc_alloc_locked", "g_mem_lock", GcAllocInnerLabel, True)
+		If (GcNoScanInnerLabel != "") EmitLockedWrapperA64("al_gc_noscan_locked", "g_mem_lock", GcNoScanInnerLabel, True)
+		If (OwnAllocInnerLabel != "") EmitLockedWrapperA64("al_own_alloc_locked", "g_mem_lock", OwnAllocInnerLabel, True)
+		If (OwnFreeInnerLabel != "") EmitLockedWrapperA64("al_own_free_locked", "g_mem_lock", OwnFreeInnerLabel, True)
+		If (ArenaAllocInnerLabel != "") EmitLockedWrapperA64("al_arena_alloc_locked", "g_mem_lock", ArenaAllocInnerLabel, False)
+
+		Label("al_v2_call0")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		BlrReg(0)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+
+		Label("al_v2_flush_code")
+		Rrr(2332033024L, 1, 0, 1)
+		Mov(2, 0)
+		Label("al_v2_fc:1")
+		Rrr(3942645760L, 31, 2, 1)
+		Bcond(2, "al_v2_fc:1e")
+		Word(3574299424L + 2L)
+		Rri(2432696320L, 2, 2, 64)
+		B("al_v2_fc:1")
+		Label("al_v2_fc:1e")
+		Word(3573758879L)
+		Mov(2, 0)
+		Label("al_v2_fc:2")
+		Rrr(3942645760L, 31, 2, 1)
+		Bcond(2, "al_v2_fc:2e")
+		Word(3574297888L + 2L)
+		Rri(2432696320L, 2, 2, 64)
+		B("al_v2_fc:2")
+		Label("al_v2_fc:2e")
+		Word(3573758879L)
+		Word(3573759967L)
+		RetReg()
+
+		Label("al_v2_call_al")
+		StpPre(29, 30, 31, -2)
+		MovSp(29, 31)
+		StpPre(19, 20, 31, -2)
+		StpPre(21, 22, 31, -2)
+		Mov(19, 0)
+		Mov(20, 1)
+		Mov(21, 2)
+		Rri(4043309056L, 31, 21, 8)
+		Bcond(13, "al_v2_ca:reg")
+		Rri(3506438144L, 22, 21, 8)
+		Rri(2432696320L, 9, 22, 1)
+		MovImm(10, -2L)
+		Rrr(2315255808L, 9, 9, 10)
+		LslImm(9, 9, 3)
+		MovSp(10, 31)
+		Rrr(3405774848L, 10, 10, 9)
+		MovSp(31, 10)
+		MovImm(11, 0L)
+		Label("al_v2_ca:slp")
+		Rrr(3942645760L, 31, 11, 22)
+		Bcond(10, "al_v2_ca:reg")
+		Rri(2432696320L, 12, 11, 8)
+		LslImm(12, 12, 3)
+		Rrr(2332033024L, 12, 20, 12)
+		MemOp(True, 13, 12, 0)
+		LslImm(14, 11, 3)
+		MovSp(15, 31)
+		Rrr(2332033024L, 15, 15, 14)
+		MemOp(False, 13, 15, 0)
+		Rri(2432696320L, 11, 11, 1)
+		B("al_v2_ca:slp")
+		Label("al_v2_ca:reg")
+		For (caiA As Integer In Range(8)) {
+			Rri(4043309056L, 31, 21, caiA + 1)
+			Bcond(11, "al_v2_ca:go")
+			MemOp(True, caiA, 20, 8 * caiA)
+		}
+		Label("al_v2_ca:go")
+		BlrReg(19)
+		MovSp(9, 29)
+		Rri(3506438144L, 9, 9, 32)
+		MovSp(31, 9)
+		LdpPost(21, 22, 31, 2)
+		LdpPost(19, 20, 31, 2)
+		LdpPost(29, 30, 31, 2)
+		RetReg()
+	}
+
+	EmitEhStubs () {
+		Label("__throw")
+		If (UseRealRuntime) {
+			Bl("al_handler_slot")
+			MemOp(True, 10, 11, 0)
+			Cbz(10, "__unhandled")
+			MemOp(True, 12, 10, 0)
+			MemOp(False, 12, 11, 0)
+			MemOp(True, 12, 10, 8)
+			MovSp(31, 12)
+			MemOp(True, 29, 10, 16)
+			MemOp(True, 12, 10, 24)
+			Word(3592355840L + 12L * 32L)
+		} Else {
+			LoadSym(11, "g_handlers")
+			Cbz(11, "__unhandled")
+			MemOp(True, 12, 11, 0)
+			StoreSym(12, "g_handlers")
+			MemOp(True, 12, 11, 8)
+			MovSp(31, 12)
+			MemOp(True, 29, 11, 16)
+			MemOp(True, 12, 11, 24)
+			Word(3592355840L + 12L * 32L)
+		}
+		Label("__unhandled")
+		If (UseRealRuntime) StoreSym(29, "g_last_fp")
+		If (PortedRt.Has("rt_unhandled")) {
+			Bl(PortedRt["rt_unhandled"])
+		}
+		MovImm(0, 1L)
+		If (Darwin) {
+			MovImm(16, 1L)
+			Word(3556773889L)
+		} Else {
+			MovImm(8, 93L)
+			Word(3556769793L)
+		}
+	}
+
+	LocalDisp (slot As Long) As Integer { Return 0 - 8 * (5 + (slot As Integer) + 1) }
+	SpillDisp (nLocals As Integer, vslot As Integer) As Integer {
+		If (CurNoHw) Return 0 - 8 * (5 + nLocals + vslot + 1)
+		Return 0 - 8 * (5 + nLocals + (vslot - 5) + 1)
+	}
+	HwOf (vslot As Integer) As Integer {
+		If (CurNoHw) Return -1
+		If (vslot >= 0 And vslot < 5) Return 19 + vslot
+		Return -1
+	}
+	ReadV (tmp As Integer, ra As Link As IrRegAlloc, nLocals As Integer, vreg As Integer) As Integer {
+		Set vs As Integer = ra.SlotOf[vreg]
+		Set hw As Integer = HwOf(vs)
+		If (hw >= 0) Return hw
+		MemOp(True, tmp, 29, SpillDisp(nLocals, vs))
+		Return tmp
+	}
+	StoreV (ra As Link As IrRegAlloc, nLocals As Integer, vreg As Integer, srcHw As Integer) {
+		If (vreg < 0 Or vreg >= ra.SlotOf.Count()) Return
+		Set vs As Integer = ra.SlotOf[vreg]
+		Set hw As Integer = HwOf(vs)
+		If (hw >= 0) { Mov(hw, srcHw) } Else { MemOp(False, srcHw, 29, SpillDisp(nLocals, vs)) }
+	}
+
+	CompileFunc (fn As Link As IrFunc) {
+		Set ra As IrRegAlloc
+		ra.Allocate(fn)
+		TotalVregs += fn.NextReg
+		Set fnHasTry As Boolean = False
+		For (bt As IrBlock In fn.Blocks) {
+			For (it As IrInst In bt.Insts) {
+				If (it.Op == IrOp.TryBegin Or it.Op == IrOp.TryEnd Or it.Op == IrOp.Catch) fnHasTry = True
+			}
+		}
+		CurNoHw = fnHasTry
+		Set usedCallee As Integer = ra.TotalSlots
+		If (CurNoHw) {
+			usedCallee = 5
+		} Else If (usedCallee > 5) {
+			usedCallee = 5
+		}
+		Set spills As Integer = 0
+		If (CurNoHw) {
+			spills = ra.TotalSlots
+		} Else If (ra.TotalSlots > 5) {
+			spills = ra.TotalSlots - 5
+		}
+		TotalHwRegs += usedCallee
+		TotalSpills += spills
+		Set nLocals As Integer = fn.NextSlot
+		CurUsedCallee = usedCallee
+		CurFnLabel = fn.Name
+		CurFrameBytes = ((8 * (5 + nLocals + spills) + 15) / 16) * 16
+
+		Set curStartOffsetA As Integer = Data.Count()
+		FnLabels.Add(fn.Name)
+		Set dNameA As String = fn.Name
+		If (fn.ClassName != "") dNameA = fn.ClassName + "." + fn.Name
+		FnNames.Add(dNameA)
+		FnStarts.Add(curStartOffsetA)
+		Set fFileIdA As Integer = fn.FileId
+		If (fFileIdA < 1) fFileIdA = 1
+		Set fLineA As Integer = fn.Line
+		If (fLineA < 1) fLineA = 1
+		FnFiles.Add(fFileIdA)
+		FnLines.Add(fLineA)
+		FnNParams.Add(fn.ParamNames.Count())
+		FnVarStarts.Add(DbgVarName.Count())
+		For (dviA As Integer In Range(fn.LocalNames.Count())) {
+			DbgVarIsParam.Add(fn.LocalIsParam[dviA])
+			DbgVarSlot.Add(fn.LocalSlots[dviA])
+			DbgVarName.Add(fn.LocalNames[dviA])
+			DbgVarType.Add(fn.LocalTypes[dviA])
+			DbgVarFile.Add(fFileIdA)
+			Set dvlA As Integer = fn.LocalLines[dviA]
+			If (dvlA < 1) dvlA = fLineA
+			DbgVarLine.Add(dvlA)
+			DbgVarDisp.Add(LocalDisp(fn.LocalSlots[dviA] As Long))
+		}
+		FnVarCounts.Add(fn.LocalNames.Count())
+		Label(fn.Name)
+		Word(2843738112L + 126L * 32768L + 30L * 1024L + 31L * 32L + 29L)
+		MovSp(29, 31)
+		SubSpImm(CurFrameBytes)
+		For (ci As Integer In Range(usedCallee)) MemOp(False, 19 + ci, 29, -8 * (ci + 1))
+		For (pi As Integer In Range(fn.ParamNames.Count())) {
+			If (pi < 8) {
+				MemOp(False, pi, 29, LocalDisp(pi As Long))
+			} Else {
+				MemOp(True, 9, 29, 16 + 8 * (pi - 8))
+				MemOp(False, 9, 29, LocalDisp(pi As Long))
+			}
+		}
+
+		Set useCnt As List As Integer
+		For (ui As Integer In Range(fn.NextReg)) useCnt.Add(0)
+		For (bu As IrBlock In fn.Blocks) {
+			For (iu As IrInst In bu.Insts) {
+				If (iu.Src1 >= 0 And iu.Src1 < useCnt.Count()) useCnt[iu.Src1] = useCnt[iu.Src1] + 1
+				If (iu.Src2 >= 0 And iu.Src2 < useCnt.Count()) useCnt[iu.Src2] = useCnt[iu.Src2] + 1
+				For (au As Integer In iu.Args) {
+					If (au >= 0 And au < useCnt.Count()) useCnt[au] = useCnt[au] + 1
+				}
+			}
+		}
+		Set lastLine As Integer = -1
+		Set lastFile As Integer = -1
+		Set emitSpA As Boolean = UseRealRuntime And HasGcAlloc And fn.Name != "__v2_statics" And Not fn.Name.StartsWith("AlMemory_") And Not fn.Name.StartsWith("AlThread") And Not fn.Name.StartsWith("AlLinux_") And Not fn.Name.StartsWith("AlWindows_") And Not fn.Name.StartsWith("AlDarwin_") And Not fn.Name.StartsWith("AlHeap_") And Not fn.Name.StartsWith("AlOsPage_") And Not fn.Name.StartsWith("v2_") And Not fn.Name.StartsWith("dr_")
+		Set spLoopHdrA As Map As String And Boolean
+		If (emitSpA) {
+			LoadSym(10, "g_gc_park_req")
+			Word(3019898880L + 2L * 32L + 10L)
+			Bl("al_safepoint")
+			Set seenBlkA As Map As String And Boolean
+			For (sbA As IrBlock In fn.Blocks) {
+				seenBlkA[sbA.Label] = True
+				For (siSpA As IrInst In sbA.Insts) {
+					If ((siSpA.Op == IrOp.Jmp Or siSpA.Op == IrOp.BrZero Or siSpA.Op == IrOp.BrNonZero) And seenBlkA.Has(siSpA.Sym)) spLoopHdrA[siSpA.Sym] = True
+				}
+			}
+		}
+
+		For (b As IrBlock In fn.Blocks) {
+			Label(CurFnLabel + ":" + b.Label)
+			If (emitSpA And spLoopHdrA.Has(b.Label)) {
+				LoadSym(10, "g_gc_park_req")
+				Word(3019898880L + 2L * 32L + 10L)
+				Bl("al_safepoint")
+			}
+			Set ii As Integer = 0
+			While (ii < b.Insts.Count()) {
+				Set inst As IrInst = b.Insts[ii]
+				ii += 1
+				Set instFileA As Integer = inst.FileId
+				If (instFileA < 1) instFileA = 1
+				If (inst.Line > 0 And (inst.Line != lastLine Or instFileA != lastFile)) {
+					LinePos.Add(Data.Count())
+					LineFile.Add(instFileA)
+					LineNum.Add(inst.Line)
+					lastLine = inst.Line
+					lastFile = instFileA
+				}
+				EmittedInsts += 1
+				Set op As IrOp = inst.Op
+				If ((op == IrOp.Eq Or op == IrOp.Ne Or op == IrOp.Lt Or op == IrOp.Le Or op == IrOp.Gt Or op == IrOp.Ge) And inst.Dst >= 0 And inst.Dst < useCnt.Count() And useCnt[inst.Dst] == 1 And ii < b.Insts.Count()) {
+					Set nx As IrInst = b.Insts[ii]
+					If ((nx.Op == IrOp.BrZero Or nx.Op == IrOp.BrNonZero) And nx.Src1 == inst.Dst) {
+						Set fccA As Integer = 0
+						If (op == IrOp.Ne) fccA = 1
+						If (op == IrOp.Lt) fccA = 11
+						If (op == IrOp.Le) fccA = 13
+						If (op == IrOp.Gt) fccA = 12
+						If (op == IrOp.Ge) fccA = 10
+						If (nx.Op == IrOp.BrZero) fccA = Bits.Xor(fccA, 1)
+						Set fc1A As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						Set fc2A As Integer = ReadV(10, ra, nLocals, inst.Src2)
+						Rrr(3942645760L, 31, fc1A, fc2A)
+						Bcond(fccA, CurFnLabel + ":" + nx.Sym)
+						ii += 1
+						Continue
+					}
+				}
+				If (op == IrOp.Const And inst.Dst >= 0 And inst.Dst < useCnt.Count() And useCnt[inst.Dst] == 1 And inst.Imm >= 0L And inst.Imm <= 4095L And ii < b.Insts.Count()) {
+					Set nxA As IrInst = b.Insts[ii]
+					If ((nxA.Op == IrOp.Add Or nxA.Op == IrOp.Sub) And nxA.Dst >= 0 And nxA.Src2 == inst.Dst And nxA.Src1 >= 0 And nxA.Src1 != inst.Dst And (FastModeFlag Or nxA.Dst >= fn.RegTypes.Count() Or fn.RegTypes[nxA.Dst] != "Integer")) {
+						Set ar1A As Integer = ReadV(9, ra, nLocals, nxA.Src1)
+						Set adAA As Integer = HwOf(ra.SlotOf[nxA.Dst])
+						If (adAA < 0) adAA = 9
+						Set baseImm As Long = 2432696320L
+						If (nxA.Op == IrOp.Sub) baseImm = 3506438144L
+						Rri(baseImm, adAA, ar1A, inst.Imm As Integer)
+						If (HwOf(ra.SlotOf[nxA.Dst]) < 0) StoreV(ra, nLocals, nxA.Dst, adAA)
+						ii += 1
+						Continue
+					}
+				}
+				If (op == IrOp.Const And inst.Dst >= 0) {
+					Set dHw As Integer = HwOf(ra.SlotOf[inst.Dst])
+					If (dHw >= 0) { MovImm(dHw, inst.Imm) } Else { MovImm(9, inst.Imm)
+						StoreV(ra, nLocals, inst.Dst, 9) }
+				} Else If (op == IrOp.Copy And inst.Dst >= 0 And inst.Src1 >= 0) {
+					Set sr As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					StoreV(ra, nLocals, inst.Dst, sr)
+				} Else If (op == IrOp.LoadLocal And inst.Dst >= 0) {
+					Set dL As Integer = HwOf(ra.SlotOf[inst.Dst])
+					If (dL >= 0) { MemOp(True, dL, 29, LocalDisp(inst.Imm)) } Else { MemOp(True, 9, 29, LocalDisp(inst.Imm))
+						StoreV(ra, nLocals, inst.Dst, 9) }
+				} Else If (op == IrOp.StoreLocal And inst.Src1 >= 0) {
+					Set sL As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MemOp(False, sL, 29, LocalDisp(inst.Imm))
+				} Else If (op == IrOp.Add Or op == IrOp.Sub Or op == IrOp.Mul Or op == IrOp.Div Or op == IrOp.And Or op == IrOp.Or Or op == IrOp.Xor) {
+					Set r1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set r2 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					Set dst As Integer = HwOf(ra.SlotOf[inst.Dst])
+					If (dst < 0) dst = 9
+					Set ovf32A As Boolean = Not FastModeFlag And (op == IrOp.Add Or op == IrOp.Sub Or op == IrOp.Mul) And inst.Dst >= 0 And inst.Dst < fn.RegTypes.Count() And fn.RegTypes[inst.Dst] == "Integer"
+					If (ovf32A And (op == IrOp.Add Or op == IrOp.Sub)) {
+						HasOverflowCheck = True
+						Set baseO As Long = 721420288L
+						If (op == IrOp.Sub) baseO = 1795162112L
+						Rrr(baseO, dst, r1, r2)
+						BcondFar(6, "__v2_ovf")
+						Word(2470446080L + (dst As Long) * 32L + (dst As Long))
+						If (HwOf(ra.SlotOf[inst.Dst]) < 0) StoreV(ra, nLocals, inst.Dst, dst)
+					} Else If (ovf32A And op == IrOp.Mul) {
+						HasOverflowCheck = True
+						Word(2602597376L + (r2 As Long) * 65536L + 31L * 1024L + (r1 As Long) * 32L + 11L)
+						Word(2470446080L + 11L * 32L + 12L)
+						Rrr(3942645760L, 31, 11, 12)
+						BcondFar(1, "__v2_ovf")
+						Mov(dst, 12)
+						If (HwOf(ra.SlotOf[inst.Dst]) < 0) StoreV(ra, nLocals, inst.Dst, dst)
+					} Else {
+						Set base As Long = 2332033024L
+						If (op == IrOp.Sub) base = 3405774848L
+						If (op == IrOp.Mul) base = 2600500224L
+						If (op == IrOp.Div) base = 2596277248L
+						If (op == IrOp.And) base = 2315255808L
+						If (op == IrOp.Or) base = 2852126720L
+						If (op == IrOp.Xor) base = 3388997632L
+						If (op == IrOp.Div And Not FastModeFlag) {
+							Set dzOkA As String = CurFnLabel + ":dz_" + EmittedInsts As String
+							Cbnz(r2, dzOkA)
+							HasExceptions = True
+							If (PortedRt.Has("rt_fail")) {
+								MovImm(0, 2L)
+								Bl(PortedRt["rt_fail"])
+							} Else {
+								B("__throw")
+							}
+							Label(dzOkA)
+							Set dNoOvfA As String = CurFnLabel + ":dno_" + EmittedInsts As String
+							MovImm(11, -1L)
+							Rrr(3942645760L, 31, r2, 11)
+							Bcond(1, dNoOvfA)
+							HasOverflowCheck = True
+							MovImm(11, -9223372036854775807L - 1L)
+							Rrr(3942645760L, 31, r1, 11)
+							BcondFar(0, "__v2_ovf")
+							If (inst.Dst >= 0 And inst.Dst < fn.RegTypes.Count() And fn.RegTypes[inst.Dst] == "Integer") {
+								MovImm(11, -2147483648L)
+								Rrr(3942645760L, 31, r1, 11)
+								BcondFar(0, "__v2_ovf")
+							}
+							Label(dNoOvfA)
+						}
+						Rrr(base, dst, r1, r2)
+						If (HwOf(ra.SlotOf[inst.Dst]) < 0) StoreV(ra, nLocals, inst.Dst, dst)
+					}
+				} Else If (op == IrOp.Mod) {
+					Set m1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set m2 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					If (Not FastModeFlag) {
+						Set mzOkA As String = CurFnLabel + ":dz_" + EmittedInsts As String
+						Cbnz(m2, mzOkA)
+						HasExceptions = True
+						If (PortedRt.Has("rt_fail")) {
+							MovImm(0, 2L)
+							Bl(PortedRt["rt_fail"])
+						} Else {
+							B("__throw")
+						}
+						Label(mzOkA)
+					}
+					Rrr(2596277248L, 11, m1, m2)
+					Word(2600501248L + (m2 As Long) * 65536L + (m1 As Long) * 1024L + 11L * 32L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Neg) {
+					Set ng As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					If (Not FastModeFlag And inst.Dst >= 0 And inst.Dst < fn.RegTypes.Count() And fn.RegTypes[inst.Dst] == "Integer") {
+						HasOverflowCheck = True
+						Rrr(1795162112L, 9, 31, ng)
+						BcondFar(6, "__v2_ovf")
+						Word(2470446080L + 9L * 32L + 9L)
+					} Else {
+						Rrr(3405774848L, 9, 31, ng)
+					}
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.BitNot) {
+					Set bn As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Rrr(2854223872L, 9, 31, bn)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Not) {
+					Set nt As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MovImm(10, 1L)
+					Rrr(3388997632L, 9, nt, 10)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Shl Or op == IrOp.Shr) {
+					Set sh1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set sh2 As Integer = 10
+					If (inst.Src2 < 0) { MovImm(10, inst.Imm) } Else { sh2 = ReadV(10, ra, nLocals, inst.Src2) }
+					Set sbase As Long = 2596282368L
+					If (op == IrOp.Shr) sbase = 2596284416L
+					Rrr(sbase, 9, sh1, sh2)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Eq Or op == IrOp.Ne Or op == IrOp.Lt Or op == IrOp.Le Or op == IrOp.Gt Or op == IrOp.Ge) {
+					Set cc As Integer = 0
+					If (op == IrOp.Ne) cc = 1
+					If (op == IrOp.Lt) cc = 11
+					If (op == IrOp.Le) cc = 13
+					If (op == IrOp.Gt) cc = 12
+					If (op == IrOp.Ge) cc = 10
+					Set c1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set c2 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					Rrr(3942645760L, 31, c1, c2)
+					Cset(9, cc)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Jmp) {
+					B(CurFnLabel + ":" + inst.Sym)
+				} Else If (op == IrOp.BrZero) {
+					Set zr As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Cbz(zr, CurFnLabel + ":" + inst.Sym)
+				} Else If (op == IrOp.BrNonZero) {
+					Set nzr As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Cbnz(nzr, CurFnLabel + ":" + inst.Sym)
+				} Else If (op == IrOp.ConstStr And inst.Dst >= 0) {
+					If (inst.Sym == "g_embed") UsesEmbed = True
+					If (inst.Sym == "g_assets") UsesAssets = True
+					LeaSym(9, inst.Sym)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.ConstFloat And inst.Dst >= 0) {
+					LoadSym(9, inst.Sym)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.LoadGlobal And inst.Dst >= 0) {
+					LoadSym(9, inst.Sym)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.StoreGlobal And inst.Src1 >= 0) {
+					Set sg As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					StoreSym(sg, inst.Sym)
+				} Else If (op == IrOp.LoadField And inst.Dst >= 0) {
+					Set fb As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MemOp(True, 9, fb, inst.Imm As Integer)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.StoreField And inst.Src1 >= 0 And inst.Src2 >= 0) {
+					Set sfb As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set sfv As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					MemOp(False, sfv, sfb, inst.Imm As Integer)
+				} Else If ((op == IrOp.NewObj Or op == IrOp.NewObjGc) And inst.Dst >= 0) {
+					Set alSym As String = AllocGcLabel
+					If (op == IrOp.NewObj And MemModeFlag == "own" And AllocOwnLabel != "") alSym = AllocOwnLabel
+					If (op == IrOp.NewObj And MemModeFlag == "arena" And AllocArenaLabel != "") alSym = AllocArenaLabel
+					If (alSym == "") {
+						alSym = "al_v2_alloc"
+						NeedsBumpAlloc = True
+					}
+					MovImm(0, inst.Imm)
+					Bl(alSym)
+					If (inst.Sym != "") {
+						LeaSym(10, inst.Sym)
+						MemOp(False, 10, 0, 0)
+					}
+					StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.AllocGc Or op == IrOp.AllocNoScan Or op == IrOp.AllocOwn) {
+					Set memSym As String = AllocGcLabel
+					If (op == IrOp.AllocNoScan And AllocNoScanLabel != "") memSym = AllocNoScanLabel
+					If (op == IrOp.AllocOwn And AllocOwnLabel != "") memSym = AllocOwnLabel
+					If (MemModeFlag == "arena" And AllocArenaLabel != "") memSym = AllocArenaLabel
+					If (memSym == "") {
+						memSym = "al_v2_alloc"
+						NeedsBumpAlloc = True
+					}
+					Set szA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Mov(0, szA)
+					Bl(memSym)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.FreeOwn) {
+					If (FreeOwnLabel != "" And inst.Src1 >= 0) {
+						Set frA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						Mov(0, frA)
+						Bl(FreeOwnLabel)
+					}
+				} Else If (op == IrOp.MemFence) {
+					Word(3573758879L)
+				} Else If (op == IrOp.CpuPause) {
+					Word(3573751871L)
+				} Else If (op == IrOp.FSqrt) {
+					Set sq1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Word(2657550336L + (sq1 As Long) * 32L)
+					Word(509722624L)
+					Word(2657484800L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.Syscall) {
+					Set sysRegsA As List As Integer = [8, 0, 1, 2, 3, 4, 5]
+					For (sriA As Integer In Range(inst.Args.Count())) {
+						If (sriA < 7) {
+							Set svA As Integer = ReadV(9, ra, nLocals, inst.Args[sriA])
+							Mov(sysRegsA[sriA], svA)
+						}
+					}
+					Word(3556769793L)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.Load8) {
+					Set bAddr8 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MemOp8(True, 10, bAddr8, inst.Imm As Integer)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.Load16) {
+					Set bAddr16 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MemOp16(True, 10, bAddr16, inst.Imm As Integer)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.Load32) {
+					Set bAddr32 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set d32A As Integer = inst.Imm As Integer
+					If (d32A >= 0 And d32A % 4 == 0 And d32A < 16384) {
+						Word(3107979264L + ((d32A / 4) As Long) * 1024L + (bAddr32 As Long) * 32L + 10L)
+					} Else {
+						MovImm(16, inst.Imm)
+						Rrr(2332033024L, 16, bAddr32, 16)
+						Word(3107979264L + 16L * 32L + 10L)
+					}
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.Load32S) {
+					Set bAddr32s As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set d32sA As Integer = inst.Imm As Integer
+					If (d32sA >= 0 And d32sA % 4 == 0 And d32sA < 16384) {
+						Word(3112173568L + ((d32sA / 4) As Long) * 1024L + (bAddr32s As Long) * 32L + 10L)
+					} Else {
+						MovImm(16, inst.Imm)
+						Rrr(2332033024L, 16, bAddr32s, 16)
+						Word(3112173568L + 16L * 32L + 10L)
+					}
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.Load64) {
+					Set bAddr64 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MemOp(True, 10, bAddr64, inst.Imm As Integer)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.Store8) {
+					Set sbA8 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set svA8 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					MemOp8(False, svA8, sbA8, inst.Imm As Integer)
+				} Else If (op == IrOp.Store16) {
+					Set sbA16 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set svA16 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					MemOp16(False, svA16, sbA16, inst.Imm As Integer)
+				} Else If (op == IrOp.Store32) {
+					Set sbA32 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set svA32 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					Set sd32A As Integer = inst.Imm As Integer
+					If (sd32A >= 0 And sd32A % 4 == 0 And sd32A < 16384) {
+						Word(3103784960L + ((sd32A / 4) As Long) * 1024L + (sbA32 As Long) * 32L + (svA32 As Long))
+					} Else {
+						MovImm(16, inst.Imm)
+						Rrr(2332033024L, 16, sbA32, 16)
+						Word(3103784960L + 16L * 32L + (svA32 As Long))
+					}
+				} Else If (op == IrOp.Store64) {
+					Set sbA64 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set svA64 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					MemOp(False, svA64, sbA64, inst.Imm As Integer)
+				} Else If (op == IrOp.AtomicCas64) {
+					Set rCasAddr As Integer = ReadV(9, ra, nLocals, inst.Args[0])
+					Set rCasExp As Integer = ReadV(10, ra, nLocals, inst.Args[1])
+					Set rCasDes As Integer = ReadV(11, ra, nLocals, inst.Args[2])
+					Set loopCas As String = CurFnLabel + ":cas_lp_" + EmittedInsts As String
+					Set doneCas As String = CurFnLabel + ":cas_dn_" + EmittedInsts As String
+					Label(loopCas)
+					Word(3361733632L + (rCasAddr As Long) * 32L + 12L)
+					Rrr(3942645760L, 31, 12, rCasExp)
+					Bcond(1, doneCas)
+					Word(3355507712L + 13L * 65536L + (rCasAddr As Long) * 32L + (rCasDes As Long))
+					Cbnz(13, loopCas)
+					Label(doneCas)
+					StoreV(ra, nLocals, inst.Dst, 12)
+				} Else If (op == IrOp.FAdd Or op == IrOp.FSub Or op == IrOp.FMul Or op == IrOp.FDiv) {
+					Set f1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set f2 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					Word(2657550336L + (f1 As Long) * 32L + 0L)
+					Word(2657550336L + (f2 As Long) * 32L + 1L)
+					Set fbase As Long = 509618176L
+					If (op == IrOp.FSub) fbase = 509622272L
+					If (op == IrOp.FMul) fbase = 509609984L
+					If (op == IrOp.FDiv) fbase = 509614080L
+					Rrr(fbase, 0, 0, 1)
+					Word(2657484800L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.FNeg) {
+					Set fn1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					MovImm(10, -9223372036854775807L - 1L)
+					Rrr(3388997632L, 9, fn1, 10)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.FEq Or op == IrOp.FNe Or op == IrOp.FLt Or op == IrOp.FLe Or op == IrOp.FGt Or op == IrOp.FGe) {
+					Set fc1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Set fc2 As Integer = ReadV(10, ra, nLocals, inst.Src2)
+					Word(2657550336L + (fc1 As Long) * 32L + 0L)
+					Word(2657550336L + (fc2 As Long) * 32L + 1L)
+					Word(509616128L + 1L * 65536L + 0L * 32L)
+					Set fcc As Integer = 0
+					If (op == IrOp.FLt) fcc = 4
+					If (op == IrOp.FLe) fcc = 9
+					If (op == IrOp.FGt) fcc = 12
+					If (op == IrOp.FGe) fcc = 10
+					If (op == IrOp.FNe) fcc = 1
+					Cset(9, fcc)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.I2D) {
+					Set i1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Word(2657222656L + (i1 As Long) * 32L)
+					Word(2657484800L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.D2I) {
+					Set d1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Word(2657550336L + (d1 As Long) * 32L)
+					Word(2658664448L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.F2F) {
+					Set ff1 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Word(2657550336L + (ff1 As Long) * 32L)
+					Word(509755392L)
+					Word(505593856L)
+					Word(2657484800L + 9L)
+					StoreV(ra, nLocals, inst.Dst, 9)
+				} Else If (op == IrOp.TryBegin) {
+					HasExceptions = True
+					MovSp(14, 31)
+					SubSpImm(32)
+					If (UseRealRuntime) {
+						Bl("al_handler_slot")
+						MemOp(True, 9, 11, 0)
+					} Else {
+						LoadSym(9, "g_handlers")
+					}
+					MemOp(False, 9, 31, 0)
+					MemOp(False, 14, 31, 8)
+					MemOp(False, 29, 31, 16)
+					Adr(10, CurFnLabel + ":" + inst.Sym)
+					MemOp(False, 10, 31, 24)
+					MovSp(12, 31)
+					If (UseRealRuntime) {
+						MemOp(False, 12, 11, 0)
+					} Else {
+						StoreSym(12, "g_handlers")
+					}
+				} Else If (op == IrOp.TryEnd) {
+					If (UseRealRuntime) {
+						Bl("al_handler_slot")
+						MemOp(True, 9, 31, 0)
+						MemOp(False, 9, 11, 0)
+					} Else {
+						MemOp(True, 9, 31, 0)
+						StoreSym(9, "g_handlers")
+					}
+					AddSpImm(32)
+				} Else If (op == IrOp.Catch) {
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.Throw) {
+					HasExceptions = True
+					If (inst.Src1 >= 0) {
+						Set thr As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						Mov(0, thr)
+					}
+					B("__throw")
+				} Else If (op == IrOp.IsA) {
+					Set isaPfx As String = CurFnLabel + ":isa_" + EmittedInsts As String
+					Set objRA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Mov(10, objRA)
+					If (inst.Imm < 0L) {
+						Cbz(10, isaPfx + ":no")
+						MemOp(True, 10, 10, 0)
+						MemOp(True, 10, 10, inst.Imm As Integer)
+						Cbz(10, isaPfx + ":no")
+						MovImm(9, 1L)
+						B(isaPfx + ":dn")
+						Label(isaPfx + ":no")
+						MovImm(9, 0L)
+						Label(isaPfx + ":dn")
+						StoreV(ra, nLocals, inst.Dst, 9)
+					} Else {
+						Set tDescA As String = inst.Sym
+						If (tDescA == "") tDescA = "D_" + inst.TypeName
+						LeaSym(11, tDescA)
+						Cbz(10, isaPfx + ":no")
+						MemOp(True, 10, 10, 0)
+						Label(isaPfx + ":top")
+						Cbz(10, isaPfx + ":no")
+						Rrr(3942645760L, 31, 10, 11)
+						Bcond(0, isaPfx + ":yes")
+						MemOp(True, 10, 10, 0)
+						B(isaPfx + ":top")
+						Label(isaPfx + ":yes")
+						MovImm(9, 1L)
+						B(isaPfx + ":dn")
+						Label(isaPfx + ":no")
+						MovImm(9, 0L)
+						Label(isaPfx + ":dn")
+						StoreV(ra, nLocals, inst.Dst, 9)
+					}
+				} Else If (op == IrOp.Cast) {
+					If (inst.Sym != "") {
+						Set csPfxA As String = CurFnLabel + ":cst_" + EmittedInsts As String
+						Set csRA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						Mov(10, csRA)
+						LeaSym(11, inst.Sym)
+						Cbz(10, csPfxA + ":ok")
+						MemOp(True, 12, 10, 0)
+						Label(csPfxA + ":top")
+						Cbz(12, csPfxA + ":bad")
+						Rrr(3942645760L, 31, 12, 11)
+						Bcond(0, csPfxA + ":ok")
+						MemOp(True, 12, 12, 0)
+						B(csPfxA + ":top")
+						Label(csPfxA + ":bad")
+						HasExceptions = True
+						If (PortedRt.Has("rt_fail")) {
+							MovImm(0, 5L)
+							Bl(PortedRt["rt_fail"])
+						} Else {
+							B("__throw")
+						}
+						Label(csPfxA + ":ok")
+						StoreV(ra, nLocals, inst.Dst, 10)
+					} Else {
+						Set cvRA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						StoreV(ra, nLocals, inst.Dst, cvRA)
+					}
+				} Else If (op == IrOp.Unwrap) {
+					Set uwPfxA As String = CurFnLabel + ":uw_" + EmittedInsts As String
+					Set uwRA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Mov(10, uwRA)
+					Cbnz(10, uwPfxA + ":ok")
+					HasExceptions = True
+					If (PortedRt.Has("rt_fail")) {
+						MovImm(0, 3L)
+						Bl(PortedRt["rt_fail"])
+					} Else {
+						B("__throw")
+					}
+					Label(uwPfxA + ":ok")
+					If (inst.Imm == 1L) MemOp(True, 10, 10, 8)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.DynSym) {
+					UsesDyn = True
+					Set dIdxA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					LeaSym(10, "g_dynsym")
+					LslImm(11, dIdxA, 3)
+					Rrr(2332033024L, 10, 10, 11)
+					MemOp(True, 10, 10, 0)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.WinImport) {
+					Set wIdxA As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					LeaSym(10, "g_imp")
+					LslImm(11, wIdxA, 3)
+					Rrr(2332033024L, 10, 10, 11)
+					MemOp(True, 10, 10, 0)
+					StoreV(ra, nLocals, inst.Dst, 10)
+				} Else If (op == IrOp.CCall Or op == IrOp.WinCall) {
+					If (op == IrOp.CCall) UsesDyn = True
+					Set fnCcA As Integer = ReadV(10, ra, nLocals, inst.Args[0])
+					Mov(12, fnCcA)
+					Set nCcA64 As Integer = inst.Args.Count() - 1
+					Set regLimitC As Integer = 8
+					If (Darwin And op == IrOp.CCall And inst.Imm > 0L) {
+						Set fxC As Integer = (inst.Imm - 1L) As Integer
+						If (fxC < regLimitC) regLimitC = fxC
+					}
+					Set stkCcA As Integer = 0
+					If (nCcA64 > regLimitC) {
+						stkCcA = (((nCcA64 - regLimitC) * 8 + 15) / 16) * 16
+						SubSpImm(stkCcA)
+						For (eiC As Integer In Range(regLimitC, nCcA64)) {
+							Set evC As Integer = ReadV(9, ra, nLocals, inst.Args[eiC + 1])
+							MemOp(False, evC, 31, 8 * (eiC - regLimitC))
+						}
+					}
+					For (riC As Integer In Range(nCcA64)) {
+						If (riC < regLimitC) {
+							Set rvC As Integer = ReadV(9, ra, nLocals, inst.Args[riC + 1])
+							Mov(riC, rvC)
+						}
+					}
+					BlrReg(12)
+					If (stkCcA > 0) AddSpImm(stkCcA)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.NewList) {
+					Set lnSymA As String = RtSym("rt_list_new", "al_v2_list_new")
+					If (inst.Sym == "gc" And PortedRt.Has("rt_list_new_gc")) lnSymA = PortedRt["rt_list_new_gc"]
+					Set laSymA As String = RtSym("rt_list_add", "al_v2_list_add")
+					If (lnSymA == "al_v2_list_new") { NeedsV2List = True
+						NeedsBumpAlloc = True }
+					Bl(lnSymA)
+					If (inst.Args.Count() > 0) {
+						StpPre(0, 1, 31, -2)
+						For (nlA As Integer In inst.Args) {
+							Set nlAv As Integer = ReadV(9, ra, nLocals, nlA)
+							Mov(1, nlAv)
+							MemOp(True, 0, 31, 0)
+							Bl(laSymA)
+						}
+						LdpPost(0, 1, 31, 2)
+					}
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.IndexGet) {
+					Set lgSymA As String = RtSym("rt_list_get", "al_v2_list_get")
+					If (lgSymA == "al_v2_list_get") { NeedsV2List = True
+						NeedsBumpAlloc = True }
+					Set ig0 As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Mov(0, ig0)
+					Set ig1 As Integer = ReadV(9, ra, nLocals, inst.Src2)
+					Mov(1, ig1)
+					Bl(lgSymA)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.IndexSet) {
+					Set lsSymA As String = RtSym("rt_list_set", "al_v2_list_set")
+					If (lsSymA == "al_v2_list_set") { NeedsV2List = True
+						NeedsBumpAlloc = True }
+					Set is0 As Integer = ReadV(9, ra, nLocals, inst.Args[0])
+					Mov(0, is0)
+					Set is1 As Integer = ReadV(9, ra, nLocals, inst.Args[1])
+					Mov(1, is1)
+					Set is2 As Integer = ReadV(9, ra, nLocals, inst.Args[2])
+					Mov(2, is2)
+					Bl(lsSymA)
+				} Else If (op == IrOp.NewMap) {
+					Set mnSymA As String = RtSym("rt_map_new", "al_v2_map_new")
+					If (inst.Sym == "gc" And PortedRt.Has("rt_map_new_gc")) mnSymA = PortedRt["rt_map_new_gc"]
+					Set mpSymA As String = RtSym("rt_map_put", "al_v2_map_put")
+					If (mnSymA == "al_v2_map_new") { NeedsV2Map = True
+						NeedsBumpAlloc = True }
+					MovImm(0, inst.Imm)
+					Bl(mnSymA)
+					If (inst.Args.Count() >= 2) {
+						StpPre(0, 1, 31, -2)
+						Set pmiA As Integer = 0
+						While (pmiA + 1 < inst.Args.Count()) {
+							Set mkR As Integer = ReadV(9, ra, nLocals, inst.Args[pmiA])
+							Mov(1, mkR)
+							Set mvR As Integer = ReadV(10, ra, nLocals, inst.Args[pmiA + 1])
+							Mov(2, mvR)
+							MemOp(True, 0, 31, 0)
+							Bl(mpSymA)
+							pmiA += 2
+						}
+						LdpPost(0, 1, 31, 2)
+					}
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.Closure) {
+					Set alSymCA As String = AllocGcLabel
+					Set isOwnCloA As Boolean = inst.Imm != 1L And MemModeFlag == "own"
+					If (isOwnCloA And AllocOwnLabel != "") alSymCA = AllocOwnLabel
+					If (inst.Imm != 1L And MemModeFlag == "arena" And AllocArenaLabel != "") alSymCA = AllocArenaLabel
+					If (alSymCA == "") {
+						alSymCA = "al_v2_alloc"
+						NeedsBumpAlloc = True
+					}
+					Set cloSzA As Long = 16L
+					If (isOwnCloA) cloSzA = 24L
+					MovImm(0, cloSzA)
+					Bl(alSymCA)
+					LeaSym(10, inst.Sym)
+					MemOp(False, 10, 0, 0)
+					If (inst.Src1 >= 0) {
+						Set envVA As Integer = ReadV(10, ra, nLocals, inst.Src1)
+						MemOp(False, envVA, 0, 8)
+					} Else {
+						MemOp(False, 31, 0, 8)
+					}
+					If (isOwnCloA) {
+						MovImm(10, 1L)
+						MemOp(False, 10, 0, 16)
+					}
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.CallDtor) {
+					Set dtR As Integer = ReadV(9, ra, nLocals, inst.Src1)
+					Mov(0, dtR)
+					Set dtSkipA As String = CurFnLabel + ":dts_" + EmittedInsts As String
+					Cbz(0, dtSkipA)
+					MemOp(True, 9, 0, 0)
+					MemOp(True, 9, 9, 16)
+					Cbz(9, dtSkipA)
+					BlrReg(9)
+					Label(dtSkipA)
+				} Else If (op == IrOp.CallVirt) {
+					Set nArgsV As Integer = inst.Args.Count()
+					Set stkV As Integer = 0
+					If (nArgsV > 8) {
+						stkV = (((nArgsV - 8) * 8 + 15) / 16) * 16
+						SubSpImm(stkV)
+						For (vaiE As Integer In Range(8, nArgsV)) {
+							Set vavE As Integer = ReadV(9, ra, nLocals, inst.Args[vaiE])
+							MemOp(False, vavE, 31, 8 * (vaiE - 8))
+						}
+					}
+					For (vai As Integer In Range(nArgsV)) {
+						If (vai < 8) {
+							Set vav As Integer = ReadV(9, ra, nLocals, inst.Args[vai])
+							Mov(vai, vav)
+						}
+					}
+					MemOp(True, 9, 0, 0)
+					If (inst.Imm >= 0L) {
+						MemOp(True, 9, 9, 24 + 8 * (inst.Imm As Integer))
+					} Else {
+						MemOp(True, 9, 9, 8 * (inst.Imm As Integer))
+					}
+					Word(3594452992L + 9L * 32L)
+					If (stkV > 0) AddSpImm(stkV)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.CallInd) {
+					Set fnPtrR As Integer = ReadV(10, ra, nLocals, inst.Src1)
+					Mov(11, fnPtrR)
+					Set nArgsI As Integer = inst.Args.Count()
+					Set stkI As Integer = 0
+					If (nArgsI > 8) {
+						stkI = (((nArgsI - 8) * 8 + 15) / 16) * 16
+						SubSpImm(stkI)
+						For (iaiE As Integer In Range(8, nArgsI)) {
+							Set iavE As Integer = ReadV(9, ra, nLocals, inst.Args[iaiE])
+							MemOp(False, iavE, 31, 8 * (iaiE - 8))
+						}
+					}
+					For (iai As Integer In Range(nArgsI)) {
+						If (iai < 8) {
+							Set iav As Integer = ReadV(9, ra, nLocals, inst.Args[iai])
+							Mov(iai, iav)
+						}
+					}
+					MemOp(True, 9, 11, 0)
+					MemOp(True, 9, 9, 24)
+					Word(3594452992L + 9L * 32L)
+					If (stkI > 0) AddSpImm(stkI)
+					If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+				} Else If (op == IrOp.CallRt Or op == IrOp.Call) {
+					If (op == IrOp.Call And inst.Sym == "Range" And inst.Args.Count() == 1) {
+						Set rng As Integer = ReadV(9, ra, nLocals, inst.Args[0])
+						StoreV(ra, nLocals, inst.Dst, rng)
+					} Else If (op == IrOp.CallRt And inst.Sym == "rt_str_len" And inst.Args.Count() == 1) {
+						Set slBaseA As Integer = ReadV(9, ra, nLocals, inst.Args[0])
+						MemOp(True, 9, slBaseA, 0)
+						If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 9)
+					} Else {
+						Set nArgsC As Integer = inst.Args.Count()
+						Set stkC As Integer = 0
+						If (nArgsC > 8) {
+							stkC = (((nArgsC - 8) * 8 + 15) / 16) * 16
+							SubSpImm(stkC)
+							For (aiE As Integer In Range(8, nArgsC)) {
+								Set avE As Integer = ReadV(9, ra, nLocals, inst.Args[aiE])
+								MemOp(False, avE, 31, 8 * (aiE - 8))
+							}
+						}
+						For (ai As Integer In Range(nArgsC)) {
+							If (ai < 8) {
+								Set av As Integer = ReadV(9, ra, nLocals, inst.Args[ai])
+								Mov(ai, av)
+							}
+						}
+						Set rtSymA As String = inst.Sym
+						If (op == IrOp.CallRt) {
+							If (PortedRt.Has(rtSymA)) {
+								rtSymA = PortedRt[rtSymA]
+							} Else If (rtSymA == "rt_list_new") { rtSymA = "al_v2_list_new"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_list_add") { rtSymA = "al_v2_list_add"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_list_get") { rtSymA = "al_v2_list_get"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_list_set") { rtSymA = "al_v2_list_set"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_list_clear") { rtSymA = "al_v2_list_clear"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_list_remove_at") { rtSymA = "al_v2_list_rem"
+								NeedsV2List = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_map_new") { rtSymA = "al_v2_map_new"
+								NeedsV2Map = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_map_put") { rtSymA = "al_v2_map_put"
+								NeedsV2Map = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_map_get") { rtSymA = "al_v2_map_get"
+								NeedsV2Map = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_map_has") { rtSymA = "al_v2_map_has"
+								NeedsV2Map = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_map_find") { rtSymA = "al_v2_map_find"
+								NeedsV2Map = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_str_eq") { rtSymA = "al_v2_str_eq"
+								NeedsV2Str = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_str_concat") { rtSymA = "al_v2_str_concat"
+								NeedsV2Str = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_str_from_i64") { rtSymA = "al_v2_str_i64"
+								NeedsV2Str = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_str_from_bool") { rtSymA = "al_v2_str_bool"
+								NeedsV2Str = True
+								NeedsBumpAlloc = True }
+							Else If (rtSymA == "rt_out") { rtSymA = "al_v2_out"
+								NeedsV2Io = True }
+							Else If (rtSymA == "rt_out_line") { rtSymA = "al_v2_out_line"
+								NeedsV2Io = True }
+						}
+						Bl(rtSymA)
+						If (stkC > 0) AddSpImm(stkC)
+						If (inst.Dst >= 0) StoreV(ra, nLocals, inst.Dst, 0)
+					}
+				} Else If (op == IrOp.Ret) {
+					If (inst.Src1 >= 0) {
+						Set rv As Integer = ReadV(9, ra, nLocals, inst.Src1)
+						Mov(0, rv)
+					} Else {
+						MovImm(0, 0L)
+					}
+					For (ri As Integer In Range(CurUsedCallee)) MemOp(True, 19 + ri, 29, -8 * (ri + 1))
+					MovSp(31, 29)
+					Word(2831155200L + 2L * 32768L + 30L * 1024L + 31L * 32L + 29L)
+					Word(3596551104L)
+				}
+			}
+		}
+		FnEnds.Add(Data.Count())
+	}
+
+	CompileModule (mod As Link As IrModule, entryName As String) {
+		FnLabels.Clear()
+		FnNames.Clear()
+		FnStarts.Clear()
+		FnEnds.Clear()
+		FnFiles.Clear()
+		FnLines.Clear()
+		FnNParams.Clear()
+		FnVarStarts.Clear()
+		FnVarCounts.Clear()
+		DbgVarIsParam.Clear()
+		DbgVarSlot.Clear()
+		DbgVarName.Clear()
+		DbgVarType.Clear()
+		DbgVarFile.Clear()
+		DbgVarLine.Clear()
+		DbgVarDisp.Clear()
+		LinePos.Clear()
+		LineFile.Clear()
+		LineNum.Clear()
+		UsesDyn = False
+		UsesEmbed = False
+		UsesAssets = False
+		EmittedInsts = 0
+		TotalVregs = 0
+		TotalHwRegs = 0
+		TotalSpills = 0
+		HasExceptions = False
+		NeedsBumpAlloc = False
+		NeedsV2List = False
+		NeedsV2Map = False
+		NeedsV2Str = False
+		NeedsV2Io = False
+		HasOverflowCheck = False
+		HasGcAlloc = MemModeFlag == "gc"
+		If (Not HasGcAlloc And MemModeFlag == "own") {
+			For (fnChk As IrFunc In mod.Funcs) {
+				For (bChk As IrBlock In fnChk.Blocks) {
+					For (iChk As IrInst In bChk.Insts) {
+						If (iChk.Op == IrOp.NewObjGc Or iChk.Op == IrOp.AllocGc Or iChk.Op == IrOp.AllocNoScan Or ((iChk.Op == IrOp.NewList Or iChk.Op == IrOp.NewMap) And iChk.Sym == "gc") Or (iChk.Op == IrOp.Closure And iChk.Imm == 1L)) {
+							HasGcAlloc = True
+							Break
+						}
+					}
+					If (HasGcAlloc) Break
+				}
+				If (HasGcAlloc) Break
+			}
+		}
+		Label("_start")
+		If (Darwin) {
+			StoreSym(0, "g_darwin_argc")
+			StoreSym(1, "g_darwin_argv")
+			StoreSym(2, "g_darwin_envp")
+		}
+		If (UseRealRuntime) {
+			MovSp(9, 31)
+			StoreSym(9, "al_sp")
+		}
+		If (UseRealRuntime And InitFuncLabel != "") {
+			Bl(InitFuncLabel)
+		}
+		If (EntrySize > 0) {
+			If (UseRealRuntime And EntryCId != "") {
+				Bl("new_" + EntryCId)
+			} Else {
+				Set allocFnA As String = "al_v2_alloc"
+				If (UseRealRuntime) {
+					allocFnA = AllocGcLabel
+					If (MemModeFlag == "own" And AllocOwnLabel != "") allocFnA = AllocOwnLabel
+					If (MemModeFlag == "arena" And AllocArenaLabel != "") allocFnA = AllocArenaLabel
+				} Else {
+					NeedsBumpAlloc = True
+				}
+				MovImm(0, EntrySize As Long)
+				Bl(allocFnA)
+				If (EntryDesc != "") {
+					LeaSym(10, EntryDesc)
+					MemOp(False, 10, 0, 0)
+				}
+			}
+			If (EntryHasArgs) {
+				Set argsSymA As String = RtSym("rt_args", "al_v2_list_new")
+				If (argsSymA == "al_v2_list_new") {
+					NeedsV2List = True
+					NeedsBumpAlloc = True
+				}
+				StpPre(0, 30, 31, -2)
+				Bl(argsSymA)
+				Mov(1, 0)
+				LdpPost(0, 30, 31, 2)
+			}
+		} Else If (EntryHasArgs) {
+			Set argsSymA2 As String = RtSym("rt_args", "al_v2_list_new")
+			If (argsSymA2 == "al_v2_list_new") {
+				NeedsV2List = True
+				NeedsBumpAlloc = True
+			}
+			Bl(argsSymA2)
+		}
+		Bl(entryName)
+		If (Darwin) {
+			MovImm(16, 1L)
+			Word(3556773889L)
+		} Else {
+			MovImm(8, 93L)
+			Word(3556769793L)
+		}
+		For (fn As IrFunc In mod.Funcs) CompileFunc(fn)
+		If (UseRealRuntime) EmitRealRtStubs()
+		If (NeedsV2Map) { NeedsV2Str = True
+			NeedsBumpAlloc = True }
+		If (NeedsV2List) { NeedsBumpAlloc = True
+			EmitV2ListStubs() }
+		If (NeedsV2Map) EmitV2MapStubs()
+		If (NeedsV2Str) { NeedsBumpAlloc = True
+			EmitV2StrStubs() }
+		If (NeedsV2Io) EmitV2IoStubs()
+		If (NeedsBumpAlloc) EmitV2AllocStub()
+		If (HasOverflowCheck) {
+			Label("__v2_ovf")
+			If (PortedRt.Has("rt_fail")) {
+				MovImm(0, 1L)
+				Bl(PortedRt["rt_fail"])
+			} Else {
+				MovImm(0, 1L)
+				If (Darwin) {
+					MovImm(16, 1L)
+					Word(3556773889L)
+				} Else {
+					MovImm(8, 93L)
+					Word(3556769793L)
+				}
+			}
+		}
+		If (HasExceptions) EmitEhStubs()
+	}
+}

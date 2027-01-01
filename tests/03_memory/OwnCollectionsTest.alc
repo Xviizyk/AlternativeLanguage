@@ -1,0 +1,38 @@
+# @expect pass #
+# @modes own #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Memory
+Use StringBuilder
+Use Vec3F
+
+Class OwnCollectionsTest {
+	BuildList (n As Integer) {
+		Set xs As List As Integer
+		For (i As Integer In Range(n)) xs.Add(i * 2)
+		Return xs
+	} As List As Integer
+
+	Main () {
+		Set nested As List As List As Integer
+		For (i As Integer In Range(20)) {
+			nested.Add(BuildList(10))
+		}
+		Assert.Eq(nested.Count(), 20, "nested list count")
+		Assert.Eq(nested[3][4], 8, "nested list element")
+
+		Set sb As StringBuilder
+		Set u As Link As StringBuilder = sb.Append("hello").Append("-").Append("world")
+		Assert.EqS(sb.ToText().Replace("-", "_").ToUpper(), "HELLO_WORLD", "StringLib O(N) ops in own mode")
+		Assert.EqS("ab".Repeat(3).PadLeft(8), "  ababab", "Repeat+PadLeft in own mode")
+
+		Set v As Vec3F = Vec3F.Make(1.0F, 2.0F, 3.0F)
+		Set v2 As Vec3F = v + Vec3F.Make(3.0F, 2.0F, 1.0F)
+		Assert.Approx(v2.X As Double, 4.0, 0.001, "struct in own mode")
+
+		Set big As Long = Memory.AllocNoScan(131072L)
+		Memory.Free(big)
+		Assert.Done()
+	}
+}

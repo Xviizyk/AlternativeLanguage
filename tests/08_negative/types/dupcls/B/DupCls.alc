@@ -1,0 +1,3 @@
+Class DupCls {
+	Set B As Public Integer = 2
+}

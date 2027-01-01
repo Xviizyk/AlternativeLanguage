@@ -4,38 +4,47 @@ Class IrReader {
 		Set i As Integer = 0
 		Set n As Integer = line.Length()
 		While (i < n) {
-			Set c As String = line.Get(i)
-			If (c == " " Or c == "\t" Or c == "\r") {
+			Set c As Integer = line.Code(i)
+			If (c == 32 Or c == 9 Or c == 13) {
 				i += 1
-			} Else If (c == "#") {
+			} Else If (c == 35) {
 				i = n
-			} Else If (c == "\"") {
+			} Else If (c == 34) {
 				i += 1
-				Set word As String = ""
-				While (i < n And line.Get(i) != "\"") {
-					Set ch As String = line.Get(i)
-					If (ch == "\\") {
+				Set start As Integer = i
+				Set hasEsc As Boolean = False
+				While (i < n And line.Code(i) != 34) {
+					If (line.Code(i) == 92) {
+						hasEsc = True
 						i += 1
-						If (i >= n) Break
-						Set e As String = line.Get(i)
-						If (e == "n") {
-							ch = "\n"
-						} Else If (e == "r") {
-							ch = "\r"
-						} Else If (e == "t") {
-							ch = "\t"
-						} Else {
-							ch = e
-						}
 					}
-					word = word + ch
 					i += 1
 				}
+				If (Not hasEsc) {
+					result.Add(line.Substring(start, i - start))
+				} Else {
+					Set wStr As String = ""
+					Set k As Integer = start
+					While (k < i) {
+						Set sc As Integer = line.Code(k)
+						If (sc == 92 And k + 1 < i) {
+							k += 1
+							Set ec As Integer = line.Code(k)
+							If (ec == 110) { wStr = wStr + "\n" }
+							Else If (ec == 114) { wStr = wStr + "\r" }
+							Else If (ec == 116) { wStr = wStr + "\t" }
+							Else { wStr = wStr + Text.FromCode(ec) }
+						} Else {
+							wStr = wStr + Text.FromCode(sc)
+						}
+						k += 1
+					}
+					result.Add(wStr)
+				}
 				i += 1
-				result.Add(word)
 			} Else {
 				Set start As Integer = i
-				While (i < n And line.Get(i) != " " And line.Get(i) != "\t" And line.Get(i) != "\r") i += 1
+				While (i < n And line.Code(i) != 32 And line.Code(i) != 9 And line.Code(i) != 13) i += 1
 				result.Add(line.Substring(start, i - start))
 			}
 		}

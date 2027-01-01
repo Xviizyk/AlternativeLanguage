@@ -106,6 +106,7 @@ Class MathI {
 
 	NextPowerOfTwo (v As Integer) {
 		If (v <= 1) Return 1
+		If (v > 1073741824) Throw Error.Create("MathI.NextPowerOfTwo: overflow")
 		Set p As Integer = 1
 		While (p < v) p = p * 2
 		Return p

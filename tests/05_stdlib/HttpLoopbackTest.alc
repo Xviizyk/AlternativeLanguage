@@ -1,0 +1,59 @@
+# @expect pass #
+# @modes gc,own #
+# @flags default #
+# @tags regression,network #
+Use Assert
+Use Thread
+Use HttpServer
+Use HttpRequest
+Use HttpClient
+Use HttpResponse
+
+Class HttpLoopbackTest {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+		Set srv As Maybe HttpServer = Null
+		Set port As Integer = 0
+		For (p As Integer In Range(19700, 19720)) {
+			Try {
+				srv = HttpServer.Listen("127.0.0.1", p, 8)
+				port = p
+				Break
+			} Catch (e As Error) {
+				Continue
+			}
+		}
+		Assert.True(srv IsNot Null, "http server listen")
+		Set server As HttpServer = srv As NotMaybe
+		Set baseUrl As String = "http://127.0.0.1:" + port As String
+
+		Set th As Thread = Thread.Spawn(Lambda () {
+			Set r1 As Maybe HttpRequest = server.AcceptOne(3000)
+			If (r1 IsNot Null) {
+				Set q1 As HttpRequest = r1 As NotMaybe
+				server.RespondText(q1, 200, "path=" + q1.Path + "&q=" + q1.Query)
+			}
+			Set r2 As Maybe HttpRequest = server.AcceptOne(3000)
+			If (r2 IsNot Null) {
+				Set q2 As HttpRequest = r2 As NotMaybe
+				server.RespondJson(q2, 201, "{\"echo\":\"" + q2.Body + "\"}")
+			}
+		})
+
+		Set g As HttpResponse = HttpClient.Get(baseUrl + "/hello?x=42", 3000)
+		Assert.Eq(g.Status, 200, "GET status 200")
+		Assert.True(g.Ok(), "GET Ok()")
+		Assert.EqS(g.Body, "path=/hello&q=x=42", "GET body")
+
+		Set ps As HttpResponse = HttpClient.Post(baseUrl + "/echo", "hi-al", "text/plain", 3000)
+		Assert.Eq(ps.Status, 201, "POST status 201")
+		Assert.EqS(ps.Body, "{\"echo\":\"hi-al\"}", "POST echo json")
+
+		th.Join()
+		server.Close()
+		Assert.Done()
+	}
+}

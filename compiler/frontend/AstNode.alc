@@ -1,0 +1,58 @@
+Use AstKind
+Use StringBuilder
+Use Text
+
+Class AstNode {
+	Set Kind As Public AstKind = AstKind.Program
+	Set Line As Public Integer = 0
+	Set Col As Public Integer = 0
+	Set EndLine As Public Integer = 0
+	Set FileId As Public Integer = 0
+	Set Name As Public String = ""
+	Set TypeName As Public String = ""
+	Set Op As Public String = ""
+	Set Mods As Public String = ""
+	Set SVal As Public String = ""
+	Set SVal2 As Public String = ""
+	Set Items As Public List As String
+	Set TypeArgs As Public List As String
+	Set Params As Public List As AstNode
+	Set Children As Public List As AstNode
+	Set Left As Public Maybe AstNode = Null
+	Set Right As Public Maybe AstNode = Null
+	Set Cond As Public Maybe AstNode = Null
+	Set InitExpr As Public Maybe AstNode = Null
+
+	Make (kind As AstKind, line As Integer, col As Integer) As Static AstNode {
+		Set n As AstNode
+		n.Kind = kind
+		n.Line = line
+		n.Col = col
+		n.EndLine = line
+		Return n
+	}
+
+	DumpTo (sb As Link As StringBuilder, depth As Integer) {
+		Set pad As String = "  ".Repeat(depth)
+		sb.Append(pad)
+		sb.Append(Kind.Name())
+		If (Name != "") sb.Append(" " + Name)
+		If (Op != "") sb.Append(" op=" + Op)
+		If (TypeName != "") sb.Append(" :" + TypeName)
+		If (Mods != "") sb.Append(" [" + Mods.Trim() + "]")
+		If (SVal != "") sb.Append(" (" + SVal + ")")
+		sb.AppendLine(" @" + Line As String + ":" + Col As String)
+		If (Cond IsNot Null) (Cond As NotMaybe).DumpTo(sb, depth + 1)
+		If (InitExpr IsNot Null) (InitExpr As NotMaybe).DumpTo(sb, depth + 1)
+		If (Left IsNot Null) (Left As NotMaybe).DumpTo(sb, depth + 1)
+		If (Right IsNot Null) (Right As NotMaybe).DumpTo(sb, depth + 1)
+		For (p As AstNode In Params) p.DumpTo(sb, depth + 1)
+		For (c As AstNode In Children) c.DumpTo(sb, depth + 1)
+	}
+
+	Dump () As String {
+		Set sb As StringBuilder
+		DumpTo(sb, 0)
+		Return sb.ToText()
+	}
+} As Reference

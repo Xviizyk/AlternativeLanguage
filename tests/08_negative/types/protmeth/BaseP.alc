@@ -1,0 +1,5 @@
+Class BaseP {
+	Hidden () As Protected Integer {
+		Return 7
+	}
+}

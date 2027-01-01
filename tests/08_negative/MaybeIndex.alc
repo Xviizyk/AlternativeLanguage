@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc,own,arena #
+# @err_contains needs Otherwise or As NotMaybe #
+# @tags negative #
+
+Class MaybeIndex {
+	Main () {
+		Set xs As Maybe List As Integer = Null
+		Set x As Integer = xs[0]
+	}
+}

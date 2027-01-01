@@ -1,5 +1,5 @@
 # @expect pass #
-# @modes gc,arena #
+# @modes gc,own,arena #
 # @flags default #
 # @tags regression #
 Use Assert
@@ -11,7 +11,6 @@ Use System
 
 Class StdRound3Test {
 	Main () {
-		# 1. Json #
 		Set j As Json = Json.Parse("{\"name\":\"AL\\u0021\",\"n\":42.5,\"ok\":true,\"arr\":[1,null,\"x\"]}")
 		Assert.EqS(j.GetString("name"), "AL!", "json unicode escape")
 		Assert.Approx(j.GetNumber("n"), 42.5, 0.0001, "json number")
@@ -20,7 +19,6 @@ Class StdRound3Test {
 		Try { Set x As Json = Json.Parse("{bad}") } Catch (e As Error) { badJson = True }
 		Assert.True(badJson, "invalid json throws")
 
-		# 2. DateTime #
 		Set epoch As DateTime = DateTime.FromUnixMs(0L)
 		Assert.EqS(epoch.FormatIso(), "1970-01-01T00:00:00Z", "epoch iso")
 		Assert.Eq(epoch.DayOfWeek(), 4, "epoch thursday")
@@ -33,7 +31,6 @@ Class StdRound3Test {
 		Assert.Eq(parsed.OffsetMinutes, 120, "iso tz offset")
 		Assert.EqS(parsed.AddDays(3).FormatIso(), "2027-01-01T21:41:00+02:00", "year rollover")
 
-		# 3. Regex (including ReDoS linear-time test) #
 		Set rx As Regex
 		rx.Compile("^\\w+@\\w+\\.\\w+$")
 		Assert.True(rx.IsMatch("user@example.com"), "regex email ok")
@@ -46,7 +43,6 @@ Class StdRound3Test {
 		redos.Compile("(a+)+b")
 		Assert.False(redos.IsMatch("a".Repeat(40) + "c"), "regex ReDoS safe")
 
-		# 4. Process.Exec (no shell injection + >64KB output) #
 		If (System.OsName() != "Windows") {
 			Set out1 As List As String
 			Set ec1 As Integer = Process.Exec("echo", ["hello; echo PWNED"], out1)

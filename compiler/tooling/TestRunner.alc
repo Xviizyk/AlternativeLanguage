@@ -1,0 +1,321 @@
+Use System
+Use File
+Use Directory
+Use Process
+Use Text
+Use Terminal
+Use Thread
+Use Mutex
+Use MathI
+Use AlPlatform
+Use diag/Diag
+
+Class TestRunner {
+	Set PassedCount As Public Integer = 0
+	Set FailedCount As Public Integer = 0
+	Set SkippedCount As Public Integer = 0
+	Set TotalCases As Public Integer = 0
+	Set CaseSrc As Private List As String
+	Set CaseMode As Private List As String
+	Set CaseFlag As Private List As String
+	Set CaseExpect As Private List As String
+	Set CaseErrs As Private List As String
+	Set CaseOk As Private List As Boolean
+	Set CaseLines As Private List As String
+	Set NextIdx As Private Integer = 0
+	Set Mu As Private Mutex
+
+	CollectTests (dir As String, out As Link As List As String) {
+		If (Not Directory.Exists(dir)) Return
+		For (f As String In Directory.Files(dir)) {
+			If (f.EndsWith(".alc")) {
+				Set fp As String = dir + "/" + f
+				If (dir == ".") fp = f
+				out.Add(fp)
+			}
+		}
+		For (sub As String In Directory.Folders(dir)) {
+			If (sub == ".git" Or sub == "bin" Or sub == "build" Or sub == "target" Or sub == ".alcache" Or sub == "common" Or sub == "_archive") Continue
+			Set ch As String = dir + "/" + sub
+			If (dir == ".") ch = sub
+			CollectTests(ch, out)
+		}
+	}
+
+	SortList (items As Link As List As String) {
+		For (i As Integer In Range(1, items.Count())) {
+			Set key As String = items[i]
+			Set j As Integer = i - 1
+			While (j >= 0 And items[j] > key) {
+				items[j + 1] = items[j]
+				j -= 1
+			}
+			items[j + 1] = key
+		}
+	}
+
+	CollectFile (filePath As String, isSingle As Boolean) {
+		Set curOs As String = System.OsName().ToLower()
+		Set expect As String = "pass"
+		Set hasExpect As Boolean = False
+		Set modes As List As String
+		Set flags As List As String
+		Set errContains As List As String
+		Set targetOs As List As String
+
+		Try {
+			For (line As String In File.ReadLines(filePath)) {
+				Set t As String = line.Trim()
+				If (t.StartsWith("#") And t.EndsWith("#") And t.Length() > 2) {
+					t = t.Substring(1, t.Length() - 2).Trim()
+				}
+				If (t.StartsWith("@expect ")) {
+					expect = t.Substring(8).Trim()
+					hasExpect = True
+				} Else If (t.StartsWith("@modes ")) {
+					For (m As String In t.Substring(7).Trim().Split(",")) modes.Add(m.Trim())
+				} Else If (t.StartsWith("@flags ")) {
+					For (fl As String In t.Substring(7).Trim().Split(",")) flags.Add(fl.Trim())
+				} Else If (t.StartsWith("@err_contains ")) {
+					Set ec As String = t.Substring(14).Trim()
+					If (ec != "") errContains.Add(ec)
+				} Else If (t.StartsWith("@os ")) {
+					For (o As String In t.Substring(4).Trim().Split(",")) targetOs.Add(o.Trim().ToLower())
+				}
+			}
+		} Catch (e As Error) {
+			Return
+		}
+
+		If (Not isSingle And Not hasExpect) {
+			SkippedCount += 1
+			Return
+		}
+		If (targetOs.Count() > 0 And Not targetOs.Contains(curOs)) {
+			SkippedCount += 1
+			Return
+		}
+		If (modes.Count() == 0) modes.Add("gc")
+		If (flags.Count() == 0) flags.Add("default")
+		Set errJoined As String = Text.Join(errContains, "\n")
+
+		For (mode As String In modes) {
+			For (flag As String In flags) {
+				CaseSrc.Add(filePath)
+				CaseMode.Add(mode)
+				CaseFlag.Add(flag)
+				CaseExpect.Add(expect)
+				CaseErrs.Add(errJoined)
+				CaseOk.Add(False)
+				CaseLines.Add("")
+			}
+		}
+	}
+
+	RunOneCase (compilerExe As String, caseIdx As Integer) {
+		Set srcPath As String = CaseSrc[caseIdx]
+		Set mode As String = CaseMode[caseIdx]
+		Set flag As String = CaseFlag[caseIdx]
+		Set expect As String = CaseExpect[caseIdx]
+		Set errContains As List As String
+		If (CaseErrs[caseIdx] != "") {
+			For (el As String In CaseErrs[caseIdx].Split("\n")) errContains.Add(el)
+		}
+		Set tag As String = "[" + mode + ", " + flag + "]"
+		Set t0 As Long = System.UptimeMs()
+		Set tempBin As String = System.TempDir() + "/al_tst_" + (System.UptimeMs() As String) + "_" + (caseIdx As String)
+		If (System.OsName() == "Windows") tempBin = tempBin + ".exe"
+
+		Set cArgs As List As String
+		cArgs.Add(srcPath)
+		cArgs.Add(tempBin)
+		cArgs.Add("--mem")
+		cArgs.Add(mode)
+		If (flag != "default" And flag != "") cArgs.Add(flag)
+		If (Directory.Exists("tests/common")) {
+			cArgs.Add("-L")
+			cArgs.Add("tests/common")
+		}
+		cArgs.Add("--no-cache")
+
+		Set cOut As List As String
+		Set cExit As Integer = Process.Exec(compilerExe, cArgs, cOut)
+		Set cMsg As String = ""
+		If (cOut.Count() > 0) cMsg = cOut[0]
+
+		Set ok As Boolean = False
+		Set line As String = ""
+
+		If (expect == "compile_err") {
+			If (File.Exists(tempBin)) File.Delete(tempBin)
+			Set elapsedC As Long = System.UptimeMs() - t0
+			If (cExit != 0) {
+				Set missingC As String = ""
+				For (needC As String In errContains) {
+					If (Not cMsg.Contains(needC)) {
+						missingC = needC
+						Break
+					}
+				}
+				If (missingC == "") {
+					ok = True
+					line = "  " + Diag.Green("PASS") + "  " + Diag.ShortPath(srcPath) + " " + tag + " (" + elapsedC As String + " ms)"
+				} Else {
+					line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- expected error containing '" + missingC + "'"
+				}
+			} Else {
+				line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- expected compile error, got success"
+			}
+		} Else If (cExit != 0) {
+			If (File.Exists(tempBin)) File.Delete(tempBin)
+			line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- compilation failed rc=" + cExit As String
+			If (cMsg != "") line = line + "\n        " + cMsg.Trim().Replace("\n", "\n        ")
+		} Else {
+			Set rOut As List As String
+			Set rExit As Integer = 0
+			If (System.OsName() == "Windows") {
+				Set rArgs As List As String
+				rExit = Process.Exec(tempBin, rArgs, rOut)
+			} Else {
+				Set envArgs As List As String = ["AL_COMPILER=" + compilerExe, tempBin]
+				rExit = Process.Exec("env", envArgs, rOut)
+			}
+			If (File.Exists(tempBin)) File.Delete(tempBin)
+			Set elapsedR As Long = System.UptimeMs() - t0
+			Set rMsg As String = ""
+			If (rOut.Count() > 0) rMsg = rOut[0]
+
+			If (expect == "runtime_err") {
+				If (rExit != 0) {
+					Set missingR As String = ""
+					For (needR As String In errContains) {
+						If (Not rMsg.Contains(needR)) {
+							missingR = needR
+							Break
+						}
+					}
+					If (missingR == "") {
+						ok = True
+						line = "  " + Diag.Green("PASS") + "  " + Diag.ShortPath(srcPath) + " " + tag + " (" + elapsedR As String + " ms)"
+					} Else {
+						line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- runtime error did not contain '" + missingR + "'"
+					}
+				} Else {
+					line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- expected runtime error, got exit 0"
+				}
+			} Else If (rExit == 0) {
+				ok = True
+				line = "  " + Diag.Green("PASS") + "  " + Diag.ShortPath(srcPath) + " " + tag + " (" + elapsedR As String + " ms)"
+			} Else {
+				line = "  " + Diag.Red("FAIL") + "  " + Diag.ShortPath(srcPath) + " " + tag + " -- runtime failed rc=" + rExit As String
+				If (rMsg != "") line = line + "\n        " + rMsg.Trim().Replace("\n", "\n        ")
+			}
+		}
+
+		Mu.Lock()
+		CaseOk[caseIdx] = ok
+		CaseLines[caseIdx] = line
+		If (ok) {
+			PassedCount += 1
+		} Else {
+			FailedCount += 1
+		}
+		Mu.Unlock()
+	}
+
+	Run (targetDir As String, filter As String = "", jobs As Integer = 0) As Integer {
+		PassedCount = 0
+		FailedCount = 0
+		SkippedCount = 0
+		TotalCases = 0
+		CaseSrc.Clear()
+		CaseMode.Clear()
+		CaseFlag.Clear()
+		CaseExpect.Clear()
+		CaseErrs.Clear()
+		CaseOk.Clear()
+		CaseLines.Clear()
+		NextIdx = 0
+		Set tStart As Long = System.UptimeMs()
+
+		Set isSingle As Boolean = File.Exists(targetDir) And Not Directory.Exists(targetDir)
+		Set files As List As String
+		If (isSingle) {
+			files.Add(targetDir)
+		} Else {
+			CollectTests(targetDir, files)
+		}
+		SortList(files)
+
+		For (fp As String In files) {
+			If (filter != "" And Not fp.Contains(filter)) Continue
+			CollectFile(fp, isSingle)
+		}
+		TotalCases = CaseSrc.Count()
+
+		Set effJobs As Integer = jobs
+		If (effJobs <= 0) {
+			If (Thread.IsSupported()) {
+				effJobs = MathI.Min(System.CpuCount(), 8)
+				If (effJobs < 1) effJobs = 1
+			} Else {
+				effJobs = 1
+			}
+		}
+		If (effJobs > TotalCases And TotalCases > 0) effJobs = TotalCases
+
+		Set selfExe As String = System.ExecutablePath()
+		If (System.OsName() == "Windows") {
+			Set uEnvOk As Boolean = AlPlatform.SetEnv("AL_COMPILER", selfExe)
+		}
+		Terminal.OutLine(Diag.Bold("AL native test runner") + " | compiler=" + Diag.ShortPath(selfExe) + " | dir=" + targetDir + " | cases=" + TotalCases As String + " | jobs=" + effJobs As String)
+
+		If (TotalCases >= 8 And effJobs > 1 And Thread.IsSupported()) {
+			Set workers As List As Thread
+			For (wi As Integer In Range(effJobs)) {
+				Set wid As Long = wi As Long
+				Set th As Thread = Thread.SpawnArg(Lambda (id As Long) {
+					While (True) {
+						Mu.Lock()
+						Set idx As Integer = NextIdx
+						If (idx < TotalCases) NextIdx = idx + 1
+						Mu.Unlock()
+						If (idx >= TotalCases) Break
+						RunOneCase(selfExe, idx)
+					}
+				}, wid)
+				workers.Add(th)
+			}
+			For (t As Thread In workers) t.Join()
+			For (pi As Integer In Range(TotalCases)) {
+				If (CaseOk[pi]) {
+					Terminal.OutLine(CaseLines[pi])
+				} Else {
+					Terminal.ErrLine(CaseLines[pi])
+				}
+			}
+		} Else {
+			For (si As Integer In Range(TotalCases)) {
+				RunOneCase(selfExe, si)
+				If (CaseOk[si]) {
+					Terminal.OutLine(CaseLines[si])
+				} Else {
+					Terminal.ErrLine(CaseLines[si])
+				}
+			}
+		}
+
+		Set tEnd As Long = System.UptimeMs()
+		Set totalTested As Integer = PassedCount + FailedCount
+		Set summary As String = "Summary: " + PassedCount As String + "/" + totalTested As String + " passed"
+		If (SkippedCount > 0) summary = summary + " (" + SkippedCount As String + " skipped)"
+		summary = summary + " in " + Diag.FormatTime(tEnd - tStart)
+
+		If (FailedCount == 0) {
+			Terminal.OutLine(Diag.Green(summary))
+			Return 0
+		}
+		Terminal.ErrLine(Diag.Red(summary + " (" + FailedCount As String + " failed)"))
+		Return 1
+	}
+} As Reference

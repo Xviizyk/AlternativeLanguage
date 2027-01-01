@@ -1,0 +1,63 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use Simd
+Use Float32Array
+Use Mat4F
+Use Vec4F
+
+Class SimdTest {
+	Main () {
+		Set n As Integer = 19
+		Set a As Float32Array
+		a.Init(n)
+		Set b As Float32Array
+		b.Init(n)
+		Set c As Float32Array
+		c.Init(n)
+		Set out As Float32Array
+		out.Init(n)
+		For (i As Integer In Range(n)) {
+			a.SetAt(i, (i + 1) As Float)
+			b.SetAt(i, 2.0F)
+			c.SetAt(i, 10.0F)
+		}
+		Simd.AddF32(a.Ptr(), b.Ptr(), out.Ptr(), n)
+		Assert.Approx(out.Get(0) As Double, 3.0, 0.001, "simd add[0]")
+		Assert.Approx(out.Get(18) As Double, 21.0, 0.001, "simd add[18]")
+
+		Simd.ScaleF32(a.Ptr(), 3.0F, out.Ptr(), n)
+		Assert.Approx(out.Get(4) As Double, 15.0, 0.001, "simd scale[4]")
+
+		Simd.FmaF32(a.Ptr(), b.Ptr(), c.Ptr(), out.Ptr(), n)
+		Assert.Approx(out.Get(3) As Double, 18.0, 0.001, "simd fma[3]")
+
+		Set dot As Float = Simd.DotF32(a.Ptr(), b.Ptr(), 4)
+		Assert.Approx(dot As Double, 20.0, 0.001, "simd dot4")
+
+		Set mA As Float32Array
+		mA.Init(16)
+		Set mB As Float32Array
+		mB.Init(16)
+		Set mOut As Float32Array
+		mOut.Init(16)
+		Mat4F.Translation(2.0F, 3.0F, 4.0F).WriteToPtr(mA.Ptr())
+		Mat4F.Scale(2.0F, 2.0F, 2.0F).WriteToPtr(mB.Ptr())
+		Simd.Mat4Mul(mA.Ptr(), mB.Ptr(), mOut.Ptr())
+		Set vin As Float32Array
+		vin.Init(4)
+		vin.SetAt(0, 1.0F)
+		vin.SetAt(1, 1.0F)
+		vin.SetAt(2, 1.0F)
+		vin.SetAt(3, 1.0F)
+		Set vout As Float32Array
+		vout.Init(4)
+		Simd.Mat4TransformVec4Batch(mOut.Ptr(), vin.Ptr(), vout.Ptr(), 1)
+		Assert.Approx(vout.Get(0) As Double, 4.0, 0.001, "simd mat4 vec4 x")
+		Assert.Approx(vout.Get(1) As Double, 5.0, 0.001, "simd mat4 vec4 y")
+		Assert.Approx(vout.Get(2) As Double, 6.0, 0.001, "simd mat4 vec4 z")
+		Assert.Done()
+	}
+}

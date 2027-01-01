@@ -1,0 +1,116 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression,phase4 #
+Use Assert
+Use System
+Use File
+Use Directory
+Use Process
+Use Path
+Use ByteArray
+Use ../../compiler/backend/Bytes
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Pe
+Use ../../compiler/linker/DebugData
+Use ../../compiler/linker/Dwarf
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+Use ../../compiler/packaging/Library
+Use ../../compiler/packaging/LibraryBuilder
+Use ../../compiler/Server
+
+Class Phase4Test {
+	ReadU32 (bs As Link As ByteArray, off As Integer) As Static Long {
+		Return (bs.Get(off) As Long) + (bs.Get(off + 1) As Long) * 256L + (bs.Get(off + 2) As Long) * 65536L + (bs.Get(off + 3) As Long) * 16777216L
+	}
+
+	Main () {
+		# 1. PE W^X split: .text RX + .data RW #
+		Set pe As Pe
+		Set tW As Target
+		Assert.EqS(tW.Parse("windows-x64"), "", "windows-x64 target")
+		Set hdr As Bytes
+		pe.Header(hdr, tW, 4096, 16384, 8192, 40, 8256, 16, False, 0, 0, 0, 0, 0, 0, False, 0, 0, 0L, 8192)
+		Assert.Eq(hdr.Data.Get(70), 2, "PE has 2 sections (.text + .data)")
+		Set secOff As Integer = 64 + 24 + 240
+		Assert.Eq(hdr.Data.Get(secOff + 1), 116, "sec1 is .text")
+		Assert.EqL(ReadU32(hdr.Data, secOff + 36), 1610612768L, ".text is RX (0x60000020)")
+		Assert.Eq(hdr.Data.Get(secOff + 41), 100, "sec2 is .data")
+		Assert.EqL(ReadU32(hdr.Data, secOff + 40 + 36), 3221225536L, ".data is RW (0xC0000040)")
+		hdr.Data.Free()
+
+		# 2. Multi-file debug info (files + local vars + disp) on x64 and arm64 #
+		Set ld As AstLoader
+		ld.Overrides["HelperP4.alc"] = "Class HelperP4 {\n\tDoubleIt (n As Integer) As Static Integer {\n\t\tSet tmp As Integer = n * 2\n\t\tReturn tmp\n\t}\n}\n"
+		ld.Overrides["AppP4.alc"] = "Use HelperP4\n\nClass AppP4 {\n\tMain () As Integer {\n\t\tSet a As Integer = 21\n\t\tReturn HelperP4.DoubleIt(a)\n\t}\n}\n"
+		Set uAst As AstNode = ld.LoadProgram("AppP4.alc", [])
+		Set ly As AstLayout
+		ly.Build(ld)
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerWithLayout(ld, ly, "AppP4")
+		Set cgX As RegCodegenX64
+		cgX.CompileModule(mod, "AppP4_Main")
+		Assert.True(cgX.DbgVarName.Contains("tmp"), "x64 recorded local var tmp")
+		Assert.True(cgX.LineFile.Contains(1) And cgX.LineFile.Contains(2), "x64 recorded multi-file LineFile")
+		Set cgA As RegCodegenA64
+		cgA.CompileModule(mod, "AppP4_Main")
+		Assert.True(cgA.DbgVarName.Contains("tmp"), "arm64 recorded local var tmp")
+		Assert.True(cgA.LineFile.Contains(1) And cgA.LineFile.Contains(2), "arm64 recorded multi-file LineFile")
+
+		# 3. LSP AST cache slot reuse on didClose #
+		Set srv As Server
+		Set u1 As Maybe AstNode = srv.CachedAst("file:///p4_a.alc", "Class A { Main () {} }\n")
+		Assert.True(u1 IsNot Null, "CachedAst stored A")
+		srv.Handle("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///p4_a.alc\"}}}")
+		Set u2 As Maybe AstNode = srv.CachedAst("file:///p4_b.alc", "Class B { Main () {} }\n")
+		Assert.True(u2 IsNot Null, "CachedAst reused freed slot for B")
+
+		# 4. CLI --version, --help, --ir, --ir-func, honest auto lib metadata #
+		Set root As String = System.TempDir() + "/al_p4_" + Path.FileName(System.ExecutablePath())
+		If (Directory.Exists(root)) Directory.Delete(root, True)
+		Directory.Create(root)
+		Try {
+			Set alcBin As String = ""
+			Set envAlc As Maybe String = System.Env("AL_COMPILER")
+			If (envAlc IsNot Null) alcBin = envAlc As NotMaybe
+			If (alcBin == "") alcBin = "alc"
+			Set selfExe As String = System.ExecutablePath()
+			If (alcBin != selfExe And Path.Full(alcBin) != Path.Full(selfExe)) {
+				Set vOut As List As String
+				Assert.Eq(Process.Exec(alcBin, ["--version"], vOut), 0, "--version exit 0")
+				Assert.True(vOut.Count() > 0 And vOut[0].Contains("alc 1."), "--version output")
+				Set hOut As List As String
+				Assert.Eq(Process.Exec(alcBin, ["--help"], hOut), 0, "--help exit 0")
+				Assert.True(hOut.Count() > 0 And hOut[0].Contains("--version"), "--help lists --version")
+				Assert.True(hOut.Count() > 0 And hOut[0].Contains("--ir-func"), "--help lists --ir-func")
+				Assert.False(hOut[0].Contains("--shared"), "--help omits unported --shared")
+				Assert.False(hOut[0].Contains("--strict-null"), "--help omits dead --strict-null")
+				Set demoPath As String = root + "/IrDemo.alc"
+				Set irPath As String = root + "/out.ir"
+				File.WriteText(demoPath, "Class IrDemo {\n\tCalc (x As Integer) As Static Integer { Return x + 1 }\n\tMain () {}\n}\n")
+				Set irOut As List As String
+				Assert.Eq(Process.Exec(alcBin, [demoPath, "--ir", irPath], irOut), 0, "--ir exit 0")
+				Assert.True(File.Exists(irPath) And File.ReadText(irPath).Contains("fn IrDemo."), "--ir wrote file")
+				Set ifOut As List As String
+				Assert.Eq(Process.Exec(alcBin, [demoPath, "--ir-func", "IrDemo.IrDemo_Calc"], ifOut), 0, "--ir-func exit 0")
+				Assert.True(ifOut.Count() > 0 And ifOut[0].Contains("Calc"), "--ir-func printed method")
+			}
+			Set libSrc As String = root + "/OwnBad.alc"
+			Set libOut As String = root + "/HonestLib.all"
+			File.WriteText(libSrc, "Class OwnBad {\n\tCalc () As Static Integer {\n\t\tSet a As List As Integer = [1, 2]\n\t\tSet b As List As Integer = a\n\t\tReturn a.Count() + b.Count()\n\t}\n}\n")
+			LibraryBuilder.BuildLib(libOut, [libSrc], "HonestLib", "1.0", [root], False, "auto")
+			Assert.EqS(Library.Header(libOut, "hybridgc"), "true", "auto lib flagged hybridgc")
+			Assert.EqS(Library.Header(libOut, "verifiedmodes"), "gc,arena", "auto lib recorded verifiedmodes")
+		} Finally {
+			If (Directory.Exists(root)) Directory.Delete(root, True)
+		}
+		Assert.Done()
+	}
+}

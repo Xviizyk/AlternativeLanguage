@@ -1,0 +1,43 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use Regex
+
+Class RegexV3Test {
+	Main () {
+		Set rx As Regex
+		rx.Compile("(\\w+)@(\\w+)\\.(\\w+)")
+		Set g As List As String = rx.MatchGroups("mail: alice@example.com!")
+		Assert.Eq(g.Count(), 4, "4 entries (full + 3 groups)")
+		Assert.EqS(g[0], "alice@example.com", "full match")
+		Assert.EqS(g[1], "alice", "group 1")
+		Assert.EqS(g[2], "example", "group 2")
+		Assert.EqS(g[3], "com", "group 3")
+
+		Set nc As Regex
+		nc.Compile("(?:http|https)://(\\w+)")
+		Set gn As List As String = nc.MatchGroups("visit https://alorg")
+		Assert.Eq(gn.Count(), 2, "non-capturing excluded")
+		Assert.EqS(gn[1], "alorg", "captured host")
+
+		Set wb As Regex
+		wb.Compile("\\bcat\\b")
+		Assert.True(wb.IsMatch("a cat sat"), "wb matches whole word")
+		Assert.False(wb.IsMatch("concatenate"), "wb rejects substring")
+		Set nwb As Regex
+		nwb.Compile("\\Bcat\\B")
+		Assert.True(nwb.IsMatch("scattered"), "nwb matches inside word")
+		Assert.False(nwb.IsMatch("a cat sat"), "nwb rejects whole word")
+
+		Set ci As Regex
+		ci.CompileFlags("hello\\s+world", True)
+		Assert.True(ci.IsMatch("HeLLo   WoRLD"), "ignoreCase match")
+
+		Set redos As Regex
+		redos.Compile("((a+)+)b")
+		Assert.Eq(redos.MatchGroups("a".Repeat(40) + "c").Count(), 0, "PikeVM ReDoS safe")
+		Assert.Done()
+	}
+}

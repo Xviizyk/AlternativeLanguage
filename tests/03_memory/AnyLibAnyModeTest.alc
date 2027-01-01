@@ -1,0 +1,91 @@
+# @expect pass #
+# @modes gc,arena #
+# @flags default #
+# @tags regression,memory #
+Use Assert
+Use System
+Use File
+Use Directory
+Use Memory
+Use Path
+Use ../../compiler/packaging/Library
+Use ../../compiler/packaging/LibraryBuilder
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+
+Class AnyLibAnyModeTest {
+	RunWithMode (appSrc As String, searchDirs As Link As List As String, mode As String) {
+		Set prevMode As String = Library.ActiveMemMode
+		Library.ActiveMemMode = mode
+		Set res As Long = -1L
+		Try {
+			Set ld As AstLoader
+			ld.MemMode = mode
+			ld.Overrides["App.alc"] = appSrc
+			Set dirs As List As String
+			For (d As String In searchDirs) dirs.Add(d)
+			Set uAst As AstNode = ld.LoadProgram("App.alc", dirs)
+			Set ly As AstLayout
+			ly.Build(ld)
+			Set tc As AstTypeCheck
+			tc.MemMode = mode
+			If (Not tc.CheckProgram(ld, ly, "App.alc")) Throw Error.Create("typecheck failed in mode " + mode)
+			Set lw As AstLower
+			lw.MemMode = mode
+			lw.UseRealRuntime = True
+			For (gk As String In tc.GcModules.Keys()) lw.GcModules[gk] = True
+			For (gcK As String In tc.GcClasses.Keys()) lw.GcClasses[gcK] = True
+			Set mod As IrModule = lw.LowerWithLayout(ld, ly, "App")
+			IrOpt2.Run(mod)
+			Set interp As Ir2Interp
+			interp.ResetRuntime(mod)
+			res = interp.CallFunc(mod, "App_Main", [], 0)
+		} Finally {
+			Library.ActiveMemMode = prevMode
+		}
+		Return res
+	} As Long
+
+	Main () {
+		Set root As String = System.TempDir() + "/al_any_lib_any_mode_" + Path.FileName(System.ExecutablePath()) + "_" + Memory.Mode()
+		If (Directory.Exists(root)) Directory.Delete(root, True)
+		Directory.Create(root)
+
+		Try {
+			# Library written with GC-only patterns: aliasing after assign, cycles, non-Link list param, internal Use #
+			Set nodeSrc As String = "Class LibNode {\n\tSet Val As Public Integer = 0\n\tSet Next As Public Maybe Link As LibNode = Null\n} As Reference\n"
+			Set gcLibSrc As String = "Use LibNode\n\nClass GcStyleLib {\n\tSet Saved As Public List As Integer\n\n\tAliasAndCycle () As Integer {\n\t\tSet a As List As Integer = [10, 20]\n\t\tSet b As List As Integer = a\n\t\tSaved = a\n\t\tSet n1 As LibNode\n\t\tSet n2 As LibNode\n\t\tn1.Val = 7\n\t\tn2.Val = 8\n\t\tn1.Next = n2\n\t\tn2.Next = n1\n\t\tReturn a.Count() + b.Count() + n1.Val + n2.Val\n\t}\n\n\tMakeList () As List As Integer {\n\t\tSet xs As List As Integer = [1, 2, 3]\n\t\tReturn xs\n\t}\n\n\tSumCopy (xs As List As Integer) As Integer {\n\t\txs.Add(100)\n\t\tReturn xs.Count()\n\t}\n\n\tMutateBorrowed (xs As Link As List As Integer) {\n\t\txs.Add(99)\n\t}\n} As Reference\n"
+
+			File.WriteText(root + "/LibNode.alc", nodeSrc)
+			File.WriteText(root + "/GcStyleLib.alc", gcLibSrc)
+
+			Set libPath As String = root + "/AnyLib.all"
+			LibraryBuilder.BuildLib(libPath, [root + "/LibNode.alc", root + "/GcStyleLib.alc"], "AnyLib", "1.0", [root], False)
+
+			Set appSrc As String = "Use AnyLib/GcStyleLib\n\nClass App {\n\tMain () As Integer {\n\t\tSet g As GcStyleLib\n\t\tSet k As Integer = g.AliasAndCycle()\n\t\tSet ys As List As Integer = g.MakeList()\n\t\tSet myList As List As Integer = [5, 6]\n\t\tSet s As Integer = g.SumCopy(myList)\n\t\tg.MutateBorrowed(myList)\n\t\tReturn k + ys.Count() + s + myList.Count()\n\t}\n}\n"
+
+			Assert.EqL(RunWithMode(appSrc, [root], "gc"), 28L, "gc-style .all works in gc")
+			Assert.EqL(RunWithMode(appSrc, [root], "arena"), 28L, "gc-style .all works in arena")
+			Assert.EqL(RunWithMode(appSrc, [root], "own"), 28L, "gc-style .all works in own")
+
+			# Verify user code in own mode is still strictly borrow-checked #
+			Set badApp As String = "Use AnyLib/GcStyleLib\n\nClass App {\n\tMain () As Integer {\n\t\tSet x As List As Integer = [1]\n\t\tSet y As List As Integer = x\n\t\tReturn x.Count() + y.Count()\n\t}\n}\n"
+			Set ownCaught As Boolean = False
+			Try {
+				Set uBad As Long = RunWithMode(badApp, [root], "own")
+			} Catch (e As Error) {
+				ownCaught = e.Message.Contains("typecheck failed in mode own")
+			}
+			Assert.True(ownCaught, "user code in own mode still borrow-checked")
+		} Finally {
+			If (Directory.Exists(root)) Directory.Delete(root, True)
+		}
+		Assert.Done()
+	}
+}

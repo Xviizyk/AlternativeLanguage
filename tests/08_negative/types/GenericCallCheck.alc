@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains cannot assign #
+# @tags negative,phase2 #
+Use Algorithm
+
+Class GenericCallCheck {
+	Main () {
+		Set xs As List As Integer = [1, 2]
+		Set s As String = Algorithm.Max(xs)
+	}
+}

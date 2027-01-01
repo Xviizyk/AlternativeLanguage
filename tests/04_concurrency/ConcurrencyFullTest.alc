@@ -1,0 +1,105 @@
+# @expect pass #
+# @modes gc,own #
+# @flags default,--fast #
+# @tags regression,concurrency #
+Use Assert
+Use Thread
+Use WaitGroup
+Use RwLock
+Use AtomicLong
+Use Collections/Channel
+
+Class ConcurrencyFullTest {
+	Main () {
+		Assert.True(Thread.CpuCount() >= 1, "cpu count >= 1")
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+
+		Set wg As WaitGroup
+		Set sum As AtomicLong
+		wg.Add(8)
+		Set ts As List As Thread
+		For (i As Integer In Range(8)) {
+			Set th As Thread = Thread.Spawn(Lambda () {
+				For (k As Integer In Range(100)) {
+					Set u As Long = sum.Increment()
+				}
+				wg.Done()
+			})
+			ts.Add(th)
+		}
+		Assert.True(wg.WaitMs(10000), "waitgroup finished")
+		Assert.EqL(sum.Get(), 800L, "waitgroup sum")
+		For (t As Thread In ts) t.Join()
+
+		Set rw As RwLock
+		Set val As Integer = 0
+		Set readOk As AtomicLong
+		Set rwThreads As List As Thread
+		For (w As Integer In Range(4)) {
+			Set wt As Thread = Thread.Spawn(Lambda () {
+				For (step As Integer In Range(25)) {
+					rw.WriteLock()
+					val += 1
+					rw.WriteUnlock()
+				}
+			})
+			rwThreads.Add(wt)
+		}
+		For (r As Integer In Range(4)) {
+			Set rt As Thread = Thread.Spawn(Lambda () {
+				For (step As Integer In Range(50)) {
+					rw.ReadLock()
+					If (val >= 0) { Set u2 As Long = readOk.Increment() }
+					rw.ReadUnlock()
+				}
+			})
+			rwThreads.Add(rt)
+		}
+		For (t2 As Thread In rwThreads) t2.Join()
+		Assert.Eq(val, 100, "rwlock writer total")
+		Assert.EqL(readOk.Get(), 200L, "rwlock reader checks")
+
+		Set ch As Channel As Integer
+		ch.Init(8)
+		Set prodWg As WaitGroup
+		prodWg.Add(2)
+		Set p1 As Thread = Thread.Spawn(Lambda () {
+			For (i As Integer In Range(1, 51)) {
+				Set ok As Boolean = ch.Send(i)
+			}
+			prodWg.Done()
+		})
+		Set p2 As Thread = Thread.Spawn(Lambda () {
+			For (j As Integer In Range(51, 101)) {
+				Set ok As Boolean = ch.Send(j)
+			}
+			prodWg.Done()
+		})
+		Set consumedSum As AtomicLong
+		Set c1 As Thread = Thread.Spawn(Lambda () {
+			While (True) {
+				Set v As Maybe Integer = ch.Recv()
+				If (v Is Null) Break
+				Set u3 As Long = consumedSum.Add((v As NotMaybe) As Long)
+			}
+		})
+		Set c2 As Thread = Thread.Spawn(Lambda () {
+			While (True) {
+				Set v As Maybe Integer = ch.Recv()
+				If (v Is Null) Break
+				Set u4 As Long = consumedSum.Add((v As NotMaybe) As Long)
+			}
+		})
+		prodWg.Wait()
+		ch.Close()
+		p1.Join()
+		p2.Join()
+		c1.Join()
+		c2.Join()
+		Assert.EqL(consumedSum.Get(), 5050L, "channel sum 1..100")
+		Assert.Done()
+	}
+}

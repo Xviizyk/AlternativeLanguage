@@ -2,6 +2,8 @@ Use ../backend/Bytes
 Use ../backend/Target
 Use Bits
 Use DebugData
+Use ByteArray
+Use Unsafe
 
 Class Pdb {
 	U32L (out As Link As Bytes, v As Long) {
@@ -54,10 +56,11 @@ Class Pdb {
 		Return Bits.And(res, 4294967295L)
 	} As Static Long
 
-	Fnv32 (data As Link As List As Integer, seed As Long, tag As String) {
+	Fnv32 (data As Link As ByteArray, seed As Long, tag As String) {
 		Set h As Long = Bits.And(seed, 4294967295L)
+		Set dp As Long = data.Ptr()
 		For (i As Integer In Range(data.Count())) {
-			h = Bits.And(Bits.Xor(h, Bits.And(data[i] As Long, 255L)) * 16777619L, 4294967295L)
+			h = Bits.And(Bits.Xor(h, Unsafe.Load8(dp + (i As Long))) * 16777619L, 4294967295L)
 		}
 		Set tb As List As Integer = DebugData.Utf8Of(tag)
 		For (j As Integer In Range(tb.Count())) {
@@ -66,7 +69,7 @@ Class Pdb {
 		Return h
 	} As Static Long
 
-	ComputeGuid (code As Link As List As Integer, pdbBaseName As String) {
+	ComputeGuid (code As Link As ByteArray, pdbBaseName As String) {
 		Set g As List As Integer
 		Set seeds As List As Long = [2166136261L, 16777619L, 2654435761L, 2246822519L]
 		For (si As Integer In Range(4)) {
@@ -79,7 +82,7 @@ Class Pdb {
 		Return g
 	} As Static List As Integer
 
-	ComputeTimestamp (code As Link As List As Integer, pdbBaseName As String) {
+	ComputeTimestamp (code As Link As ByteArray, pdbBaseName As String) {
 		Set ts As Long = Fnv32(code, 3735928559L, pdbBaseName)
 		If (ts == 0L) ts = 1L
 		Return ts
@@ -100,8 +103,8 @@ Class Pdb {
 	FinishCvRec (out As Link As Bytes, recStart As Integer) {
 		While ((out.Count() - recStart) % 4 != 0) out.Byte(0)
 		Set recLen As Integer = out.Count() - recStart - 2
-		out.Data.Put(recStart, Bits.And(recLen, 255))
-		out.Data.Put(recStart + 1, Bits.And(Bits.ShiftRight(recLen, 8), 255))
+		out.Data.SetAt(recStart, Bits.And(recLen, 255))
+		out.Data.SetAt(recStart + 1, Bits.And(Bits.ShiftRight(recLen, 8), 255))
 	} As Static
 
 	BuildTpiEmpty () {
@@ -165,7 +168,8 @@ Class Pdb {
 		U32L(s, 4026466046L)
 		s.U32(1)
 		s.U32(namesBuf.Count())
-		For (b As Integer In namesBuf.Data) s.Data.Add(b)
+		s.Data.AppendByteArray(namesBuf.Data)
+		namesBuf.Data.Free()
 		s.U32(cap)
 		For (bv As Integer In buckets) s.U32(bv)
 		s.U32(dbg.Files.Count())
@@ -195,7 +199,7 @@ Class Pdb {
 		out.U16(0)
 		out.U32(secOff)
 		out.U32(size)
-		U32L(out, 3758096480L)
+		U32L(out, 1610612768L)
 		out.U16(0)
 		out.U16(0)
 		out.U32(0)
@@ -204,7 +208,7 @@ Class Pdb {
 
 	BuildSectionHdrStream (imgSecSize As Integer) {
 		Set s As Bytes
-		PutFixed8(s, ".image")
+		PutFixed8(s, ".text")
 		s.U32(imgSecSize)
 		s.U32(4096)
 		s.U32(imgSecSize)
@@ -213,7 +217,7 @@ Class Pdb {
 		s.U32(0)
 		s.U16(0)
 		s.U16(0)
-		U32L(s, 3758096480L)
+		U32L(s, 1610612768L)
 		Return s
 	} As Static Bytes
 
@@ -303,7 +307,8 @@ Class Pdb {
 		U32L(gsi, 4046391578L)
 		gsi.U32(hashRecs.Count())
 		gsi.U32(516 + compBuckets.Count() * 4)
-		For (hb As Integer In hashRecs.Data) gsi.Data.Add(hb)
+		gsi.Data.AppendByteArray(hashRecs.Data)
+		hashRecs.Data.Free()
 		For (wVal As Long In bmpWords) U32L(gsi, wVal)
 		For (cb As Integer In compBuckets) gsi.U32(cb)
 
@@ -332,7 +337,8 @@ Class Pdb {
 		outPublics.U16(0)
 		outPublics.U32(0)
 		outPublics.U32(0)
-		For (gb As Integer In gsi.Data) outPublics.Data.Add(gb)
+		outPublics.Data.AppendByteArray(gsi.Data)
+		gsi.Data.Free()
 		For (idx As Integer In order) outPublics.U32(pubRecOff[idx])
 	} As Static
 
@@ -384,19 +390,23 @@ Class Pdb {
 			PutCStr(outMod, dbg.FnName[fni])
 			FinishCvRec(outMod, pOff)
 
-			If (Not dbg.FnHasEnv[fni] And Not dbg.FnHasHot[fni]) {
+			If (Not dbg.FnHasEnv[fni]) {
+				Set hotMask As String = ""
+				If (fni < dbg.FnHotMask.Count()) hotMask = dbg.FnHotMask[fni]
 				Set vs As Integer = dbg.FnVarStart[fni]
 				Set vc As Integer = dbg.FnVarCount[fni]
 				Set np As Integer = dbg.FnNParams[fni]
 				For (vi As Integer In Range(vc)) {
 					Set idx As Integer = vs + vi
+					If (DebugData.IsHot(hotMask, dbg.VarSlot[idx])) Continue
 					Set tk As Integer = DebugData.TypeKind(dbg.VarType[idx])
 					Set ti As Integer = 1539
 					If (dbg.PointerSize == 4) ti = 1027
 					If (tk == 1) ti = 118
 					If (tk == 2) ti = 65
 					If (tk == 3) ti = 48
-					Set disp As Integer = DebugData.SlotDisp(np, dbg.VarSlot[idx])
+					Set disp As Integer = 0
+					If (dbg.VarDisp.Count() > idx) { disp = dbg.VarDisp[idx] } Else { disp = DebugData.SlotDisp(np, dbg.VarSlot[idx]) }
 					Set rv As Integer = outMod.Count()
 					outMod.U16(0)
 					outMod.U16(4369)
@@ -465,7 +475,8 @@ Class Pdb {
 				If (lnBuf.Count() > 12) {
 					outMod.U32(242)
 					outMod.U32(lnBuf.Count())
-					For (lb As Integer In lnBuf.Data) outMod.Data.Add(lb)
+					outMod.Data.AppendByteArray(lnBuf.Data)
+					lnBuf.Data.Free()
 				}
 			}
 		}
@@ -518,13 +529,14 @@ Class Pdb {
 		For (fi As Integer In Range(nFiles)) fileInfo.U32(0)
 		Set fNamesBuf As Bytes
 		For (fi2 As Integer In Range(nFiles)) {
-			fileInfo.Data.Put(8 + fi2 * 4, Bits.And(fNamesBuf.Count(), 255))
-			fileInfo.Data.Put(8 + fi2 * 4 + 1, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 8), 255))
-			fileInfo.Data.Put(8 + fi2 * 4 + 2, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 16), 255))
-			fileInfo.Data.Put(8 + fi2 * 4 + 3, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 24), 255))
+			fileInfo.Data.SetAt(8 + fi2 * 4, Bits.And(fNamesBuf.Count(), 255))
+			fileInfo.Data.SetAt(8 + fi2 * 4 + 1, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 8), 255))
+			fileInfo.Data.SetAt(8 + fi2 * 4 + 2, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 16), 255))
+			fileInfo.Data.SetAt(8 + fi2 * 4 + 3, Bits.And(Bits.ShiftRight(fNamesBuf.Count(), 24), 255))
 			PutCStr(fNamesBuf, dbg.Files[fi2])
 		}
-		For (nb As Integer In fNamesBuf.Data) fileInfo.Data.Add(nb)
+		fileInfo.Data.AppendByteArray(fNamesBuf.Data)
+		fNamesBuf.Data.Free()
 		fileInfo.Pad(4)
 
 		Set optHdr As Bytes
@@ -557,11 +569,16 @@ Class Pdb {
 		dbi.U16(0)
 		dbi.U16(CoffMachine(t.Arch))
 		dbi.U32(0)
-		For (b As Integer In modInfo.Data) dbi.Data.Add(b)
-		For (b As Integer In secContrib.Data) dbi.Data.Add(b)
-		For (b As Integer In secMap.Data) dbi.Data.Add(b)
-		For (b As Integer In fileInfo.Data) dbi.Data.Add(b)
-		For (b As Integer In optHdr.Data) dbi.Data.Add(b)
+		dbi.Data.AppendByteArray(modInfo.Data)
+		modInfo.Data.Free()
+		dbi.Data.AppendByteArray(secContrib.Data)
+		secContrib.Data.Free()
+		dbi.Data.AppendByteArray(secMap.Data)
+		secMap.Data.Free()
+		dbi.Data.AppendByteArray(fileInfo.Data)
+		fileInfo.Data.Free()
+		dbi.Data.AppendByteArray(optHdr.Data)
+		optHdr.Data.Free()
 		Return dbi
 	} As Static Bytes
 
@@ -638,33 +655,44 @@ Class Pdb {
 
 		For (f2 As Integer In Range(4096)) out.Byte(255)
 
-		For (b As Integer In sPdbInfo.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sPdbInfo.Data)
+		sPdbInfo.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sTpi.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sTpi.Data)
+		sTpi.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sDbi.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sDbi.Data)
+		sDbi.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sIpi.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sIpi.Data)
+		sIpi.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sNames.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sNames.Data)
+		sNames.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sMod.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sMod.Data)
+		sMod.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sSecHdr.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sSecHdr.Data)
+		sSecHdr.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sSymRec.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sSymRec.Data)
+		sSymRec.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sPublics.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sPublics.Data)
+		sPublics.Data.Free()
 		out.Pad(4096)
-		For (b As Integer In sGlobals.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(sGlobals.Data)
+		sGlobals.Data.Free()
 		out.Pad(4096)
 
-		For (b As Integer In dirBytes.Data) out.Data.Add(b)
+		out.Data.AppendByteArray(dirBytes.Data)
+		dirBytes.Data.Free()
 		out.Pad(4096)
 
 		For (db As Integer In dirBlocks) out.U32(db)
 		out.Pad(4096)
 
 		Return out.Data
-	} As Static List As Integer
+	} As Static ByteArray
 } As Static

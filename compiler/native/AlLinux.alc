@@ -7,8 +7,49 @@ Class AlLinux {
 	Set Input As Private Long = 0L
 	Set InputAt As Private Long = 0L
 	Set InputLength As Private Long = 0L
-	Set ProcExit As Private Integer = 0
-	Set ProcOut As Private String = ""
+	Set ProcSlotsReady As Private Boolean = False
+	Set ProcExitSlots As Private List As Integer
+	Set ProcOutSlots As Private List As String
+
+	EnsureProcSlots () {
+		If (AlLinux.ProcSlotsReady) {
+			Unsafe.MemFence()
+			Return
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Not AlLinux.ProcSlotsReady) {
+			For (i As Integer In Range(257)) {
+				AlLinux.ProcExitSlots.Add(0)
+				AlLinux.ProcOutSlots.Add("")
+			}
+			Unsafe.MemFence()
+			AlLinux.ProcSlotsReady = True
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+	}
+
+	GetThreadSlotId () {
+		Set lp As Long = Unsafe.MemLockAddr()
+		If (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) {
+			Unsafe.GcSafeEnter()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			Unsafe.GcSafeExit()
+		}
+		Set regs As Long = Unsafe.GcRootsRegs()
+		Set sp As Long = Unsafe.Load64(regs + 40L)
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
+		Set base As Long = Unsafe.ThreadSlotsAddr()
+		For (i As Integer In Range(256)) {
+			Set sl As Long = base + (i * 96) As Long
+			Set lo As Long = Unsafe.Load64(sl)
+			Set hi As Long = Unsafe.Load64(sl + 8L)
+			If (hi > 1L And sp >= lo And sp < hi) Return i
+		}
+		Return 256
+	} As Integer
 	Set ClockBuf As Private Long = 0L
 	Set SleepSlots As Private Long = 0L
 	Set ShellSlots As Private Long = 0L
@@ -23,7 +64,10 @@ Class AlLinux {
 	} As Long
 
 	SysWrite (fd As Long, address As Long, count As Long) {
-		Return Unsafe.Syscall(Number(1L, 4L, 64L, 4L), fd, address, count)
+		Unsafe.GcSafeEnter()
+		Set r As Long = Unsafe.Syscall(Number(1L, 4L, 64L, 4L), fd, address, count)
+		Unsafe.GcSafeExit()
+		Return r
 	} As Long
 
 	SysClose (fd As Long) {
@@ -32,8 +76,33 @@ Class AlLinux {
 
 	Set Free As Private Long = 0L
 	Set Limit As Private Long = 0L
+	Set SignalsReady As Private Boolean = False
+
+	SetupSignals () {
+		If (AlLinux.SignalsReady) Return
+		AlLinux.SignalsReady = True
+		Set thunk As Long = Unsafe.CrashThunkAddr()
+		If (thunk == 0L) Return
+		Set act As Long = AlOsPage_Alloc_L(4096L)
+		If (act == 0L) Return
+		Unsafe.Store64(act, thunk)
+		Set flags As Long = 4L
+		Set restorer As Long = Unsafe.SigRestorerAddr()
+		If (restorer != 0L) {
+			flags = Bits.Or(flags, 67108864L)
+			Unsafe.Store64(act + 16L, restorer)
+		}
+		Unsafe.Store64(act + 8L, flags)
+		Set nr As Long = Number(13L, 174L, 134L, 174L)
+		Set u1 As Long = Unsafe.Syscall(nr, 11L, act, 0L, 8L)
+		Set u2 As Long = Unsafe.Syscall(nr, 8L, act, 0L, 8L)
+		Set u3 As Long = Unsafe.Syscall(nr, 7L, act, 0L, 8L)
+		Set u4 As Long = Unsafe.Syscall(nr, 4L, act, 0L, 8L)
+		AlOsPage_Free_L(act, 4096L)
+	}
 
 	alloc (bytes As Long) {
+		If (Not AlLinux.SignalsReady) SetupSignals()
 		Set size As Long = bytes + 15L
 		size -= size % 16L
 		If (AlLinux.Free + size > AlLinux.Limit) Grow(size)
@@ -117,7 +186,7 @@ Class AlLinux {
 	}
 
 	System_CpuCount () {
-		Set mask As Long = Unsafe.Alloc(128L)
+		Set mask As Long = AlHeap.AllocZero(128L)
 		Set n As Long = Unsafe.Syscall(Number(204L, 242L, 123L, 242L), 0L, 128L, mask)
 		Set count As Long = 0L
 		Set i As Long = 0L
@@ -129,6 +198,7 @@ Class AlLinux {
 			}
 			i += 1L
 		}
+		AlHeap.Free(mask)
 		If (count == 0L) Return 1L
 		Return count
 	} As Long
@@ -175,7 +245,11 @@ Class AlLinux {
 
 	Print (fd As Long, s As String, newline As Boolean) {
 		Set ioLk As Long = Unsafe.IoLockAddr()
-		While (Unsafe.AtomicCas64(ioLk, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Unsafe.AtomicCas64(ioLk, 0L, 1L) != 0L) {
+			Unsafe.GcSafeEnter()
+			While (Unsafe.AtomicCas64(ioLk, 0L, 1L) != 0L) Unsafe.CpuPause()
+			Unsafe.GcSafeExit()
+		}
 		If (AlLinux.Console == 0L) AlLinux.Console = Unsafe.Alloc(1024L)
 		Set buffer As Long = AlLinux.Console
 		Set p As Long = Unsafe.AddressOf(s)
@@ -247,7 +321,10 @@ Class AlLinux {
 		Set buffer As Long = AlHeap.Alloc(size + 1L)
 		Set got As Long = 0L
 		While (got < size) {
+			Unsafe.GcSafeEnter()
 			Set r As Long = Unsafe.Syscall(Number(0L, 3L, 63L, 3L), fd, buffer + got, size - got)
+			Unsafe.GcSafeExit()
+			If (r == -4L) Continue
 			If (r <= 0L) Break
 			got += r
 		}
@@ -346,7 +423,10 @@ Class AlLinux {
 		Set buffer As Long = AlHeap.Alloc(size + 1L)
 		Set got As Long = 0L
 		While (got < size) {
+			Unsafe.GcSafeEnter()
 			Set r As Long = Unsafe.Syscall(Number(0L, 3L, 63L, 3L), fd, buffer + got, size - got)
+			Unsafe.GcSafeExit()
+			If (r == -4L) Continue
 			If (r <= 0L) Break
 			got += r
 		}
@@ -480,7 +560,9 @@ Class AlLinux {
 		Set names As List As String
 		Set buffer As Long = AlHeap.Alloc(8192L)
 		While (True) {
+			Unsafe.GcSafeEnter()
 			Set length As Long = Unsafe.Syscall(Number(217L, 220L, 61L, 217L), fd, buffer, 8192L)
+			Unsafe.GcSafeExit()
 			If (length <= 0L) Break
 			Set entry As Long = buffer
 			While (entry < buffer + length) {
@@ -489,8 +571,13 @@ Class AlLinux {
 				While (Unsafe.Load8(name + n) != 0L) n += 1L
 				Set dot As Boolean = False
 				If (Unsafe.Load8(name) == 46L) dot = n == 1L Or (n == 2L And Unsafe.Load8(name + 1L) == 46L)
-				Set isFolder As Boolean = Unsafe.Load8(entry + 18L) == 4L
-				If (Not dot And isFolder == folders) names.Add(AlRuntime.FromUtf8(name, n))
+				If (Not dot) {
+					Set dType As Long = Unsafe.Load8(entry + 18L)
+					Set nmS As String = AlRuntime.FromUtf8(name, n)
+					Set isFolder As Boolean = dType == 4L
+					If (dType == 0L) isFolder = Directory_Exists(path + "/" + nmS)
+					If (isFolder == folders) names.Add(nmS)
+				}
 				entry += Unsafe.Load8(entry + 16L) + 256L * Unsafe.Load8(entry + 17L)
 			}
 		}
@@ -520,7 +607,9 @@ Class AlLinux {
 	InputByte () {
 		If (AlLinux.InputAt >= AlLinux.InputLength) {
 			If (AlLinux.Input == 0L) AlLinux.Input = Unsafe.Alloc(4096L)
+			Unsafe.GcSafeEnter()
 			AlLinux.InputLength = Unsafe.Syscall(Number(0L, 3L, 63L, 3L), 0L, AlLinux.Input, 4096L)
+			Unsafe.GcSafeExit()
 			AlLinux.InputAt = 0L
 			If (AlLinux.InputLength <= 0L) {
 				AlLinux.InputLength = 0L
@@ -688,20 +777,21 @@ Class AlLinux {
 		Set size As Long = Unsafe.Syscall(seek, fd, 0L, 2L)
 		Set unused As Long = Unsafe.Syscall(seek, fd, 0L, 0L)
 		If (size < 0L) size = 0L
-		Set buf As Long = Unsafe.Alloc(size + 1L)
+		Set buf As Long = AlHeap.Alloc(size + 1L)
 		Set got As Long = 0L
 		While (got < size) {
 			Set r As Long = Unsafe.Syscall(Number(0L, 3L, 63L, 3L), fd, buf + got, size - got)
 			If (r <= 0L) Break
 			got += r
 		}
+		Unsafe.Store8(buf + got, 0L)
 		SysClose(fd)
 		Unsafe.Store64(outSize, got)
 		Return buf
 	} As Long
 
 	JoinPath (dir As Long, dl As Long, name As Long, nl As Long) {
-		Set out As Long = Unsafe.Alloc(dl + nl + 1L)
+		Set out As Long = AlHeap.AllocZero(dl + nl + 1L)
 		Set i As Long = 0L
 		While (i < dl) {
 			Unsafe.Store8(out + i, Unsafe.Load8(dir + i))
@@ -733,27 +823,34 @@ Class AlLinux {
 	Native_Load (name As String) {
 		Set w As Long = WordSize()
 		Set wide As Boolean = w == 8L
-		Set nm As Long = PathBytes(name)
+		Set nm As Long = PathBytesHeap(name)
 		Set nl As Long = CStrLen(nm)
-		Set outSize As Long = Unsafe.Alloc(8L)
+		Set outSize As Long = AlHeap.AllocZero(8L)
 		Set data As Long = 0L
-		Set dir As Long = Unsafe.Alloc(512L)
-		Set dl As Long = Unsafe.Syscall(Number(267L, 305L, 78L, 332L), -100L, PathBytes("/proc/self/exe"), dir, 511L)
+		Set dir As Long = AlHeap.AllocZero(512L)
+		Set selfExe As Long = PathBytesHeap("/proc/self/exe")
+		Set dl As Long = Unsafe.Syscall(Number(267L, 305L, 78L, 332L), -100L, selfExe, dir, 511L)
+		AlHeap.Free(selfExe)
 		If (dl > 0L) {
 			While (dl > 0L And Unsafe.Load8(dir + dl - 1L) != 47L) dl -= 1L
-			If (dl > 0L) data = TryReadFile(JoinPath(dir, dl, nm, nl), outSize)
+			If (dl > 0L) {
+				Set jp As Long = JoinPath(dir, dl, nm, nl)
+				data = TryReadFile(jp, outSize)
+				AlHeap.Free(jp)
+			}
 		}
+		AlHeap.Free(dir)
 		If (data == 0L) data = TryReadFile(nm, outSize)
 		If (data == 0L) {
 			Set envAddr As Long = System_GetEnv("AL_LIBRARY_PATH")
 			If (envAddr != 0L) {
-				Set envBytes As Long = PathBytes(Unsafe.AsString(envAddr))
+				Set envBytes As Long = PathBytesHeap(Unsafe.AsString(envAddr))
 				Set pos As Long = 0L
 				While (data == 0L And Unsafe.Load8(envBytes + pos) != 0L) {
 					Set start As Long = pos
 					While (Unsafe.Load8(envBytes + pos) != 0L And Unsafe.Load8(envBytes + pos) != 58L) pos += 1L
 					Set k As Long = pos - start
-					Set candidate As Long = Unsafe.Alloc(k + nl + 2L)
+					Set candidate As Long = AlHeap.AllocZero(k + nl + 2L)
 					Set i As Long = 0L
 					While (i < k) {
 						Unsafe.Store8(candidate + i, Unsafe.Load8(envBytes + start + i))
@@ -766,15 +863,23 @@ Class AlLinux {
 						i += 1L
 					}
 					data = TryReadFile(candidate, outSize)
+					AlHeap.Free(candidate)
 					If (Unsafe.Load8(envBytes + pos) == 58L) pos += 1L
 				}
+				AlHeap.Free(envBytes)
 			}
 		}
+		AlHeap.Free(nm)
 		Set size As Long = Unsafe.Load64(outSize)
+		AlHeap.Free(outSize)
 		Set hdrSize As Long = 52L
 		If (wide) hdrSize = 64L
-		If (data == 0L Or size < hdrSize) Throw Error.Create("Cannot load the library " + name)
+		If (data == 0L Or size < hdrSize) {
+			If (data != 0L) AlHeap.Free(data)
+			Throw Error.Create("Cannot load the library " + name)
+		}
 		If (Unsafe.Load8(data) != 127L Or Unsafe.Load8(data + 1L) != 69L Or Unsafe.Load8(data + 2L) != 76L Or Unsafe.Load8(data + 3L) != 70L Or Unsafe.Load16(data + 16L) != 3L Or Unsafe.Load16(data + 18L) != ElfMachine()) {
+			AlHeap.Free(data)
 			Throw Error.Create("Not a shared library for this processor: " + name)
 		}
 		Set phoff As Long = Unsafe.Load32(data + 28L)
@@ -812,11 +917,17 @@ Class AlLinux {
 			}
 			i += 1L
 		}
-		If (Not hasSeg Or hi <= lo Or dynv == 0L) Throw Error.Create("Damaged shared library: " + name)
+		If (Not hasSeg Or hi <= lo Or dynv == 0L) {
+			AlHeap.Free(data)
+			Throw Error.Create("Damaged shared library: " + name)
+		}
 		lo -= lo % 4096L
 		Set span As Long = (hi - lo + 4095L) / 4096L * 4096L
 		Set region As Long = Unsafe.Syscall(Number(9L, 192L, 222L, 192L), 0L, span, 3L, 34L, -1L, 0L)
-		If (region < 0L And region > -4096L) Throw Error.Create("Out of memory loading the library " + name)
+		If (region < 0L And region > -4096L) {
+			AlHeap.Free(data)
+			Throw Error.Create("Out of memory loading the library " + name)
+		}
 		i = 0L
 		While (i < phnum) {
 			Set ph As Long = data + phoff + i * phSize
@@ -914,6 +1025,7 @@ Class AlLinux {
 			}
 			i += 1L
 		}
+		AlHeap.Free(data)
 		Unsafe.FlushCode(region, span)
 		i = 0L
 		While (i < initsz / w) {
@@ -940,7 +1052,7 @@ Class AlLinux {
 		Set hash As Long = Unsafe.Load64(handle + 8L)
 		Set syms As Long = Unsafe.Load64(handle + 16L)
 		Set strs As Long = Unsafe.Load64(handle + 24L)
-		Set nm As Long = PathBytes(name)
+		Set nm As Long = PathBytesHeap(name)
 		Set nbucket As Long = Unsafe.Load32(hash)
 		Set idx As Long = Unsafe.Load32(hash + 4L * (2L + ElfHashBytes(nm) % nbucket))
 		While (idx != 0L) {
@@ -954,10 +1066,12 @@ Class AlLinux {
 				k += 1L
 			}
 			If (Unsafe.Load8(s + k) == 0L And Unsafe.Load8(nm + k) == 0L) {
+				AlHeap.Free(nm)
 				Return bias + LoadPtr(sym + valOff)
 			}
 			idx = Unsafe.Load32(hash + 4L * (2L + nbucket + idx))
 		}
+		AlHeap.Free(nm)
 		Throw Error.Create("The library has no function " + name)
 		Return 0L
 	} As Long
@@ -1141,8 +1255,10 @@ Class AlLinux {
 	}
 
 	Process_RunShell (cmd As String) {
-		AlLinux.ProcOut = ""
-		AlLinux.ProcExit = -1
+		EnsureProcSlots()
+		Set tid As Integer = GetThreadSlotId()
+		AlLinux.ProcOutSlots[tid] = ""
+		AlLinux.ProcExitSlots[tid] = -1
 		Set shSlot As Long = AcquireShellSlot()
 		Set fds As Long = 0L
 		Set argv As Long = 0L
@@ -1156,23 +1272,30 @@ Class AlLinux {
 			drain = Unsafe.Load64(shSlot + 32L)
 			statusPtr = Unsafe.Load64(shSlot + 40L)
 		} Else {
-			fds = Unsafe.Alloc(16L)
-			argv = Unsafe.Alloc(32L)
-			buf = Unsafe.Alloc(65536L)
-			drain = Unsafe.Alloc(4096L)
-			statusPtr = Unsafe.Alloc(8L)
+			fds = AlHeap.AllocZero(16L)
+			argv = AlHeap.AllocZero(32L)
+			buf = AlHeap.Alloc(65536L)
+			drain = AlHeap.Alloc(4096L)
+			statusPtr = AlHeap.AllocZero(8L)
 		}
 		If (Unsafe.Syscall(Number(293L, 331L, 59L, 359L), fds, 524288L) < 0L) {
+			If (shSlot == 0L) {
+				AlHeap.Free(fds)
+				AlHeap.Free(argv)
+				AlHeap.Free(buf)
+				AlHeap.Free(drain)
+				AlHeap.Free(statusPtr)
+			}
 			ReleaseShellSlot(shSlot)
-			AlLinux.ProcOut = "Process: pipe2() failed"
+			AlLinux.ProcOutSlots[tid] = "Process: pipe2() failed"
 			Return False
 		}
 		Set rfd As Long = Unsafe.Load32(fds)
 		Set wfd As Long = Unsafe.Load32(fds + 4L)
 		Set w As Long = WordSize()
-		Set shPath As Long = PathBytes("/bin/sh")
-		Set arg1 As Long = PathBytes("-c")
-		Set arg2 As Long = PathBytes(cmd)
+		Set shPath As Long = PathBytesHeap("/bin/sh")
+		Set arg1 As Long = PathBytesHeap("-c")
+		Set arg2 As Long = PathBytesHeap(cmd)
 		StorePtr(argv, shPath)
 		StorePtr(argv + w, arg1)
 		StorePtr(argv + 2L * w, arg2)
@@ -1187,8 +1310,18 @@ Class AlLinux {
 		If (pid < 0L) {
 			SysClose(rfd)
 			SysClose(wfd)
+			AlHeap.Free(shPath)
+			AlHeap.Free(arg1)
+			AlHeap.Free(arg2)
+			If (shSlot == 0L) {
+				AlHeap.Free(fds)
+				AlHeap.Free(argv)
+				AlHeap.Free(buf)
+				AlHeap.Free(drain)
+				AlHeap.Free(statusPtr)
+			}
 			ReleaseShellSlot(shSlot)
-			AlLinux.ProcOut = "Process: clone() failed"
+			AlLinux.ProcOutSlots[tid] = "Process: clone() failed"
 			Return False
 		}
 		If (pid == 0L) {
@@ -1205,6 +1338,9 @@ Class AlLinux {
 			exit(127L)
 		}
 		SysClose(wfd)
+		AlHeap.Free(shPath)
+		AlHeap.Free(arg1)
+		AlHeap.Free(arg2)
 		Set cap As Long = 65536L
 		Set maxCap As Long = 16777216L
 		Set dynBuf As Long = 0L
@@ -1225,35 +1361,55 @@ Class AlLinux {
 				cap = newCap
 			}
 			Set r As Long = 0L
+			Unsafe.GcSafeEnter()
 			If (total < cap) {
 				r = Unsafe.Syscall(readNr, rfd, activeBuf + total, cap - total)
 				If (r > 0L) total += r
 			} Else {
 				r = Unsafe.Syscall(readNr, rfd, drain, 4096L)
 			}
+			Unsafe.GcSafeExit()
+			If (r == -4L) Continue
 			If (r <= 0L) Break
 		}
 		SysClose(rfd)
+		Unsafe.GcSafeEnter()
 		Set wt As Long = Unsafe.Syscall(Number(61L, 114L, 260L, 114L), pid, statusPtr, 0L, 0L)
+		Unsafe.GcSafeExit()
 		Set st As Long = Unsafe.Load32(statusPtr)
+		Set ec As Integer = 0
 		If (Bits.And(st, 127L) == 0L) {
-			AlLinux.ProcExit = Bits.And(Bits.ShiftRight(st, 8), 255L) As Integer
+			ec = Bits.And(Bits.ShiftRight(st, 8), 255L) As Integer
 		} Else {
-			AlLinux.ProcExit = (128L + Bits.And(st, 127L)) As Integer
+			ec = (128L + Bits.And(st, 127L)) As Integer
 		}
-		AlLinux.ProcOut = AlRuntime.FromUtf8(activeBuf, total)
+		AlLinux.ProcExitSlots[tid] = ec
+		AlLinux.ProcOutSlots[tid] = AlRuntime.FromUtf8(activeBuf, total)
 		If (dynBuf != 0L) AlHeap.Free(dynBuf)
+		If (shSlot == 0L) {
+			AlHeap.Free(fds)
+			AlHeap.Free(argv)
+			AlHeap.Free(buf)
+			AlHeap.Free(drain)
+			AlHeap.Free(statusPtr)
+		}
 		ReleaseShellSlot(shSlot)
-		Return AlLinux.ProcExit == 0
+		Return ec == 0
 	} As Boolean
 
 	Process_LastExit () {
-		Return AlLinux.ProcExit
+		EnsureProcSlots()
+		Return AlLinux.ProcExitSlots[GetThreadSlotId()]
 	} As Integer
 
 	Process_LastOutput () {
-		Return AlLinux.ProcOut
+		EnsureProcSlots()
+		Return AlLinux.ProcOutSlots[GetThreadSlotId()]
 	} As String
+
+	SetEnv (name As String, value As String) {
+		Return False
+	} As Boolean
 
 	RandomSeed () {
 		Set buf As Long = AlHeap.AllocZero(8L)
@@ -1357,16 +1513,21 @@ Class AlLinux {
 				cap = newCap
 			}
 			Set r As Long = 0L
+			Unsafe.GcSafeEnter()
 			If (total < cap) {
 				r = Unsafe.Syscall(readNr, rfd, buf + total, cap - total)
 				If (r > 0L) total += r
 			} Else {
 				r = Unsafe.Syscall(readNr, rfd, drain, 4096L)
 			}
+			Unsafe.GcSafeExit()
+			If (r == -4L) Continue
 			If (r <= 0L) Break
 		}
 		SysClose(rfd)
+		Unsafe.GcSafeEnter()
 		Set wt As Long = Unsafe.Syscall(Number(61L, 114L, 260L, 114L), pid, statusPtr, 0L, 0L)
+		Unsafe.GcSafeExit()
 		Set st As Long = Unsafe.Load32(statusPtr)
 		If (Bits.And(st, 127L) == 0L) {
 			exitCode = Bits.And(Bits.ShiftRight(st, 8), 255L) As Integer
@@ -1520,13 +1681,13 @@ Class AlLinux {
 			ts = Unsafe.Load64(bgSlot + 48L)
 			statusPtr = Unsafe.Load64(bgSlot + 56L)
 		} Else {
-			fds = Unsafe.Alloc(16L)
-			argv = Unsafe.Alloc(32L)
-			buf = Unsafe.Alloc(262144L)
-			drain = Unsafe.Alloc(4096L)
-			pfd = Unsafe.Alloc(8L)
-			ts = Unsafe.Alloc(16L)
-			statusPtr = Unsafe.Alloc(8L)
+			fds = AlHeap.AllocZero(16L)
+			argv = AlHeap.AllocZero(32L)
+			buf = AlHeap.Alloc(262144L)
+			drain = AlHeap.Alloc(4096L)
+			pfd = AlHeap.AllocZero(8L)
+			ts = AlHeap.AllocZero(16L)
+			statusPtr = AlHeap.AllocZero(8L)
 		}
 		If (Unsafe.Syscall(Number(293L, 331L, 59L, 359L), fds, 524288L) < 0L) {
 			ReleaseBgSlot(bgSlot)
@@ -1538,9 +1699,9 @@ Class AlLinux {
 		Set rfd As Long = Unsafe.Load32(fds)
 		Set wfd As Long = Unsafe.Load32(fds + 4L)
 		Set w As Long = WordSize()
-		Set shPath As Long = PathBytes("/bin/sh")
-		Set arg1 As Long = PathBytes("-c")
-		Set arg2 As Long = PathBytes(cmd)
+		Set shPath As Long = PathBytesHeap("/bin/sh")
+		Set arg1 As Long = PathBytesHeap("-c")
+		Set arg2 As Long = PathBytesHeap(cmd)
 		StorePtr(argv, shPath)
 		StorePtr(argv + w, arg1)
 		StorePtr(argv + 2L * w, arg2)
@@ -1555,6 +1716,9 @@ Class AlLinux {
 		If (pid < 0L) {
 			SysClose(rfd)
 			SysClose(wfd)
+			AlHeap.Free(shPath)
+			AlHeap.Free(arg1)
+			AlHeap.Free(arg2)
 			ReleaseBgSlot(bgSlot)
 			Set errC As Long = PathBytesHeap("ProcessJob: clone() failed")
 			Unsafe.Store64(statePtr + 32L, errC)
@@ -1571,6 +1735,9 @@ Class AlLinux {
 			Set ex As Long = Unsafe.Syscall(Number(59L, 11L, 221L, 11L), shPath, argv, envp)
 			exit(127L)
 		}
+		AlHeap.Free(shPath)
+		AlHeap.Free(arg1)
+		AlHeap.Free(arg2)
 		Set lk As Long = statePtr + 72L
 		While (Unsafe.AtomicCas64(lk, 0L, 1L) != 0L) Unsafe.CpuPause()
 		Unsafe.Store64(statePtr + 8L, pid)
@@ -1606,6 +1773,7 @@ Class AlLinux {
 			}
 			Unsafe.Store16(pfd + 6L, 0L)
 			Set pr As Long = 0L
+			Unsafe.GcSafeEnter()
 			If (arch == 2L Or arch == 4L) {
 				Unsafe.Store64(ts, 0L)
 				Unsafe.Store64(ts + 8L, 40000000L)
@@ -1613,6 +1781,7 @@ Class AlLinux {
 			} Else {
 				pr = Unsafe.Syscall(Number(7L, 168L, 0L, 168L), pfd, 1L, 40L)
 			}
+			Unsafe.GcSafeExit()
 			If (pr == 0L) Continue
 			If (pr < 0L) {
 				If (pr == -4L) Continue
@@ -1631,12 +1800,14 @@ Class AlLinux {
 				cap = newCap
 			}
 			Set r As Long = 0L
+			Unsafe.GcSafeEnter()
 			If (total < cap) {
 				r = Unsafe.Syscall(readNr, rfd, activeBuf + total, cap - total)
 				If (r > 0L) total += r
 			} Else {
 				r = Unsafe.Syscall(readNr, rfd, drain, 4096L)
 			}
+			Unsafe.GcSafeExit()
 			If (r == -4L) Continue
 			If (r <= 0L) Break
 		}
@@ -1646,7 +1817,9 @@ Class AlLinux {
 		Unsafe.Store64(statePtr + 8L, 0L)
 		Unsafe.MemFence()
 		Unsafe.Store64(lk, 0L)
+		Unsafe.GcSafeEnter()
 		Set wt As Long = Unsafe.Syscall(Number(61L, 114L, 260L, 114L), pid, statusPtr, 0L, 0L)
+		Unsafe.GcSafeExit()
 		Set st As Long = Unsafe.Load32(statusPtr)
 		Set ec As Integer = 0
 		If (Bits.And(st, 127L) == 0L) {
@@ -1661,7 +1834,17 @@ Class AlLinux {
 			Unsafe.Store8(outBuf + total, 0L)
 		}
 		If (dynBuf != 0L) AlHeap.Free(dynBuf)
-		ReleaseBgSlot(bgSlot)
+		If (bgSlot == 0L) {
+			AlHeap.Free(fds)
+			AlHeap.Free(argv)
+			AlHeap.Free(buf)
+			AlHeap.Free(drain)
+			AlHeap.Free(pfd)
+			AlHeap.Free(ts)
+			AlHeap.Free(statusPtr)
+		} Else {
+			ReleaseBgSlot(bgSlot)
+		}
 		Unsafe.Store64(statePtr + 32L, outBuf)
 		Unsafe.Store64(statePtr + 56L, total)
 		Unsafe.Store64(statePtr + 24L, ec As Long)
@@ -1707,47 +1890,68 @@ Class AlLinux {
 		}
 	}
 
-	SockParseIp (ip As String, out As Long) {
-		Set parts As List As String = ip.Split(".")
-		If (parts.Count() != 4) Return False
-		For (i As Integer In Range(4)) {
-			Set oct As Integer = 0
-			Try {
-				oct = parts[i].Trim() As Integer
-			} Catch (e As Error) {
-				Return False
-			}
-			If (oct < 0 Or oct > 255) Return False
-			Unsafe.Store8(out + (i As Long), oct As Long)
-		}
-		Return True
-	} As Boolean
-
-	SockFillAddr (buf As Long, ip As String, port As Integer) {
-		Unsafe.Store64(buf, 0L)
-		Unsafe.Store64(buf + 8L, 0L)
-		Unsafe.Store16(buf, 2L)
-		Unsafe.Store8(buf + 2L, Bits.And(Bits.ShiftRight(port, 8), 255) As Long)
-		Unsafe.Store8(buf + 3L, Bits.And(port, 255) As Long)
-		If (ip == "" Or ip == "0.0.0.0" Or ip == "*") Return True
-		Return SockParseIp(ip, buf + 4L)
-	} As Boolean
-
 	AlSocketSys_Open (isUdp As Integer, nonBlock As Integer) {
+		Return AlSocketSys_OpenFamily(4, isUdp, nonBlock)
+	} As Long
+
+	AlSocketSys_OpenFamily (family As Integer, isUdp As Integer, nonBlock As Integer) {
+		Set fam As Long = 2L
+		If (family == 6) fam = 10L
 		Set stype As Long = 1L
 		If (isUdp != 0) stype = 2L
-		Set fd As Long = Unsafe.Syscall(Number(41L, 359L, 198L, 281L), 2L, stype, 0L)
+		Set fd As Long = Unsafe.Syscall(Number(41L, 359L, 198L, 281L), fam, stype, 0L)
 		If (fd < 0L) Return -1L
 		If (nonBlock != 0) AlSocketSys_SetNonBlocking_L(fd, True)
 		Return fd
 	} As Long
 
 	AlSocketSys_SetReuseAddr_L (fd As Long, on As Integer) {
-		If (AlLinux.SockValBuf == 0L) AlLinux.SockValBuf = Unsafe.Alloc(8L)
-		Unsafe.Store32(AlLinux.SockValBuf, on As Long)
-		Set r As Long = Unsafe.Syscall(Number(54L, 366L, 208L, 294L), fd, 1L, 2L, AlLinux.SockValBuf, 4L)
+		Return AlSocketSys_SetOption_L(fd, 0, 0, on)
+	} As Boolean
+
+	AlSocketSys_SetOption_L (fd As Long, levelKind As Integer, optKind As Integer, val As Integer) {
+		Set lvl As Long = 1L
+		If (levelKind == 1) lvl = 6L
+		If (levelKind == 2) lvl = 41L
+		Set opt As Long = 2L
+		If (optKind == 1) opt = 15L
+		If (optKind == 2) opt = 9L
+		If (optKind == 3) opt = 1L
+		If (optKind == 4) opt = 26L
+		Set vBuf As Long = AlHeap.AllocZero(8L)
+		Unsafe.Store32(vBuf, val As Long)
+		Set r As Long = Unsafe.Syscall(Number(54L, 366L, 208L, 294L), fd, lvl, opt, vBuf, 4L)
+		AlHeap.Free(vBuf)
 		Return r == 0L
 	} As Boolean
+
+	AlSocketSys_SetTimeout_L (fd As Long, isRecv As Boolean, ms As Integer) {
+		Set opt As Long = 21L
+		If (isRecv) opt = 20L
+		Set tv As Long = AlHeap.AllocZero(16L)
+		Set sec As Long = 0L
+		Set usec As Long = 0L
+		If (ms > 0) {
+			sec = (ms As Long) / 1000L
+			usec = ((ms As Long) % 1000L) * 1000L
+		}
+		Set w As Long = WordSize()
+		StorePtr(tv, sec)
+		StorePtr(tv + w, usec)
+		Set r As Long = Unsafe.Syscall(Number(54L, 366L, 208L, 294L), fd, 1L, opt, tv, w * 2L)
+		AlHeap.Free(tv)
+		Return r == 0L
+	} As Boolean
+
+	AlSocketSys_GetError_L (fd As Long) {
+		Set buf As Long = AlHeap.AllocZero(16L)
+		Unsafe.Store32(buf + 8L, 4L)
+		Set r As Long = Unsafe.Syscall(Number(55L, 365L, 209L, 295L), fd, 1L, 4L, buf, buf + 8L)
+		Set err As Integer = -1
+		If (r == 0L) err = Unsafe.Load32S(buf) As Integer
+		AlHeap.Free(buf)
+		Return err
+	} As Integer
 
 	AlSocketSys_SetNonBlocking_L (fd As Long, on As Boolean) {
 		Set fn As Long = Number(72L, 55L, 25L, 55L)
@@ -1762,9 +1966,15 @@ Class AlLinux {
 	} As Boolean
 
 	AlSocketSys_Bind_L (fd As Long, ip As String, port As Integer) {
-		Set addr As Long = Unsafe.Alloc(16L)
-		If (Not SockFillAddr(addr, ip, port)) Return False
-		Return Unsafe.Syscall(Number(49L, 361L, 200L, 282L), fd, addr, 16L) == 0L
+		Set addr As Long = AlHeap.AllocZero(32L)
+		Set alen As Long = AlNetUtil.FillSockaddr(addr, ip, port, 0, ip.Contains(":"))
+		If (alen == 0L) {
+			AlHeap.Free(addr)
+			Return False
+		}
+		Set ok As Boolean = Unsafe.Syscall(Number(49L, 361L, 200L, 282L), fd, addr, alen) == 0L
+		AlHeap.Free(addr)
+		Return ok
 	} As Boolean
 
 	AlSocketSys_Listen_L (fd As Long, backlog As Integer) {
@@ -1780,55 +1990,49 @@ Class AlLinux {
 	} As Long
 
 	AlSocketSys_Connect_L (fd As Long, ip As String, port As Integer) {
-		Set addr As Long = Unsafe.Alloc(16L)
-		If (Not SockFillAddr(addr, ip, port)) Return False
+		Set addr As Long = AlHeap.AllocZero(32L)
+		Set alen As Long = AlNetUtil.FillSockaddr(addr, ip, port, 0, ip.Contains(":"))
+		If (alen == 0L) {
+			AlHeap.Free(addr)
+			Return False
+		}
 		Unsafe.GcSafeEnter()
-		Set r As Long = Unsafe.Syscall(Number(42L, 362L, 203L, 283L), fd, addr, 16L)
+		Set r As Long = Unsafe.Syscall(Number(42L, 362L, 203L, 283L), fd, addr, alen)
 		Unsafe.GcSafeExit()
+		AlHeap.Free(addr)
 		Return r == 0L Or r == -115L
 	} As Boolean
 
 	AlSocketSys_Send_L (fd As Long, buf As Long, len As Integer) {
-		Return Unsafe.Syscall(Number(44L, 369L, 206L, 290L), fd, buf, len As Long, 16384L) As Integer
+		Return Unsafe.Syscall(Number(44L, 369L, 206L, 290L), fd, buf, len As Long, 16384L, 0L, 0L) As Integer
 	} As Integer
 
 	AlSocketSys_Recv_L (fd As Long, buf As Long, len As Integer) {
 		Unsafe.GcSafeEnter()
-		Set r As Long = Unsafe.Syscall(Number(45L, 371L, 207L, 292L), fd, buf, len As Long, 0L)
+		Set r As Long = Unsafe.Syscall(Number(45L, 371L, 207L, 292L), fd, buf, len As Long, 0L, 0L, 0L)
 		Unsafe.GcSafeExit()
 		Return r As Integer
 	} As Integer
 
 	AlSocketSys_SendTo_L (fd As Long, buf As Long, len As Integer, ip As String, port As Integer) {
-		Set slot As Long = AcquireSockSlot()
-		Set addrBuf As Long = 0L
-		If (slot != 0L) {
-			addrBuf = slot + 8L
-		} Else {
-			addrBuf = Unsafe.Alloc(16L)
-		}
-		If (Not SockFillAddr(addrBuf, ip, port)) {
-			ReleaseSockSlot(slot)
+		Set addrBuf As Long = AlHeap.AllocZero(32L)
+		Set alen As Long = AlNetUtil.FillSockaddr(addrBuf, ip, port, 0, ip.Contains(":"))
+		If (alen == 0L) {
+			AlHeap.Free(addrBuf)
 			Return -1
 		}
-		Set r As Integer = Unsafe.Syscall(Number(44L, 369L, 206L, 290L), fd, buf, len As Long, 16384L, addrBuf, 16L) As Integer
-		ReleaseSockSlot(slot)
+		Set r As Integer = Unsafe.Syscall(Number(44L, 369L, 206L, 290L), fd, buf, len As Long, 16384L, addrBuf, alen) As Integer
+		AlHeap.Free(addrBuf)
 		Return r
 	} As Integer
 
 	AlSocketSys_RecvFrom_L (fd As Long, buf As Long, len As Integer, outAddr16 As Long) {
-		Set slot As Long = AcquireSockSlot()
-		Set lenPtr As Long = 0L
-		If (slot != 0L) {
-			lenPtr = slot + 8L
-		} Else {
-			lenPtr = Unsafe.Alloc(8L)
-		}
-		Unsafe.Store32(lenPtr, 16L)
+		Set lenPtr As Long = AlHeap.AllocZero(8L)
+		Unsafe.Store32(lenPtr, 32L)
 		Unsafe.GcSafeEnter()
 		Set r As Long = Unsafe.Syscall(Number(45L, 371L, 207L, 292L), fd, buf, len As Long, 0L, outAddr16, lenPtr)
 		Unsafe.GcSafeExit()
-		ReleaseSockSlot(slot)
+		AlHeap.Free(lenPtr)
 		Return r As Integer
 	} As Integer
 
@@ -1836,31 +2040,203 @@ Class AlLinux {
 		If (fd >= 0L) SysClose(fd)
 	}
 
+	AlSocketSys_PollRaw_L (fds As Long, count As Integer, timeoutMs As Integer) {
+		If (count <= 0) Return 0
+		Set pfds As Long = AlHeap.AllocZero((count As Long) * 8L)
+		For (i As Integer In Range(count)) {
+			Set src As Long = fds + (i As Long) * 16L
+			Set dst As Long = pfds + (i As Long) * 8L
+			Unsafe.Store32(dst, Unsafe.Load64(src))
+			Unsafe.Store16(dst + 4L, Unsafe.Load32(src + 8L))
+			Unsafe.Store16(dst + 6L, 0L)
+		}
+		Set arch As Long = Unsafe.Arch()
+		Set pr As Long = 0L
+		If (arch == 2L Or arch == 4L) {
+			Set ts As Long = 0L
+			If (timeoutMs >= 0) {
+				ts = AlHeap.AllocZero(16L)
+				Unsafe.Store64(ts, (timeoutMs As Long) / 1000L)
+				Unsafe.Store64(ts + 8L, ((timeoutMs As Long) % 1000L) * 1000000L)
+			}
+			Unsafe.GcSafeEnter()
+			pr = Unsafe.Syscall(73L, pfds, count As Long, ts, 0L, 8L)
+			Unsafe.GcSafeExit()
+			If (ts != 0L) AlHeap.Free(ts)
+		} Else {
+			Unsafe.GcSafeEnter()
+			pr = Unsafe.Syscall(Number(7L, 168L, 0L, 168L), pfds, count As Long, timeoutMs As Long)
+			Unsafe.GcSafeExit()
+		}
+		For (j As Integer In Range(count)) {
+			Set src2 As Long = pfds + (j As Long) * 8L
+			Set dst2 As Long = fds + (j As Long) * 16L
+			Unsafe.Store32(dst2 + 12L, Unsafe.Load16(src2 + 6L))
+		}
+		AlHeap.Free(pfds)
+		Return pr As Integer
+	} As Integer
+
+	DnsQueryOne (ns As String, host As String, qtype As Integer, outIps As Link As List As String) {
+		Set fam As Integer = 4
+		If (ns.Contains(":")) fam = 6
+		Set fd As Long = AlSocketSys_OpenFamily(fam, 1, 1)
+		If (fd < 0L) Return
+		Set qbuf As Long = AlHeap.AllocZero(512L)
+		Set rbuf As Long = AlHeap.AllocZero(1024L)
+		Set pfd As Long = AlHeap.AllocZero(16L)
+		Set srcAddr As Long = AlHeap.AllocZero(32L)
+		Set txId As Integer = Bits.And(RandomSeed(), 65535L) As Integer
+		Set qlen As Integer = AlNetUtil.BuildDnsQuery(txId, host, qtype, qbuf)
+		If (qlen > 0) {
+			If (AlSocketSys_SendTo_L(fd, qbuf, qlen, ns, 53) > 0) {
+				Unsafe.Store64(pfd, fd)
+				Unsafe.Store32(pfd + 8L, 1L)
+				If (AlSocketSys_PollRaw_L(pfd, 1, 1500) > 0) {
+					Set got As Integer = AlSocketSys_RecvFrom_L(fd, rbuf, 1024, srcAddr)
+					If (got > 12) AlNetUtil.ParseDnsResponse(rbuf, got, txId, qtype, outIps)
+				}
+			}
+		}
+		AlHeap.Free(srcAddr)
+		AlHeap.Free(pfd)
+		AlHeap.Free(rbuf)
+		AlHeap.Free(qbuf)
+		AlSocketSys_Close_L(fd)
+	}
+
+	AlSocketSys_ResolveRaw (host As String, family As Integer) {
+		Set out As List As String
+		Set h As String = host.Trim()
+		If (h == "") Return out
+		If (AlNetUtil.IsIpLiteral(h)) {
+			out.Add(h)
+			Return out
+		}
+		If (h.ToLower() == "localhost") {
+			If (family != 6) out.Add("127.0.0.1")
+			If (family != 4) out.Add("::1")
+			Return out
+		}
+		Try {
+			If (File_Exists("/etc/hosts")) AlNetUtil.ParseHostsFile(File_ReadText("/etc/hosts"), h, family, out)
+		} Catch (e As Error) {
+		}
+		If (out.Count() > 0) Return out
+		Set servers As List As String = ["1.1.1.1", "8.8.8.8"]
+		Try {
+			If (File_Exists("/etc/resolv.conf")) servers = AlNetUtil.ParseResolvConf(File_ReadText("/etc/resolv.conf"))
+		} Catch (e2 As Error) {
+		}
+		For (ns As String In servers) {
+			If (family == 0 Or family == 4) DnsQueryOne(ns, h, 1, out)
+			If (family == 0 Or family == 6) DnsQueryOne(ns, h, 28, out)
+			If (out.Count() > 0) Break
+		}
+		Return out
+	} As List As String
+
+	AlSocketSys_AddrIp_L (addrBuf As Long) {
+		Return AlNetUtil.ReadSockaddrIp(addrBuf, 0)
+	} As String
+
+	AlSocketSys_AddrPort_L (addrBuf As Long) {
+		Return AlNetUtil.ReadSockaddrPort(addrBuf)
+	} As Integer
+
+	AlSocketSys_PeerIp_L (fd As Long) {
+		Set buf As Long = AlHeap.AllocZero(32L)
+		Set lenP As Long = AlHeap.AllocZero(8L)
+		Unsafe.Store32(lenP, 32L)
+		Set r As Long = Unsafe.Syscall(Number(52L, 368L, 205L, 287L), fd, buf, lenP)
+		Set s As String = ""
+		If (r == 0L) s = AlNetUtil.ReadSockaddrIp(buf, 0)
+		AlHeap.Free(lenP)
+		AlHeap.Free(buf)
+		Return s
+	} As String
+
+	AlSocketSys_PeerPort_L (fd As Long) {
+		Set buf As Long = AlHeap.AllocZero(32L)
+		Set lenP As Long = AlHeap.AllocZero(8L)
+		Unsafe.Store32(lenP, 32L)
+		Set r As Long = Unsafe.Syscall(Number(52L, 368L, 205L, 287L), fd, buf, lenP)
+		Set p As Integer = 0
+		If (r == 0L) p = AlNetUtil.ReadSockaddrPort(buf)
+		AlHeap.Free(lenP)
+		AlHeap.Free(buf)
+		Return p
+	} As Integer
+
+	Tls_Load (name As String) {
+		Set p As Long = PathBytesHeap(name)
+		Set h As Long = Unsafe.CCall(Unsafe.DynSym(0L), p, 1L)
+		AlHeap.Free(p)
+		Return h
+	} As Long
+
+	Tls_Sym (handle As Long, name As String) {
+		Set p As Long = PathBytesHeap(name)
+		Set s As Long = Unsafe.CCall(Unsafe.DynSym(1L), handle, p)
+		AlHeap.Free(p)
+		Return s
+	} As Long
+
+	Tls_Call0 (fn As Long) { Return Unsafe.CCall(fn) } As Long
+	Tls_Call1 (fn As Long, a1 As Long) { Return Unsafe.CCall(fn, a1) } As Long
+	Tls_Call1Safe (fn As Long, a1 As Long) {
+		Unsafe.GcSafeEnter()
+		Set r As Long = Unsafe.CCall(fn, a1)
+		Unsafe.GcSafeExit()
+		Return r
+	} As Long
+	Tls_Call2 (fn As Long, a1 As Long, a2 As Long) { Return Unsafe.CCall(fn, a1, a2) } As Long
+	Tls_Call3 (fn As Long, a1 As Long, a2 As Long, a3 As Long) { Return Unsafe.CCall(fn, a1, a2, a3) } As Long
+	Tls_Call3Safe (fn As Long, a1 As Long, a2 As Long, a3 As Long) {
+		Unsafe.GcSafeEnter()
+		Set r As Long = Unsafe.CCall(fn, a1, a2, a3)
+		Unsafe.GcSafeExit()
+		Return r
+	} As Long
+	Tls_Call4 (fn As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) { Return Unsafe.CCall(fn, a1, a2, a3, a4) } As Long
+
 	Set UnusedPipeReadBuf As Private Long = 0L
 
 	Pipe_Start (cmd As String) {
-		Set sa As Long = Unsafe.Alloc(32L)
+		Set sa As Long = AlHeap.AllocZero(32L)
 		Unsafe.Store64(sa, 1L)
 		Set usig As Long = Unsafe.Syscall(Number(13L, 174L, 134L, 174L), 13L, sa, 0L, 8L)
-		Set inFds As Long = Unsafe.Alloc(16L)
-		Set outFds As Long = Unsafe.Alloc(16L)
+		AlHeap.Free(sa)
+		Set inFds As Long = AlHeap.AllocZero(16L)
+		Set outFds As Long = AlHeap.AllocZero(16L)
 		Set pipeNr As Long = Number(293L, 331L, 59L, 359L)
-		If (Unsafe.Syscall(pipeNr, inFds, 524288L) < 0L) Return 0L
+		If (Unsafe.Syscall(pipeNr, inFds, 524288L) < 0L) {
+			AlHeap.Free(inFds)
+			AlHeap.Free(outFds)
+			Return 0L
+		}
 		If (Unsafe.Syscall(pipeNr, outFds, 524288L) < 0L) {
 			SysClose(Unsafe.Load32(inFds))
 			SysClose(Unsafe.Load32(inFds + 4L))
+			AlHeap.Free(inFds)
+			AlHeap.Free(outFds)
 			Return 0L
 		}
 		Set inR As Long = Unsafe.Load32(inFds)
 		Set inW As Long = Unsafe.Load32(inFds + 4L)
 		Set outR As Long = Unsafe.Load32(outFds)
 		Set outW As Long = Unsafe.Load32(outFds + 4L)
-		Set argv As Long = Unsafe.Alloc(32L)
+		AlHeap.Free(inFds)
+		AlHeap.Free(outFds)
+		Set argv As Long = AlHeap.AllocZero(32L)
 		Set w As Long = WordSize()
-		Set shPath As Long = PathBytes("/bin/sh")
+		Set shPath As Long = PathBytesHeap("/bin/sh")
+		Set pC As Long = PathBytesHeap("-c")
+		Set pCmd As Long = PathBytesHeap(cmd)
+		Set devNullPath As Long = PathBytesHeap("/dev/null")
 		StorePtr(argv, shPath)
-		StorePtr(argv + w, PathBytes("-c"))
-		StorePtr(argv + 2L * w, PathBytes(cmd))
+		StorePtr(argv + w, pC)
+		StorePtr(argv + 2L * w, pCmd)
 		StorePtr(argv + 3L * w, 0L)
 		Set sp As Long = Unsafe.InitialStack()
 		Set envp As Long = 0L
@@ -1874,6 +2250,11 @@ Class AlLinux {
 			SysClose(inW)
 			SysClose(outR)
 			SysClose(outW)
+			AlHeap.Free(shPath)
+			AlHeap.Free(pC)
+			AlHeap.Free(pCmd)
+			AlHeap.Free(devNullPath)
+			AlHeap.Free(argv)
 			Return 0L
 		}
 		If (pid == 0L) {
@@ -1883,7 +2264,7 @@ Class AlLinux {
 			Set dupNr As Long = Number(292L, 330L, 24L, 358L)
 			If (inR != 0L) { Set d0 As Long = Unsafe.Syscall(dupNr, inR, 0L, 0L) }
 			If (outW != 1L) { Set d1 As Long = Unsafe.Syscall(dupNr, outW, 1L, 0L) }
-			Set devNull As Long = Open("/dev/null", True)
+			Set devNull As Long = Unsafe.Syscall(Number(257L, 295L, 56L, 322L), -100L, devNullPath, 524289L, 0L)
 			If (devNull >= 0L) {
 				If (devNull != 2L) { Set d2 As Long = Unsafe.Syscall(dupNr, devNull, 2L, 0L) }
 				If (devNull > 2L) SysClose(devNull)
@@ -1895,6 +2276,11 @@ Class AlLinux {
 		}
 		SysClose(inR)
 		SysClose(outW)
+		AlHeap.Free(shPath)
+		AlHeap.Free(pC)
+		AlHeap.Free(pCmd)
+		AlHeap.Free(devNullPath)
+		AlHeap.Free(argv)
 		Set fn As Long = Number(72L, 55L, 25L, 55L)
 		Set fl As Long = Unsafe.Syscall(fn, outR, 3L, 0L)
 		If (fl >= 0L) { Set uFl As Long = Unsafe.Syscall(fn, outR, 4L, Bits.Or(fl, 2048L)) }
@@ -1934,7 +2320,9 @@ Class AlLinux {
 		Set outR As Long = Unsafe.Load64(handle + 16L)
 		Set buf As Long = Unsafe.Load64(handle + 32L)
 		If (outR < 0L Or buf == 0L) Return out
+		Unsafe.GcSafeEnter()
 		Set r As Long = Unsafe.Syscall(Number(0L, 3L, 63L, 3L), outR, buf, 65536L)
+		Unsafe.GcSafeExit()
 		If (r > 0L) {
 			For (i As Integer In Range(r As Integer)) out.Add(Unsafe.Load8(buf + i As Long) As Integer)
 		} Else If (r == 0L) {
@@ -1949,7 +2337,7 @@ Class AlLinux {
 		Set stPtr As Long = Unsafe.Load64(handle + 40L)
 		If (pid <= 0L) Return False
 		Set wt As Long = Unsafe.Syscall(Number(61L, 114L, 260L, 114L), pid, stPtr, 1L, 0L)
-		If (wt > 0L Or wt < -10L) {
+		If (wt > 0L Or wt <= -10L) {
 			Unsafe.Store64(handle + 24L, 0L)
 			Return False
 		}
@@ -1971,8 +2359,19 @@ Class AlLinux {
 			Unsafe.Store64(handle + 16L, -1L)
 		}
 		If (pid > 0L) {
-			Set uk As Long = Unsafe.Syscall(Number(62L, 37L, 129L, 37L), 0L - pid, 15L)
-			Set uw As Long = Unsafe.Syscall(Number(61L, 114L, 260L, 114L), pid, stPtr, 1L, 0L)
+			Set killNrP As Long = Number(62L, 37L, 129L, 37L)
+			Set waitNrP As Long = Number(61L, 114L, 260L, 114L)
+			Set uk As Long = Unsafe.Syscall(killNrP, 0L - pid, 15L)
+			Set reaped As Long = 0L
+			For (wi As Integer In Range(25)) {
+				reaped = Unsafe.Syscall(waitNrP, pid, stPtr, 1L, 0L)
+				If (reaped != 0L) Break
+				System_Sleep(2L)
+			}
+			If (reaped == 0L) {
+				Set ukK As Long = Unsafe.Syscall(killNrP, 0L - pid, 9L)
+				Set uwK As Long = Unsafe.Syscall(waitNrP, pid, stPtr, 0L, 0L)
+			}
 			Unsafe.Store64(handle + 0L, 0L)
 		}
 		Unsafe.Store64(handle + 24L, 0L)

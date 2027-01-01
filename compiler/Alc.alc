@@ -1,20 +1,45 @@
 Use System
+Use Text
+Use Memory
 Use File
 Use Directory
 Use Terminal
-Use frontend/Frontend
-Use backend/Backend
-Use backend/IrReader
+Use frontend/AstNode
+Use frontend/AstParser
+Use frontend/AstLoader
+Use frontend/AstLayout
+Use frontend/IrModule
+Use frontend/AstTypeCheck
+Use frontend/AstLower
+Use frontend/IrOpt2
+Use frontend/AstGen
+Use frontend/IrFunc
+Use arch/Arch
+Use arch/RegCodegenX64
+Use arch/RegCodegenA64
+Use backend/BuildSupport
+Use backend/DataSection
+Use backend/Target
+Use linker/Linker
+Use linker/DebugData
+Use tooling/TestRunner
 Use AlFormat
+Use packaging/Library
 Use packaging/LibraryBuilder
-Use packaging/CHeader
 Use packaging/Project
 Use Process
 Use Unsafe
+Use ByteArray
 Use diag/Diag
 Use Server
 
 Class Alc {
+	Set FastMode As Boolean = False
+	Set DebugInfo As Boolean = False
+	Set Version As Static String = "1.0.0"
+	Set IrOutFile As String = ""
+	Set IrFuncFilter As String = ""
+
 	SafeSize (path As String) {
 		Try {
 			Return File.Size(path)
@@ -24,15 +49,467 @@ Class Alc {
 		Return 0L
 	} As Long
 
-	CountFiles (fe As Link As Frontend, onlyUser As Boolean) {
-		Set n As Integer = 0
-		For (p As String In fe.FileNames) {
-			Set isBuiltin As Boolean = p == "<builtin>" Or p.StartsWith("<builtin>.all/")
-			If (onlyUser And Not isBuiltin) n += 1
-			If (Not onlyUser And isBuiltin) n += 1
+	TargetOsOf (t As String) {
+		If (t.StartsWith("windows-")) Return "windows"
+		If (t.StartsWith("macos-")) Return "macos"
+		Return "linux"
+	} As String
+
+	EmitIr2Data (mod As Link As IrModule, ds As Link As DataSection, hasEh As Boolean, needsAlloc As Boolean, isWindows As Boolean, needsIo As Boolean = False) {
+		For (si As Integer In Range(mod.Strings.Count())) {
+			ds.AddString("S_V2_" + si As String, mod.Strings[si])
 		}
-		Return n
-	} As Integer
+		For (fi As Integer In Range(mod.FloatConsts.Count())) {
+			ds.Define(mod.FloatLabels[fi])
+			Set dv As Double = AlRuntime.f_parse(mod.FloatConsts[fi])
+			If (mod.FloatIsSingle[fi]) {
+				Set fv As Float = dv As Float
+				ds.U64(Unsafe.DoubleBits(fv As Double))
+			} Else {
+				ds.U64(Unsafe.DoubleBits(dv))
+			}
+		}
+		For (gn As String In mod.Globals) {
+			ds.AddGlobal(gn)
+		}
+		For (di As Integer In Range(mod.DescNames.Count())) {
+			ds.AddDesc(mod.DescNames[di], mod.DescWords[di].Split(" "))
+		}
+		If (hasEh And Not ds.Syms.Has("g_handlers")) ds.AddGlobal("g_handlers")
+		If (needsAlloc) {
+			If (Not ds.Syms.Has("g_v2_hp")) ds.AddGlobal("g_v2_hp")
+			If (Not ds.Syms.Has("g_v2_end")) ds.AddGlobal("g_v2_end")
+		}
+		If (isWindows) {
+			ds.Define("g_imp")
+			ds.U64(0L)
+			If (needsAlloc) {
+				ds.Define("g_imp_valloc")
+				ds.U64(0L)
+			}
+			If (needsIo) {
+				ds.Define("g_imp_stdh")
+				ds.U64(0L)
+				ds.Define("g_imp_wfile")
+				ds.U64(0L)
+			}
+			ds.U64(0L)
+		}
+	}
+
+	LoadV2Runtime (ld As Link As AstLoader, targetOs As String) {
+		Set rtMods As List As String = ["Unsafe", "Bits", "Memory", "Text", "StringLib", "Math", "AlOsPage", "AlThreadSys", "AlPlatform", "AlHeap", "AlMemory", "AlThread", "AlNetUtil", "AlRuntime"]
+		If (targetOs == "windows") { rtMods.Add("AlWindows") }
+		Else If (targetOs == "macos") { rtMods.Add("AlDarwin") }
+		Else { rtMods.Add("AlLinux") }
+		For (rm As String In rtMods) {
+			Set rp As String = ld.ResolveUse(rm, "")
+			If (rp != "") {
+				Set uRmAst As AstNode = ld.LoadModule(rp)
+			}
+		}
+	}
+
+	FillV2RuntimePorts (ly As Link As AstLayout, targetOs As String, ports As Link As Map As String And String) {
+		Set osCls As String = "AlLinux"
+		If (targetOs == "windows") osCls = "AlWindows"
+		If (targetOs == "macos") osCls = "AlDarwin"
+		For (rm As String In ["str_eq", "str_cmp", "str_concat", "str_substring", "str_index_of", "str_char", "str_code", "str_from_i64", "str_from_bool", "str_from_f64", "str_from_f32", "list_new", "list_new_gc", "list_new_noscan", "list_new_noscan_gc", "list_clear", "list_add", "list_get", "list_remove_at", "list_set", "list_insert", "map_new", "map_new_gc", "map_put", "map_get", "map_find", "map_has", "map_clear", "map_remove", "map_keys", "fail", "unhandled", "Bits_Count", "str_to_f64", "str_to_f32", "Text_FromCode", "Text_Utf8Length", "Text_Join", "crash_handler", "map_copy", "Math_Sqrt_D", "Math_Sin_D", "Math_Cos_D", "Math_Tan_D", "Math_Atan_D", "Math_Asin_D", "Math_Acos_D", "Math_Exp_D", "Math_Log_D", "Math_Floor_D", "Math_Ceil_D", "Math_Truncate_D", "Math_Round_D", "Math_Log10_D", "Math_Atan2_D", "Math_Pow_D"]) {
+			If (ly.HasMethod("AlRuntime", rm)) ports["rt_" + rm] = ly.MethodLabel("AlRuntime", rm)
+		}
+		If (ly.HasMethod(osCls, "alloc")) ports["rt_raw_alloc"] = "al_raw_alloc_locked"
+		For (om As String In ["exit", "args", "out", "out_line", "err", "err_line", "read_line", "read_all", "read_bytes", "System_NowMs", "System_UptimeMs", "System_Sleep", "System_CpuCount", "System_OsName", "System_NewLine", "System_CurrentDirectory", "System_Architecture", "System_Target", "System_ExecutablePath", "System_TempDir", "System_GetEnv"]) {
+			If (ly.HasMethod(osCls, om)) ports["rt_" + om] = ly.MethodLabel(osCls, om)
+		}
+	}
+
+	EmitV2RuntimeGlobals (ds As Link As DataSection, mod As Link As IrModule, tr As Link As Arch) {
+		For (gnR As String In ["al_sp", "g_last_fp", "g_handlers", "g_alloc_lock", "g_mem_lock", "g_rt_lock", "g_io_lock", "g_thread_count", "g_gc_park_req"]) {
+			If (Not ds.Syms.Has(gnR)) ds.AddGlobal(gnR)
+		}
+		If (Not ds.Syms.Has("g_avx2_caps")) {
+			ds.Define("g_avx2_caps")
+			ds.U64(-1L)
+		}
+		If (Not ds.Syms.Has("g_gc_regs")) {
+			ds.Define("g_gc_regs")
+			For (ri As Integer In Range(8)) ds.U64(0L)
+		}
+		If (Not ds.Syms.Has("g_main_slot")) {
+			ds.Define("g_main_slot")
+			For (mi As Integer In Range(10)) ds.U64(0L)
+		}
+		If (Not ds.Syms.Has("g_thread_slots")) {
+			ds.Define("g_thread_slots")
+			For (ti As Integer In Range(3072)) ds.U64(0L)
+		}
+		If (Not ds.Syms.Has("g_fn_table")) {
+			Set fntWords As List As String
+			For (fni As Integer In Range(mod.Funcs.Count())) {
+				Set fNm As String = mod.Funcs[fni].Name
+				If (tr.Labels.Has(fNm)) {
+					Set sN As String = "FN_V2_" + fni As String
+					ds.AddString(sN, fNm)
+					fntWords.Add(fNm)
+					fntWords.Add(sN)
+				}
+			}
+			fntWords.Add("-")
+			fntWords.Add("-")
+			ds.AddDesc("g_fn_table", fntWords)
+		}
+		If (Not ds.Syms.Has("D_Box")) ds.AddDesc("D_Box", ["-", "16", "-"])
+		If (Not ds.Syms.Has("g_gc_globals")) ds.AddDesc("g_gc_globals", ["-"])
+	}
+
+	CompileV2 (srcFile As String, outFile As String, target As String, memMode As String, extraLibs As Link As List As String, checkOnly As Boolean, embedKeys As Link As List As String, embedPaths As Link As List As String, iconFile As String, guiMode As Boolean, tStart As Long, realRt As Boolean = True) As Integer {
+		Set sep As String = Diag.Sep()
+		Set t As Target
+		Set pErr As String = t.Parse(target)
+		If (pErr != "") Throw Error.Create(pErr)
+		Set v2Ok As Boolean = (t.Os == "linux" And (t.Arch == "x64" Or t.Arch == "arm64")) Or (t.Os == "windows" And t.Arch == "x64") Or (t.Os == "macos" And t.Arch == "arm64")
+		If (Not v2Ok) Throw Error.Create("v2 backend supports linux-x64, windows-x64, linux-arm64 and macos-arm64 (got '" + target + "')")
+		Set libs As List As String
+		Set emb As String = Unsafe.Embedded()
+		If (emb != "") {
+			Library.LoadEmbedded(emb)
+		} Else {
+			If (Directory.Exists("compiler/native")) libs.Add("compiler/native")
+			If (Directory.Exists("compiler/lib")) libs.Add("compiler/lib")
+		}
+		For (el As String In extraLibs) libs.Add(el)
+		Library.ActiveMemMode = memMode
+		Set ld As AstLoader
+		ld.MemMode = memMode
+		Set astRoot As AstNode = ld.LoadProgram(srcFile, libs)
+		If (realRt) LoadV2Runtime(ld, TargetOsOf(target))
+		Set ly As AstLayout
+		ly.Build(ld)
+		Set tc As AstTypeCheck
+		tc.MemMode = memMode
+		If (Not tc.CheckProgram(ld, ly, srcFile)) {
+			Diag.PrintBag(tc.Diagnostics)
+			Return 1
+		}
+		Set tFe As Long = System.UptimeMs()
+		If (checkOnly) {
+			Diag.PrintSuccess("checked", Diag.ShortPath(srcFile), "v2" + sep + ld.OrderedKeys.Count() As String + " files" + sep + Diag.FormatTime(tFe - tStart))
+			Return 0
+		}
+		Set lw As AstLower
+		lw.MemMode = memMode
+		For (gk As String In tc.GcModules.Keys()) lw.GcModules[gk] = True
+		For (gcK As String In tc.GcClasses.Keys()) lw.GcClasses[gcK] = True
+		lw.UseRealRuntime = realRt
+		lw.TargetOs = TargetOsOf(target)
+		If (t.Arch == "arm64") { lw.TargetArchId = 2L } Else { lw.TargetArchId = 0L }
+		Set entryCls As String = ExportClassName(srcFile)
+		Set mod As IrModule = lw.LowerWithLayout(ld, ly, entryCls)
+		IrOpt2.FastMode = FastMode
+		IrOpt2.Run(mod)
+		If (IrOutFile != "") {
+			EnsureOutDir(IrOutFile)
+			File.WriteText(IrOutFile, mod.Format())
+			Diag.PrintSuccess("wrote IR", Diag.ShortPath(IrOutFile), mod.Funcs.Count() As String + " funcs")
+		}
+		If (IrFuncFilter != "") {
+			Set matchedIr As Boolean = False
+			For (irFn As IrFunc In mod.Funcs) {
+				Set fullFn As String = irFn.Name
+				If (irFn.ClassName != "") fullFn = irFn.ClassName + "." + irFn.Name
+				Set altFn As String = irFn.Name
+				If (irFn.ClassName != "") altFn = irFn.ClassName + "_" + irFn.Name
+				If (fullFn == IrFuncFilter Or irFn.Name == IrFuncFilter Or altFn == IrFuncFilter) {
+					Terminal.Out(irFn.Format())
+					matchedIr = True
+				}
+			}
+			If (Not matchedIr) Throw Error.Create("IR function not found: " + IrFuncFilter)
+			If (outFile == "") Return 0
+		}
+		If (IrOutFile != "" And outFile == "") Return 0
+		Set ds As DataSection
+		Set lnk As Linker
+		Set rt As List As Integer
+		Set ic As List As Integer
+		If (t.IsWindows() And iconFile != "" And File.Exists(iconFile)) ic = File.ReadBytes(iconFile)
+		If (t.Arch == "arm64") {
+			Set cgA As RegCodegenA64
+			cgA.Darwin = t.IsMacOs()
+			cgA.FastModeFlag = FastMode
+			cgA.UseRealRuntime = realRt
+			cgA.MemModeFlag = memMode
+			If (realRt) {
+				cgA.InitFuncLabel = "__v2_statics"
+				FillV2RuntimePorts(ly, TargetOsOf(target), cgA.PortedRt)
+				Set osClsA As String = "AlLinux"
+				If (t.IsMacOs()) osClsA = "AlDarwin"
+				cgA.RawAllocInnerLabel = ly.MethodLabel(osClsA, "alloc")
+				cgA.GcAllocInnerLabel = ly.MethodLabel("AlMemory", "GcAlloc")
+				cgA.GcNoScanInnerLabel = ly.MethodLabel("AlMemory", "GcAllocNoScan")
+				cgA.OwnAllocInnerLabel = ly.MethodLabel("AlMemory", "OwnAlloc")
+				cgA.OwnFreeInnerLabel = ly.MethodLabel("AlMemory", "OwnFree")
+				cgA.ArenaAllocInnerLabel = ly.MethodLabel("AlMemory", "ArenaAlloc")
+				If (memMode == "gc") {
+					cgA.AllocGcLabel = "al_gc_alloc_locked"
+					cgA.AllocNoScanLabel = "al_gc_noscan_locked"
+				} Else If (memMode == "own") {
+					cgA.AllocGcLabel = "al_gc_alloc_locked"
+					cgA.AllocNoScanLabel = "al_gc_noscan_locked"
+					cgA.AllocOwnLabel = "al_own_alloc_locked"
+					cgA.FreeOwnLabel = "al_own_free_locked"
+				} Else {
+					cgA.AllocGcLabel = "al_arena_alloc_locked"
+					cgA.AllocNoScanLabel = "al_arena_alloc_locked"
+					cgA.AllocOwnLabel = "al_arena_alloc_locked"
+					cgA.AllocArenaLabel = "al_arena_alloc_locked"
+				}
+			}
+			Set mainHasArgsA As Boolean = False
+			If (ly.ClassIndex.Has(entryCls)) {
+				For (emiA As Integer In ly.ClassMethIds[ly.ClassIndex[entryCls]]) {
+					If (ly.MethName[emiA] == "Main" And ly.MethParamStr[emiA] != "") {
+						mainHasArgsA = True
+						Break
+					}
+				}
+			}
+			cgA.EntryHasArgs = mainHasArgsA
+			If (Not ly.IsStaticMethod(entryCls, "Main")) {
+				cgA.EntryDesc = "D_" + ly.CIdOf(entryCls)
+				cgA.EntrySize = ly.SizeOf(entryCls)
+				cgA.EntryCId = ly.CIdOf(entryCls)
+			}
+			cgA.CompileModule(mod, ly.MethodLabel(entryCls, "Main"))
+			EmitIr2Data(mod, ds, cgA.HasExceptions, cgA.NeedsBumpAlloc, False)
+			If (realRt) EmitV2RuntimeGlobals(ds, mod, cgA)
+			If (cgA.UsesEmbed And Not ds.Syms.Has("g_embed")) {
+				If (Directory.Exists("compiler/native")) {
+					Set embA As ByteArray = LibraryBuilder.GetOrBuildEmbeddedBlob(".")
+					BuildSupport.AddEmbeddedAll2(ds, "g_embed", embA)
+					embA.Free()
+				} Else { ds.AddString("g_embed", Unsafe.Embedded()) }
+			}
+			If ((cgA.UsesAssets Or embedKeys.Count() > 0) And Not ds.Syms.Has("g_assets")) BuildSupport.PackAssets(ds, embedKeys, embedPaths)
+			If (cgA.UsesDyn And Not ds.Syms.Has("g_dynsym")) {
+				ds.Define("g_dynsym")
+				ds.U64(0L)
+				ds.U64(0L)
+				ds.U64(0L)
+			}
+			EnsureOutDir(outFile)
+			If (t.IsMacOs()) {
+				If (DebugInfo) Diag.Warn("-g / --debug is not yet supported on macos-arm64; building without debug info")
+				Set mBuf As ByteArray = lnk.BuildMachO(t, cgA, ds, outFile)
+				File.WritePtr(outFile, mBuf.Ptr(), mBuf.Count() As Long)
+				mBuf.Free()
+			} Else {
+				Set dbgA As DebugData
+				If (DebugInfo) {
+					dbgA.Enabled = True
+					dbgA.MainFile = srcFile
+					dbgA.Arch = t.Arch
+					dbgA.PointerSize = t.PointerSize()
+					For (fkA As String In ld.OrderedKeys) dbgA.Files.Add(fkA)
+					If (dbgA.Files.Count() == 0) dbgA.Files.Add(srcFile)
+					For (vaI As Integer In Range(cgA.DbgVarName.Count())) {
+						dbgA.VarIsParam.Add(cgA.DbgVarIsParam[vaI])
+						dbgA.VarSlot.Add(cgA.DbgVarSlot[vaI])
+						dbgA.VarName.Add(cgA.DbgVarName[vaI])
+						dbgA.VarType.Add(cgA.DbgVarType[vaI])
+						dbgA.VarFile.Add(cgA.DbgVarFile[vaI])
+						dbgA.VarLine.Add(cgA.DbgVarLine[vaI])
+						dbgA.VarDisp.Add(cgA.DbgVarDisp[vaI])
+					}
+					Set lCurA As Integer = 0
+					For (dfiA As Integer In Range(cgA.FnNames.Count())) {
+						dbgA.FnLabel.Add(cgA.FnLabels[dfiA])
+						dbgA.FnName.Add(cgA.FnNames[dfiA])
+						dbgA.FnFile.Add(cgA.FnFiles[dfiA])
+						dbgA.FnLine.Add(cgA.FnLines[dfiA])
+						dbgA.FnRet.Add("Integer")
+						dbgA.FnStart.Add(cgA.FnStarts[dfiA])
+						dbgA.FnEnd.Add(cgA.FnEnds[dfiA])
+						dbgA.FnNParams.Add(cgA.FnNParams[dfiA])
+						dbgA.FnHasEnv.Add(False)
+						dbgA.FnHasHot.Add(False)
+						dbgA.FnHotMask.Add("")
+						Set fnLsA As Integer = dbgA.LinePos.Count()
+						Set fnLcA As Integer = 0
+						While (lCurA < cgA.LinePos.Count() And cgA.LinePos[lCurA] < cgA.FnEnds[dfiA]) {
+							If (cgA.LinePos[lCurA] >= cgA.FnStarts[dfiA]) {
+								dbgA.LinePos.Add(cgA.LinePos[lCurA])
+								dbgA.LineFile.Add(cgA.LineFile[lCurA])
+								dbgA.LineNum.Add(cgA.LineNum[lCurA])
+								fnLcA += 1
+							}
+							lCurA += 1
+						}
+						dbgA.FnLineStart.Add(fnLsA)
+						dbgA.FnLineCount.Add(fnLcA)
+						dbgA.FnVarStart.Add(cgA.FnVarStarts[dfiA])
+						dbgA.FnVarCount.Add(cgA.FnVarCounts[dfiA])
+					}
+				}
+				Set imgA As List As Integer
+				If (cgA.UsesDyn) {
+					Set dynBufA As ByteArray = lnk.BuildDynamicWithDebug(t, cgA, ds, rt, "", dbgA)
+					File.WritePtr(outFile, dynBufA.Ptr(), dynBufA.Count() As Long)
+					dynBufA.Free()
+				} Else {
+					imgA = lnk.BuildWithDebug(t, cgA, ds, rt, "", "", ic, False, dbgA, "")
+					File.WriteBytes(outFile, imgA)
+				}
+			}
+			File.SetExecutable(outFile)
+			Set tEndA As Long = System.UptimeMs()
+			Diag.PrintSuccess("compiled", Diag.ShortPath(srcFile) + " -> " + Diag.ShortPath(outFile), "v2" + sep + target + sep + ld.OrderedKeys.Count() As String + " files" + sep + Diag.FormatSize(SafeSize(outFile)) + sep + Diag.FormatTime(tEndA - tStart))
+			Return 0
+		}
+		Set cg As RegCodegenX64
+		cg.Windows = t.IsWindows()
+		cg.FastModeFlag = FastMode
+		cg.UseRealRuntime = realRt
+		cg.MemModeFlag = memMode
+		If (realRt) {
+			cg.InitFuncLabel = "__v2_statics"
+			FillV2RuntimePorts(ly, TargetOsOf(target), cg.PortedRt)
+			Set osCls As String = "AlLinux"
+			If (t.IsWindows()) osCls = "AlWindows"
+			cg.RawAllocInnerLabel = ly.MethodLabel(osCls, "alloc")
+			cg.GcAllocInnerLabel = ly.MethodLabel("AlMemory", "GcAlloc")
+			cg.GcNoScanInnerLabel = ly.MethodLabel("AlMemory", "GcAllocNoScan")
+			cg.OwnAllocInnerLabel = ly.MethodLabel("AlMemory", "OwnAlloc")
+			cg.OwnFreeInnerLabel = ly.MethodLabel("AlMemory", "OwnFree")
+			cg.ArenaAllocInnerLabel = ly.MethodLabel("AlMemory", "ArenaAlloc")
+			If (memMode == "gc") {
+				cg.AllocGcLabel = "al_gc_alloc_locked"
+				cg.AllocNoScanLabel = "al_gc_noscan_locked"
+			} Else If (memMode == "own") {
+				cg.AllocGcLabel = "al_gc_alloc_locked"
+				cg.AllocNoScanLabel = "al_gc_noscan_locked"
+				cg.AllocOwnLabel = "al_own_alloc_locked"
+				cg.FreeOwnLabel = "al_own_free_locked"
+			} Else {
+				cg.AllocGcLabel = "al_arena_alloc_locked"
+				cg.AllocNoScanLabel = "al_arena_alloc_locked"
+				cg.AllocOwnLabel = "al_arena_alloc_locked"
+				cg.AllocArenaLabel = "al_arena_alloc_locked"
+			}
+		}
+		Set mainHasArgsX As Boolean = False
+		If (ly.ClassIndex.Has(entryCls)) {
+			For (emiX As Integer In ly.ClassMethIds[ly.ClassIndex[entryCls]]) {
+				If (ly.MethName[emiX] == "Main" And ly.MethParamStr[emiX] != "") {
+					mainHasArgsX = True
+					Break
+				}
+			}
+		}
+		cg.EntryHasArgs = mainHasArgsX
+		If (Not ly.IsStaticMethod(entryCls, "Main")) {
+			cg.EntryDesc = "D_" + ly.CIdOf(entryCls)
+			cg.EntrySize = ly.SizeOf(entryCls)
+			cg.EntryCId = ly.CIdOf(entryCls)
+		}
+		cg.CompileModule(mod, ly.MethodLabel(entryCls, "Main"))
+		EmitIr2Data(mod, ds, cg.HasExceptions, cg.NeedsBumpAlloc, t.IsWindows() And Not realRt, cg.NeedsV2Io)
+		If (realRt) EmitV2RuntimeGlobals(ds, mod, cg)
+		If (cg.UsesEmbed And Not ds.Syms.Has("g_embed")) {
+			If (Directory.Exists("compiler/native")) {
+				Set embX As ByteArray = LibraryBuilder.GetOrBuildEmbeddedBlob(".")
+				BuildSupport.AddEmbeddedAll2(ds, "g_embed", embX)
+				embX.Free()
+			} Else { ds.AddString("g_embed", Unsafe.Embedded()) }
+		}
+		If ((cg.UsesAssets Or embedKeys.Count() > 0) And Not ds.Syms.Has("g_assets")) BuildSupport.PackAssets(ds, embedKeys, embedPaths)
+		Set imp As String = ""
+		If (t.IsWindows()) {
+			If (realRt) {
+				imp = BuildSupport.WinImports()
+				If (Not ds.Syms.Has("g_imp")) {
+					ds.Define("g_imp")
+					For (wi As Integer In Range(54)) ds.U64(0L)
+				}
+			} Else {
+				imp = "kernel32 ExitProcess\n"
+				If (cg.NeedsBumpAlloc) imp = imp + "kernel32 VirtualAlloc\n"
+				If (cg.NeedsV2Io) imp = imp + "kernel32 GetStdHandle\nkernel32 WriteFile\n"
+			}
+		} Else If (cg.UsesDyn And Not ds.Syms.Has("g_dynsym")) {
+			ds.Define("g_dynsym")
+			ds.U64(0L)
+			ds.U64(0L)
+			ds.U64(0L)
+		}
+		Set dbg As DebugData
+		Set pdb As String = ""
+		If (DebugInfo) {
+			dbg.Enabled = True
+			dbg.MainFile = srcFile
+			dbg.Arch = t.Arch
+			dbg.PointerSize = t.PointerSize()
+			For (fkX As String In ld.OrderedKeys) dbg.Files.Add(fkX)
+			If (dbg.Files.Count() == 0) dbg.Files.Add(srcFile)
+			For (vxI As Integer In Range(cg.DbgVarName.Count())) {
+				dbg.VarIsParam.Add(cg.DbgVarIsParam[vxI])
+				dbg.VarSlot.Add(cg.DbgVarSlot[vxI])
+				dbg.VarName.Add(cg.DbgVarName[vxI])
+				dbg.VarType.Add(cg.DbgVarType[vxI])
+				dbg.VarFile.Add(cg.DbgVarFile[vxI])
+				dbg.VarLine.Add(cg.DbgVarLine[vxI])
+				dbg.VarDisp.Add(cg.DbgVarDisp[vxI])
+			}
+			Set lCur As Integer = 0
+			For (dfi As Integer In Range(cg.FnNames.Count())) {
+				dbg.FnLabel.Add(cg.FnLabels[dfi])
+				dbg.FnName.Add(cg.FnNames[dfi])
+				dbg.FnFile.Add(cg.FnFiles[dfi])
+				dbg.FnLine.Add(cg.FnLines[dfi])
+				dbg.FnRet.Add("Integer")
+				dbg.FnStart.Add(cg.FnStarts[dfi])
+				dbg.FnEnd.Add(cg.FnEnds[dfi])
+				dbg.FnNParams.Add(cg.FnNParams[dfi])
+				dbg.FnHasEnv.Add(False)
+				dbg.FnHasHot.Add(False)
+				dbg.FnHotMask.Add("")
+				Set fnLs As Integer = dbg.LinePos.Count()
+				Set fnLc As Integer = 0
+				While (lCur < cg.LinePos.Count() And cg.LinePos[lCur] < cg.FnEnds[dfi]) {
+					If (cg.LinePos[lCur] >= cg.FnStarts[dfi]) {
+						dbg.LinePos.Add(cg.LinePos[lCur])
+						dbg.LineFile.Add(cg.LineFile[lCur])
+						dbg.LineNum.Add(cg.LineNum[lCur])
+						fnLc += 1
+					}
+					lCur += 1
+				}
+				dbg.FnLineStart.Add(fnLs)
+				dbg.FnLineCount.Add(fnLc)
+				dbg.FnVarStart.Add(cg.FnVarStarts[dfi])
+				dbg.FnVarCount.Add(cg.FnVarCounts[dfi])
+			}
+			If (t.IsWindows()) pdb = BuildSupport.PdbPathFor(outFile)
+		}
+		Set img As List As Integer
+		If (cg.UsesDyn And Not t.IsWindows()) {
+			Set dynBuf As ByteArray = lnk.BuildDynamicWithDebug(t, cg, ds, rt, "", dbg)
+			img = dynBuf.ToList()
+			dynBuf.Free()
+		} Else {
+			img = lnk.BuildWithDebug(t, cg, ds, rt, "", imp, ic, guiMode, dbg, pdb)
+		}
+		EnsureOutDir(outFile)
+		If (t.IsWindows() And DebugInfo And lnk.LastPdb.Count() > 0) {
+			File.WritePtr(pdb, lnk.LastPdb.Ptr(), lnk.LastPdb.Count() As Long)
+			lnk.LastPdb.Free()
+		}
+		File.WriteBytes(outFile, img)
+		If (Not t.IsWindows()) File.SetExecutable(outFile)
+		Set tEnd As Long = System.UptimeMs()
+		Diag.PrintSuccess("compiled", Diag.ShortPath(srcFile) + " -> " + Diag.ShortPath(outFile), "v2" + sep + target + sep + ld.OrderedKeys.Count() As String + " files" + sep + Diag.FormatSize(img.Count() As Long) + sep + Diag.FormatTime(tEnd - tStart))
+		Return 0
+	}
 
 	ExportClassName (path As String) {
 		Set base As String = path.Substring(path.LastIndexOf("/") + 1)
@@ -47,23 +524,17 @@ Class Alc {
 		If (outDir != "." And Not Directory.Exists(outDir)) Directory.Create(outDir)
 	}
 
-	PrintVerboseFiles (fe As Link As Frontend) {
-		If (Not Diag.Verbose Or Diag.Quiet) Return
-		For (p As String In fe.FileNames) {
-			If (p != "<builtin>" And Not p.StartsWith("<builtin>.all/")) {
-				Diag.Step("load", Diag.ShortPath(p))
-			}
+	CollectAlcPaths (dir As String, out As Link As List As String) {
+		If (Not Directory.Exists(dir)) Return
+		For (f As String In Directory.Files(dir)) {
+			If (f.EndsWith(".alc")) out.Add(dir + "/" + f)
 		}
-		Set bn As Integer = CountFiles(fe, False)
-		If (bn == 1) {
-			Diag.Step("std ", "1 builtin module")
-		} Else If (bn > 1) {
-			Diag.Step("std ", bn As String + " builtin modules")
+		For (d As String In Directory.Folders(dir)) {
+			CollectAlcPaths(dir + "/" + d, out)
 		}
 	}
 
 	RunProject (projPath As String, extraArgs As List As String, tStart As Long) {
-		Set sep As String = Diag.Sep()
 		Set proj As Project
 		Try {
 			proj.Load(projPath)
@@ -73,10 +544,7 @@ Class Alc {
 		}
 		Set checkOnly As Boolean = False
 		Set doRun As Boolean = False
-		Set noCache As Boolean = False
 		Set guiMode As Boolean = False
-		Set irFile As String = ""
-		Set irFunc As String = ""
 		Set i As Integer = 0
 		While (i < extraArgs.Count()) {
 			Set opt As String = extraArgs[i]
@@ -87,7 +555,6 @@ Class Alc {
 				doRun = True
 				i += 1
 			} Else If (opt == "--no-cache") {
-				noCache = True
 				i += 1
 			} Else If (opt == "--gui") {
 				guiMode = True
@@ -97,6 +564,7 @@ Class Alc {
 				i += 2
 			} Else If (opt == "--mem" And i + 1 < extraArgs.Count()) {
 				proj.MemMode = extraArgs[i + 1]
+				proj.HasMem = True
 				i += 2
 			} Else If ((opt == "-o" Or opt == "--out") And i + 1 < extraArgs.Count()) {
 				proj.Output = extraArgs[i + 1]
@@ -106,13 +574,6 @@ Class Alc {
 				i += 2
 			} Else If (opt == "--icon" And i + 1 < extraArgs.Count()) {
 				proj.Icon = extraArgs[i + 1]
-				i += 2
-			} Else If (opt == "--ir" And i + 1 < extraArgs.Count()) {
-				irFile = extraArgs[i + 1]
-				i += 2
-			} Else If (opt == "--ir-func" And i + 1 < extraArgs.Count()) {
-				irFunc = extraArgs[i + 1]
-				checkOnly = True
 				i += 2
 			} Else {
 				Diag.PrintError("unknown option '" + opt + "' (run 'alc --help' for usage)")
@@ -125,16 +586,18 @@ Class Alc {
 			Diag.PrintError(e.Message)
 			Return 2
 		}
-		If (proj.Fast) Backend.FastMode = True
-		If (proj.Debug) Backend.DebugInfo = True
+		If (proj.Fast) FastMode = True
+		If (proj.Debug) DebugInfo = True
 		Set target As String = proj.TargetName
 		If (target == "" Or target == "host") target = System.Target()
 		Set libs As List As String
 		If (proj.BaseDir != "" And proj.BaseDir != Project.DirOf(proj.Entry)) libs.Add(proj.BaseDir)
 		Set natDir As String = Project.Resolve(proj.BaseDir, "compiler/native")
 		Set libDir As String = Project.Resolve(proj.BaseDir, "compiler/lib")
-		If (Directory.Exists(natDir)) libs.Add(natDir)
-		If (Directory.Exists(libDir)) libs.Add(libDir)
+		If (Unsafe.Embedded() == "") {
+			If (Directory.Exists(natDir)) libs.Add(natDir)
+			If (Directory.Exists(libDir)) libs.Add(libDir)
+		}
 		For (pl As String In proj.Libs) libs.Add(pl)
 		If (proj.Files.Count() > 0 And (proj.Type == "library" Or proj.Type == "shared")) {
 			Set f0Dir As String = Project.DirOf(proj.Files[0])
@@ -143,88 +606,23 @@ Class Alc {
 		Try {
 			If (proj.Type == "library") {
 				EnsureOutDir(proj.Output)
-				LibraryBuilder.BuildLib(proj.Output, proj.Files, proj.Name, proj.Version, libs, proj.OnDemand, proj.MemMode)
+				Set embP As String = Unsafe.Embedded()
+				If (embP != "") Library.LoadEmbedded(embP)
+				LibraryBuilder.BuildLibMulti(proj.Output, proj.Files, proj.FileModes, proj.Name, proj.Version, libs, proj.OnDemand, proj.MemMode, True)
 				Return 0
 			}
 			If (proj.Type == "shared") {
-				EnsureOutDir(proj.Output)
-				Set sfe As Frontend
-				sfe.Shared = True
-				sfe.MemMode = proj.MemMode
-				For (sf As String In proj.Files) {
-					sfe.ExportClasses.Add(ExportClassName(sf))
-					If (sf != proj.Files[0]) sfe.ExtraRoots.Add(sf)
-				}
-				Set sIr As String = sfe.CompileProgram(proj.Files[0], libs)
-				Set tSfe As Long = System.UptimeMs()
-				PrintVerboseFiles(sfe)
-				Backend.StdRoot = proj.BaseDir
-				Backend.UseCache = proj.UseCache And Not noCache
-				Backend.EmbedFallback = Unsafe.Embedded()
-				Backend.EmbedAssetKeys = proj.EmbedKeys
-				Backend.EmbedAssetPaths = proj.EmbedPaths
-				Backend.Compile(sIr, proj.Output, target)
-				If (proj.Header != "") {
-					Set hName As String = proj.Output.Substring(proj.Output.LastIndexOf("/") + 1, proj.Output.Length() - proj.Output.LastIndexOf("/") - 1)
-					If (hName.EndsWith(".als")) hName = hName.Substring(0, hName.Length() - 4)
-					File.WriteText(proj.Header, CHeader.Make(hName, sIr))
-					Diag.Step("header", Diag.ShortPath(proj.Header))
-				}
-				Set tSend As Long = System.UptimeMs()
-				Diag.PrintSuccess("built shared", Diag.ShortPath(proj.Output), target + sep + CountFiles(sfe, True) As String + " files" + sep + Diag.FormatSize(SafeSize(proj.Output)) + sep + Diag.FormatTime(tSend - tStart))
-				Return 0
+				Diag.PrintError("shared library (.als) emission is not yet ported to v2")
+				Return 2
 			}
-			Set fe As Frontend
-			fe.CheckOnly = checkOnly
-			fe.MemMode = proj.MemMode
-			fe.DebugInfo = Backend.DebugInfo
-			Set ir As String = fe.CompileProgram(proj.Entry, libs)
-			Set tFe As Long = System.UptimeMs()
-			PrintVerboseFiles(fe)
-			If (irFile != "") {
-				File.WriteText(irFile, ir)
-				Diag.Step("ir ", Diag.ShortPath(irFile) + " (" + Diag.FormatSize(ir.Length() As Long) + ")")
-			}
-			If (irFunc != "") {
-				Set dp As Integer = irFunc.LastIndexOf(".")
-				Set fCls As String = ""
-				Set fMeth As String = irFunc
-				If (dp > 0) {
-					fCls = irFunc.Substring(0, dp)
-					fMeth = irFunc.Substring(dp + 1)
-				}
-				Set fLines As List As String = IrReader.ExtractFunc(ir, fCls, fMeth)
-				If (fLines.Count() == 0) {
-					Diag.PrintError("IR function not found: " + irFunc)
-					Return 1
-				}
-				For (fl As String In fLines) Terminal.OutLine(fl)
-			}
-			If (checkOnly) {
-				If (irFunc == "") {
-					Diag.PrintSuccess("checked", proj.Name + " (" + Diag.ShortPath(proj.FilePath) + ")", CountFiles(fe, True) As String + " files" + sep + Diag.FormatTime(tFe - tStart))
-				}
-				Return 0
-			}
-			Set outDir As String = Project.DirOf(proj.Output)
-			If (outDir != "." And Not Directory.Exists(outDir)) Directory.Create(outDir)
-			Backend.StdRoot = proj.BaseDir
-			Backend.UseCache = proj.UseCache And Not noCache
-			Backend.EmbedFallback = Unsafe.Embedded()
-			Backend.EmbedAssetKeys = proj.EmbedKeys
-			Backend.EmbedAssetPaths = proj.EmbedPaths
-			Backend.IconPath = proj.Icon
-			Backend.GuiMode = guiMode
-			Backend.Compile(ir, proj.Output, target)
-			Set tEnd As Long = System.UptimeMs()
-			Diag.Step("cache ", Backend.LastCacheHits As String + " hit, " + Backend.LastCacheMisses As String + " compiled")
-			If (Backend.LastPdbPath != "") Diag.Step("pdb ", Diag.ShortPath(Backend.LastPdbPath))
-			Diag.Step("timing", "frontend " + Diag.FormatTime(tFe - tStart) + ", backend " + Diag.FormatTime(tEnd - tFe))
-			Diag.PrintSuccess("built project", proj.Name + " -> " + Diag.ShortPath(proj.Output), target + sep + proj.MemMode + sep + CountFiles(fe, True) As String + " files" + sep + Diag.FormatSize(SafeSize(proj.Output)) + sep + Diag.FormatTime(tEnd - tStart))
+			Set rc As Integer = CompileV2(proj.Entry, proj.Output, target, proj.MemMode, libs, checkOnly, proj.EmbedKeys, proj.EmbedPaths, proj.Icon, guiMode, tStart, True)
+			If (rc != 0 Or checkOnly) Return rc
 			If (doRun) {
-				Set okR As Boolean = Process.RunShell(Process.Quote(proj.Output))
-				Terminal.Out(Process.LastOutput())
-				Return Process.LastExit()
+				Set runArgs As List As String
+				Set runOut As List As String
+				Set runEc As Integer = Process.Exec(proj.Output, runArgs, runOut)
+				If (runOut.Count() > 0) Terminal.Out(runOut[0])
+				Return runEc
 			}
 		} Catch (e As Error) {
 			Diag.PrintError(e.Message)
@@ -234,10 +632,12 @@ Class Alc {
 	} As Integer
 
 	Main () {
+		If (Memory.Mode() == "gc") Memory.SetGcThreshold(67108864L)
 		Set rawArgs As List As String = System.Args()
 		Set args As List As String
 		Set colorMode As String = "auto"
 		Set showHelp As Boolean = False
+		Set showVersion As Boolean = False
 
 		Set k As Integer = 0
 		While (k < rawArgs.Count()) {
@@ -249,10 +649,10 @@ Class Alc {
 				colorMode = "never"
 				k += 1
 			} Else If (a == "--fast" Or a == "-O2") {
-				Backend.FastMode = True
+				FastMode = True
 				k += 1
 			} Else If (a == "-g" Or a == "--debug") {
-				Backend.DebugInfo = True
+				DebugInfo = True
 				k += 1
 			} Else If (a == "--verbose" Or a == "-v") {
 				Diag.Verbose = True
@@ -273,6 +673,14 @@ Class Alc {
 					Return 2
 				}
 				k += 2
+			} Else If (a == "--strict-null") {
+				k += 1
+			} Else If (a == "--no-strict-null") {
+				Diag.Warn("--no-strict-null is ignored (strict Maybe checking is always enabled)")
+				k += 1
+			} Else If (a == "--version" Or a == "-V") {
+				showVersion = True
+				k += 1
 			} Else If (a == "--help" Or a == "-h") {
 				showHelp = True
 				k += 1
@@ -290,6 +698,10 @@ Class Alc {
 			Diag.PrintHelp()
 			Return 0
 		}
+		If (showVersion) {
+			Terminal.OutLine("alc " + Version)
+			Return 0
+		}
 
 		Set sep As String = Diag.Sep()
 		Set tStart As Long = System.UptimeMs()
@@ -300,6 +712,7 @@ Class Alc {
 			If (args.Count() >= 2) pName = args[1]
 			If (args.Count() >= 3) pDir = args[2]
 			Try {
+				If (pName == "") Throw Error.Create("project name cannot be empty")
 				If (pDir != "." And Not Directory.Exists(pDir)) Directory.Create(pDir)
 				Set clsName As String = pName.Substring(0, 1).ToUpper() + pName.Substring(1)
 				Set entryRel As String = clsName + ".alc"
@@ -363,6 +776,226 @@ Class Alc {
 			Return RunProject(args[0], dArgs, tStart)
 		}
 
+		If (args.Count() >= 2 And args[0] == "--ast") {
+			Try {
+				Set ap As AstParser
+				Set astRoot As AstNode = ap.Parse(File.ReadText(args[1]), args[1])
+				Terminal.Out(astRoot.Dump())
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
+		If (args.Count() >= 2 And args[0] == "--check-v2") {
+			Try {
+				Set cMode As String = "gc"
+				If (args.Count() >= 4 And args[2] == "--mem") {
+					cMode = args[3]
+					If (cMode != "gc" And cMode != "own" And cMode != "arena") {
+						Diag.PrintError("unknown memory mode '" + cMode + "' (expected gc, own or arena)")
+						Return 2
+					}
+				}
+				Set apC As AstParser
+				Set astC As AstNode = apC.Parse(File.ReadText(args[1]), args[1])
+				Set tc As AstTypeCheck
+				tc.MemMode = cMode
+				If (Not tc.Check(astC, args[1])) {
+					Diag.PrintBag(tc.Diagnostics)
+					Return 1
+				}
+				Diag.PrintSuccess("checked v2", Diag.ShortPath(args[1]), cMode + sep + "0 errors")
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
+		If (args.Count() >= 2 And args[0] == "--ir2") {
+			Try {
+				Set ap2 As AstParser
+				Set ast2 As AstNode = ap2.Parse(File.ReadText(args[1]), args[1])
+				Set lw As AstLower
+				Set mod2 As IrModule = lw.LowerProgram(ast2, args[1])
+				IrOpt2.FastMode = FastMode
+				IrOpt2.Run(mod2)
+				Terminal.Out(mod2.Format())
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
+		If (args.Count() >= 2 And args[0] == "--bench-v2") {
+			Try {
+				Set srcB As String = File.ReadText(args[1])
+				Set clsB As String = ExportClassName(args[1])
+				Set t0 As Long = System.UptimeMs()
+				Set apBn As AstParser
+				Set astBn As AstNode = apBn.Parse(srcB, args[1])
+				Set tcBn As AstTypeCheck
+				Set okTc As Boolean = tcBn.Check(astBn, args[1])
+				Set lwBn As AstLower
+				Set modBn As IrModule = lwBn.LowerProgram(astBn, clsB)
+				IrOpt2.FastMode = FastMode
+				IrOpt2.Run(modBn)
+				Set cgBn As RegCodegenX64
+				cgBn.CompileModule(modBn, "Main")
+				Set t1 As Long = System.UptimeMs()
+				Terminal.OutLine(Diag.Bold("bench-v2: " + Diag.ShortPath(args[1])))
+				Terminal.OutLine("  v2 AST+IrOpt2+x64: " + cgBn.EmittedInsts As String + " ir2 ops -> " + cgBn.Count() As String + " B x64 (" + (t1 - t0) As String + " ms)")
+				Terminal.OutLine("  regalloc: " + cgBn.TotalVregs As String + " vregs -> " + cgBn.TotalHwRegs As String + " hw regs, " + cgBn.TotalSpills As String + " spills")
+				Terminal.OutLine("  ast typecheck errors: " + tcBn.Errors.Count() As String)
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
+		If (args.Count() >= 2 And args[0] == "--v2-x64") {
+			Try {
+				Set apX As AstParser
+				Set astX As AstNode = apX.Parse(File.ReadText(args[1]), args[1])
+				Set tcX As AstTypeCheck
+				If (Not tcX.Check(astX, args[1])) {
+					Diag.PrintBag(tcX.Diagnostics)
+					Return 1
+				}
+				Set lwX As AstLower
+				Set modX As IrModule = lwX.LowerProgram(astX, args[1])
+				IrOpt2.FastMode = FastMode
+				IrOpt2.Run(modX)
+				Set cg As RegCodegenX64
+				Set entryX As String = "Main"
+				If (modX.Funcs.Count() > 0) entryX = modX.Funcs[modX.Funcs.Count() - 1].Name
+				cg.CompileModule(modX, entryX)
+				Diag.PrintSuccess("v2-x64 codegen", Diag.ShortPath(args[1]), cg.EmittedInsts As String + " ir -> " + cg.Count() As String + " B" + sep + "vregs=" + cg.TotalVregs As String + sep + "hw=" + cg.TotalHwRegs As String + sep + "spills=" + cg.TotalSpills As String)
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
+		If (args.Count() >= 3 And (args[0] == "--v2-x64-bin" Or args[0] == "--v2-arm64-bin")) {
+			Try {
+				Set defTgt As String = "linux-x64"
+				If (args[0] == "--v2-arm64-bin") defTgt = "linux-arm64"
+				Set memO As String = "gc"
+				Set realRtO As Boolean = False
+				Set libsO As List As String
+				Set empK As List As String
+				Set empP As List As String
+				Set aiO As Integer = 3
+				While (aiO < args.Count()) {
+					If (args[aiO] == "--real-rt") { realRtO = True
+						aiO += 1
+						Continue }
+					If (aiO + 1 >= args.Count()) Break
+					If (args[aiO] == "--target") { defTgt = args[aiO + 1] }
+					Else If (args[aiO] == "--mem") { memO = args[aiO + 1] }
+					Else If (args[aiO] == "-L" Or args[aiO] == "--lib-dir") { libsO.Add(args[aiO + 1]) }
+					Else {
+						Diag.PrintError("unknown option '" + args[aiO] + "'")
+						Return 2
+					}
+					aiO += 2
+				}
+				Return CompileV2(args[1], args[2], defTgt, memO, libsO, False, empK, empP, "", False, tStart, realRtO)
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+		}
+
+		If (args.Count() >= 1 And args[0] == "--test") {
+			Set testDir As String = "tests"
+			Set filter As String = ""
+			Set jobs As Integer = 0
+			Set ti As Integer = 1
+			While (ti < args.Count()) {
+				If (args[ti] == "--filter" And ti + 1 < args.Count()) {
+					filter = args[ti + 1]
+					ti += 2
+				} Else If (args[ti] == "--jobs" And ti + 1 < args.Count()) {
+					If (Not Text.IsDigits(args[ti + 1])) {
+						Diag.PrintError("--jobs requires a positive integer")
+						Return 2
+					}
+					jobs = args[ti + 1] As Integer
+					ti += 2
+				} Else {
+					testDir = args[ti]
+					ti += 1
+				}
+			}
+			Set runner As TestRunner
+			Return runner.Run(testDir, filter, jobs)
+		}
+
+		If (args.Count() >= 1 And args[0] == "--check-std") {
+			Set stdRoot As String = "."
+			Set stdModeSpec As String = "gc"
+			Set siC As Integer = 1
+			While (siC < args.Count()) {
+				If (args[siC] == "--mem" And siC + 1 < args.Count()) {
+					stdModeSpec = args[siC + 1]
+					siC += 2
+				} Else {
+					stdRoot = args[siC]
+					siC += 1
+				}
+			}
+			Set stdLibs As List As String
+			Set natD As String = Project.Resolve(stdRoot, "compiler/native")
+			Set libD As String = Project.Resolve(stdRoot, "compiler/lib")
+			If (Directory.Exists(natD)) stdLibs.Add(natD)
+			If (Directory.Exists(libD)) stdLibs.Add(libD)
+			If (stdLibs.Count() == 0) {
+				Diag.PrintError("cannot find compiler/native or compiler/lib under '" + stdRoot + "'")
+				Return 2
+			}
+			Set stdFiles As List As String
+			CollectAlcPaths(natD, stdFiles)
+			CollectAlcPaths(libD, stdFiles)
+			If (stdFiles.Count() == 0) {
+				Diag.PrintError("no .alc files found in standard library directories")
+				Return 2
+			}
+			Try {
+				Set stdModes As String = Library.NormalizeModes(stdModeSpec)
+				For (sm As String In stdModes.Split(",")) {
+					Library.ActiveMemMode = sm
+					Set ldS As AstLoader
+					ldS.MemMode = sm
+					ldS.SearchDirs.Clear()
+					For (sd As String In stdLibs) ldS.SearchDirs.Add(sd)
+					For (sfPath As String In stdFiles) {
+						Set uStd As AstNode = ldS.LoadModule(sfPath)
+					}
+					Set lyS As AstLayout
+					lyS.Build(ldS)
+					Set tcS As AstTypeCheck
+					tcS.MemMode = sm
+					If (Not tcS.CheckProgram(ldS, lyS, stdFiles[0])) {
+						Diag.PrintBag(tcS.Diagnostics)
+						Return 1
+					}
+				}
+				Set tStd As Long = System.UptimeMs()
+				Diag.PrintSuccess("checked stdlib (v2 AST + types)", stdFiles.Count() As String + " files" + sep + stdModes, Diag.FormatTime(tStd - tStart))
+			} Catch (e As Error) {
+				Diag.PrintError(e.Message)
+				Return 1
+			}
+			Return 0
+		}
+
 		If (args.Count() >= 1 And args[0] == "--lib-info") {
 			If (args.Count() < 2) {
 				Diag.PrintError("--lib-info requires a .all archive path")
@@ -423,10 +1056,10 @@ Class Alc {
 					Break
 				}
 			}
-			Set cmdIde As String = Process.Quote(ideExe)
-			For (k As Integer In Range(1, args.Count())) cmdIde = cmdIde + " " + Process.Quote(args[k])
-			Set okIde As Boolean = Process.RunShell(cmdIde)
-			Return Process.LastExit()
+			Set ideArgs As List As String
+			For (k As Integer In Range(1, args.Count())) ideArgs.Add(args[k])
+			Set ideOut As List As String
+			Return Process.Exec(ideExe, ideArgs, ideOut)
 		}
 
 		If (args.Count() >= 3 And args[0] == "--spirv") {
@@ -439,61 +1072,43 @@ Class Alc {
 					Break
 				}
 			}
-			Set cmdSpv As String = Process.Quote(spvExe)
-			For (sk As Integer In Range(1, args.Count())) cmdSpv = cmdSpv + " " + Process.Quote(args[sk])
-			Set okSpv As Boolean = Process.RunShell(cmdSpv)
-			Terminal.Out(Process.LastOutput())
-			Return Process.LastExit()
+			Set spvArgs As List As String
+			For (sk As Integer In Range(1, args.Count())) spvArgs.Add(args[sk])
+			Set spvOut As List As String
+			Set spvEc As Integer = Process.Exec(spvExe, spvArgs, spvOut)
+			If (spvOut.Count() > 0) Terminal.Out(spvOut[0])
+			Return spvEc
 		}
 
-		If (args.Count() >= 3 And args[0] == "--shared") {
-			Set shFiles As List As String
-			Set shTarget As String = System.Target()
-			Set shHeader As String = ""
-			Set j As Integer = 2
-			While (j < args.Count()) {
-				If (args[j] == "--target" And j + 1 < args.Count()) {
-					shTarget = args[j + 1]
-					j += 2
-				} Else If (args[j] == "--header" And j + 1 < args.Count()) {
-					shHeader = args[j + 1]
-					j += 2
+		If (args.Count() >= 1 And args[0] == "--shared") {
+			Diag.PrintError("shared library (.als) emission is not yet ported to v2")
+			Return 2
+		}
+
+		If (args.Count() >= 3 And args[0] == "--lib-merge") {
+			Set mInputs As List As String
+			Set mName As String = ""
+			Set mVer As String = ""
+			Set mj As Integer = 2
+			While (mj < args.Count()) {
+				If (args[mj] == "--name" And mj + 1 < args.Count()) {
+					mName = args[mj + 1]
+					mj += 2
+				} Else If (args[mj] == "--version" And mj + 1 < args.Count()) {
+					mVer = args[mj + 1]
+					mj += 2
 				} Else {
-					shFiles.Add(args[j])
-					j += 1
+					mInputs.Add(args[mj])
+					mj += 1
 				}
 			}
-			If (shFiles.Count() == 0) {
-				Diag.PrintError("--shared needs at least one class file")
+			If (mInputs.Count() == 0) {
+				Diag.PrintError("--lib-merge needs at least one .all archive")
 				Return 2
 			}
 			Try {
-				Set fe As Frontend
-				fe.Shared = True
-				For (f As String In shFiles) {
-					fe.ExportClasses.Add(ExportClassName(f))
-					If (f != shFiles[0]) fe.ExtraRoots.Add(f)
-				}
-				Set shLibs As List As String
-				If (Directory.Exists("compiler/native")) shLibs.Add("compiler/native")
-				If (Directory.Exists("compiler/lib")) shLibs.Add("compiler/lib")
-				Set shIr As String = fe.CompileProgram(shFiles[0], shLibs)
-				Set tFe As Long = System.UptimeMs()
-				PrintVerboseFiles(fe)
 				EnsureOutDir(args[1])
-				Backend.StdRoot = "."
-				Backend.EmbedFallback = Unsafe.Embedded()
-				Backend.Compile(shIr, args[1], shTarget)
-				If (shHeader != "") {
-					Set libName As String = args[1].Substring(args[1].LastIndexOf("/") + 1, args[1].Length() - args[1].LastIndexOf("/") - 1)
-					If (libName.EndsWith(".als")) libName = libName.Substring(0, libName.Length() - 4)
-					File.WriteText(shHeader, CHeader.Make(libName, shIr))
-					Diag.Step("header", Diag.ShortPath(shHeader))
-				}
-				Set tEnd As Long = System.UptimeMs()
-				Diag.Step("timing", "frontend " + Diag.FormatTime(tFe - tStart) + ", backend " + Diag.FormatTime(tEnd - tFe))
-				Set shMeta As String = shTarget + sep + CountFiles(fe, True) As String + " files" + sep + Diag.FormatSize(SafeSize(args[1])) + sep + Diag.FormatTime(tEnd - tStart)
-				Diag.PrintSuccess("built shared", Diag.ShortPath(args[1]), shMeta)
+				LibraryBuilder.MergeLibs(args[1], mInputs, mName, mVer)
 			} Catch (e As Error) {
 				Diag.PrintError(e.Message)
 				Return 1
@@ -503,8 +1118,14 @@ Class Alc {
 
 		If (args.Count() >= 3 And args[0] == "--lib") {
 			Set libFiles As List As String
+			Set libFileModes As List As String
+			Set libDirs As List As String
 			Set libName As String = ""
 			Set libVersion As String = "1.0"
+			Set libMem As String = "auto"
+			Set hasMemFlag As Boolean = False
+			Set libVerify As Boolean = True
+			Set inferredModes As List As String
 			Set j As Integer = 2
 			While (j < args.Count()) {
 				If (args[j] == "--name" And j + 1 < args.Count()) {
@@ -513,8 +1134,25 @@ Class Alc {
 				} Else If (args[j] == "--version" And j + 1 < args.Count()) {
 					libVersion = args[j + 1]
 					j += 2
+				} Else If (args[j] == "--mem" And j + 1 < args.Count()) {
+					libMem = args[j + 1]
+					hasMemFlag = True
+					j += 2
+				} Else If ((args[j] == "-L" Or args[j] == "--lib-dir") And j + 1 < args.Count()) {
+					libDirs.Add(args[j + 1])
+					j += 2
+				} Else If (args[j] == "--no-check") {
+					libVerify = False
+					j += 1
+				} Else If ((args[j] == "--gc" Or args[j] == "--own" Or args[j] == "--arena") And j + 1 < args.Count()) {
+					Set mf As String = args[j].Substring(2)
+					libFiles.Add(args[j + 1])
+					libFileModes.Add(mf)
+					If (Not inferredModes.Contains(mf)) inferredModes.Add(mf)
+					j += 2
 				} Else {
 					libFiles.Add(args[j])
+					libFileModes.Add("all")
 					j += 1
 				}
 			}
@@ -522,12 +1160,23 @@ Class Alc {
 				Diag.PrintError("--lib needs at least one class file")
 				Return 2
 			}
+			If (Not hasMemFlag And inferredModes.Count() > 0) {
+				libMem = Text.Join(inferredModes, ",")
+			}
 			If (libName == "") {
 				libName = args[1].Substring(args[1].LastIndexOf("/") + 1, args[1].Length() - args[1].LastIndexOf("/") - 1)
 				If (libName.EndsWith(".all")) libName = libName.Substring(0, libName.Length() - 4)
 			}
 			Try {
-				LibraryBuilder.Build(args[1], libFiles, libName, libVersion)
+				EnsureOutDir(args[1])
+				Set embL As String = Unsafe.Embedded()
+				If (embL != "") {
+					Library.LoadEmbedded(embL)
+				} Else {
+					If (Directory.Exists("compiler/native") And Not libDirs.Contains("compiler/native")) libDirs.Add("compiler/native")
+					If (Directory.Exists("compiler/lib") And Not libDirs.Contains("compiler/lib")) libDirs.Add("compiler/lib")
+				}
+				LibraryBuilder.BuildLibMulti(args[1], libFiles, libFileModes, libName, libVersion, libDirs, False, libMem, libVerify)
 			} Catch (e As Error) {
 				Diag.PrintError(e.Message)
 				Return 1
@@ -535,48 +1184,34 @@ Class Alc {
 			Return 0
 		}
 
-		If (args.Count() < 2) {
+		If (args.Count() < 1) {
 			Diag.PrintHelp()
 			Return 2
 		}
 
-		Set srcFile As String = args[0]
-		Set outFile As String = args[1]
-		Set irFile As String = ""
-		Set irFunc As String = ""
+		Set positionals As List As String
 		Set checkOnly As Boolean = False
-		Set noCache As Boolean = False
 		Set target As String = System.Target()
 		Set memMode As String = "gc"
 		Set embedKeys As List As String
 		Set embedPaths As List As String
-		Set i As Integer = 2
 		Set iconFile As String = ""
 		Set guiMode As Boolean = False
 		Set extraLibs As List As String
-		If (args[1] == "--check" Or args[1] == "--ir-func") {
-			checkOnly = True
-			outFile = ""
-			i = 1
-		}
+		Set i As Integer = 0
 		While (i < args.Count()) {
-			If (args[i] == "--ir" And i + 1 < args.Count()) {
-				irFile = args[i + 1]
-				i += 2
-			} Else If (args[i] == "--ir-func" And i + 1 < args.Count()) {
-				irFunc = args[i + 1]
-				i += 2
-			} Else If (args[i] == "--target" And i + 1 < args.Count()) {
+			Set curOpt As String = args[i]
+			If (curOpt == "--target" And i + 1 < args.Count()) {
 				target = args[i + 1]
 				i += 2
-			} Else If (args[i] == "--mem" And i + 1 < args.Count()) {
+			} Else If (curOpt == "--mem" And i + 1 < args.Count()) {
 				memMode = args[i + 1]
 				If (memMode != "gc" And memMode != "own" And memMode != "arena") {
 					Diag.PrintError("unknown memory mode '" + memMode + "' (expected gc, own or arena)")
 					Return 2
 				}
 				i += 2
-			} Else If (args[i] == "--embed" And i + 1 < args.Count()) {
+			} Else If (curOpt == "--embed" And i + 1 < args.Count()) {
 				Set spec As String = args[i + 1]
 				Set eqPos As Integer = spec.IndexOf("=", 0)
 				If (eqPos > 0) {
@@ -589,80 +1224,56 @@ Class Alc {
 					embedPaths.Add(spec)
 				}
 				i += 2
-			} Else If (args[i] == "--no-cache") {
-				noCache = True
+			} Else If (curOpt == "--ir") {
+				If (i + 1 >= args.Count()) {
+					Diag.PrintError("--ir requires an output file path")
+					Return 2
+				}
+				IrOutFile = args[i + 1]
+				i += 2
+			} Else If (curOpt == "--ir-func") {
+				If (i + 1 >= args.Count()) {
+					Diag.PrintError("--ir-func requires a function name (e.g. Class.Method)")
+					Return 2
+				}
+				IrFuncFilter = args[i + 1]
+				i += 2
+			} Else If (curOpt == "--no-cache" Or curOpt == "--read-only-cache") {
 				i += 1
-			} Else If (args[i] == "--check") {
+			} Else If (curOpt == "--check") {
 				checkOnly = True
 				i += 1
-			} Else If (args[i] == "--icon" And i + 1 < args.Count()) {
+			} Else If (curOpt == "--icon" And i + 1 < args.Count()) {
 				iconFile = args[i + 1]
 				i += 2
-			} Else If (args[i] == "--gui") {
+			} Else If (curOpt == "--gui") {
 				guiMode = True
 				i += 1
-			} Else If ((args[i] == "-L" Or args[i] == "--lib-dir") And i + 1 < args.Count()) {
+			} Else If ((curOpt == "-L" Or curOpt == "--lib-dir") And i + 1 < args.Count()) {
 				extraLibs.Add(args[i + 1])
 				i += 2
-			} Else {
-				Diag.PrintError("unknown option '" + args[i] + "' (run 'alc --help' for usage)")
+			} Else If (curOpt.StartsWith("-")) {
+				Diag.PrintError("unknown option '" + curOpt + "' (run 'alc --help' for usage)")
 				Return 2
+			} Else {
+				positionals.Add(curOpt)
+				i += 1
 			}
 		}
+		If (positionals.Count() > 2) {
+			Diag.PrintError("unexpected argument '" + positionals[2] + "' (run 'alc --help' for usage)")
+			Return 2
+		}
+		If (positionals.Count() < 1 Or (Not checkOnly And IrOutFile == "" And IrFuncFilter == "" And positionals.Count() < 2)) {
+			Diag.PrintHelp()
+			Return 2
+		}
+		Set srcFile As String = positionals[0]
+		Set outFile As String = ""
+		If (Not checkOnly And positionals.Count() >= 2) outFile = positionals[1]
 
 		Try {
-			Set libs As List As String
-			If (Directory.Exists("compiler/native")) libs.Add("compiler/native")
-			If (Directory.Exists("compiler/lib")) libs.Add("compiler/lib")
-			For (el As String In extraLibs) libs.Add(el)
-			Set fe As Frontend
-			fe.CheckOnly = checkOnly
-			fe.MemMode = memMode
-			fe.DebugInfo = Backend.DebugInfo
-			Set ir As String = fe.CompileProgram(srcFile, libs)
-			Set tFe As Long = System.UptimeMs()
-			PrintVerboseFiles(fe)
-			If (irFile != "") {
-				File.WriteText(irFile, ir)
-				Diag.Step("ir ", Diag.ShortPath(irFile) + " (" + Diag.FormatSize(ir.Length() As Long) + ")")
-			}
-			If (irFunc != "") {
-				Set dotPos As Integer = irFunc.LastIndexOf(".")
-				Set fCls As String = ""
-				Set fMeth As String = irFunc
-				If (dotPos > 0) {
-					fCls = irFunc.Substring(0, dotPos)
-					fMeth = irFunc.Substring(dotPos + 1)
-				}
-				Set fnLines As List As String = IrReader.ExtractFunc(ir, fCls, fMeth)
-				If (fnLines.Count() == 0) {
-					Diag.PrintError("IR function not found: " + irFunc)
-					Return 1
-				}
-				For (fl As String In fnLines) Terminal.OutLine(fl)
-			}
-			If (checkOnly) {
-				If (irFunc == "") {
-					Set cMeta As String = CountFiles(fe, True) As String + " files" + sep + Diag.FormatTime(tFe - tStart)
-					Diag.PrintSuccess("checked", Diag.ShortPath(srcFile), cMeta)
-				}
-			} Else {
-				Backend.StdRoot = "."
-				Backend.UseCache = Not noCache
-				Backend.EmbedFallback = Unsafe.Embedded()
-				Backend.EmbedAssetKeys = embedKeys
-				Backend.EmbedAssetPaths = embedPaths
-				EnsureOutDir(outFile)
-				Backend.IconPath = iconFile
-				Backend.GuiMode = guiMode
-				Backend.Compile(ir, outFile, target)
-				Set tEnd As Long = System.UptimeMs()
-				Diag.Step("cache ", Backend.LastCacheHits As String + " hit, " + Backend.LastCacheMisses As String + " compiled")
-				If (Backend.LastPdbPath != "") Diag.Step("pdb ", Diag.ShortPath(Backend.LastPdbPath))
-				Diag.Step("timing", "frontend " + Diag.FormatTime(tFe - tStart) + ", backend " + Diag.FormatTime(tEnd - tFe))
-				Set meta As String = target + sep + CountFiles(fe, True) As String + " files" + sep + Diag.FormatSize(SafeSize(outFile)) + sep + Diag.FormatTime(tEnd - tStart)
-				Diag.PrintSuccess("compiled", Diag.ShortPath(srcFile) + " -> " + Diag.ShortPath(outFile), meta)
-			}
+			Return CompileV2(srcFile, outFile, target, memMode, extraLibs, checkOnly, embedKeys, embedPaths, iconFile, guiMode, tStart, True)
 		} Catch (e As Error) {
 			Diag.PrintError(e.Message)
 			Return 1

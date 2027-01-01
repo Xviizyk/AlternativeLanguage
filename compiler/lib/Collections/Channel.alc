@@ -1,0 +1,105 @@
+Use Mutex
+Use CondVar
+
+Class Channel Of T {
+	Set Items As Private List As T
+	Set Head As Private Integer = 0
+	Set Cap As Private Integer = 0
+	Set Closed As Private Boolean = False
+	Set Mu As Private Mutex
+	Set NotEmpty As Private CondVar
+	Set NotFull As Private CondVar
+
+	Init (capacity As Integer = 0) {
+		Mu.Lock()
+		Cap = capacity
+		Mu.Unlock()
+	}
+
+	Compact () {
+		If (Head > 32 And Head * 2 > Items.Count()) {
+			Set rest As List As T
+			For (i As Integer In Range(Head, Items.Count())) rest.Add(Items[i])
+			Items = rest
+			Head = 0
+		}
+	} As Private
+
+	Send (item As T) {
+		Mu.Lock()
+		If (Cap > 0) {
+			While (Not Closed And (Items.Count() - Head) >= Cap) NotFull.Wait(Mu, -1)
+		}
+		If (Closed) {
+			Mu.Unlock()
+			Return False
+		}
+		Items.Add(item)
+		NotEmpty.Signal()
+		Mu.Unlock()
+		Return True
+	} As Boolean
+
+	TrySend (item As T) {
+		Mu.Lock()
+		If (Closed Or (Cap > 0 And (Items.Count() - Head) >= Cap)) {
+			Mu.Unlock()
+			Return False
+		}
+		Items.Add(item)
+		NotEmpty.Signal()
+		Mu.Unlock()
+		Return True
+	} As Boolean
+
+	Recv () {
+		Mu.Lock()
+		While (Items.Count() == Head And Not Closed) NotEmpty.Wait(Mu, -1)
+		If (Items.Count() == Head) {
+			Mu.Unlock()
+			Return Null
+		}
+		Set item As T = Items[Head]
+		Head += 1
+		Compact()
+		If (Cap > 0) NotFull.Signal()
+		Mu.Unlock()
+		Return item
+	} As Maybe T
+
+	TryRecv () {
+		Mu.Lock()
+		If (Items.Count() == Head) {
+			Mu.Unlock()
+			Return Null
+		}
+		Set item As T = Items[Head]
+		Head += 1
+		Compact()
+		If (Cap > 0) NotFull.Signal()
+		Mu.Unlock()
+		Return item
+	} As Maybe T
+
+	Close () {
+		Mu.Lock()
+		Closed = True
+		NotEmpty.Broadcast()
+		NotFull.Broadcast()
+		Mu.Unlock()
+	}
+
+	IsClosed () {
+		Mu.Lock()
+		Set c As Boolean = Closed
+		Mu.Unlock()
+		Return c
+	} As Boolean
+
+	Count () {
+		Mu.Lock()
+		Set n As Integer = Items.Count() - Head
+		Mu.Unlock()
+		Return n
+	} As Integer
+} As Reference

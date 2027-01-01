@@ -51,7 +51,7 @@ Class AlSymbols {
 	EnsureBuiltin () {
 		If (Library.Loaded.Has("<builtin>.all")) Return
 		Set emb As String = Unsafe.Embedded()
-		If (emb != "") Library.LoadText("<builtin>.all", emb)
+		If (emb != "") Library.LoadEmbedded(emb)
 	}
 
 	ScanMembersOf (recv As String, dirs As Link As List As String) {
@@ -62,18 +62,26 @@ Class AlSymbols {
 		EnsureBuiltin()
 		For (d As String In dirs) {
 			If (d.EndsWith(".all") And File.Exists(d)) {
-				Library.Load(d)
-				Set dKey As String = d + "/" + recv + ".alc"
-				If (Library.HasSymbols(dKey)) {
-					Set okDS As Boolean = Library.LoadSymbols(dKey, SymNames, SymKinds, SymLines)
-					Return okDS And SymNames.Count() > 0
-				}
-				If (Library.HasEntry(dKey)) {
-					Set okD As Boolean = Scan(Library.Read(dKey))
-					Return okD And SymNames.Count() > 0
+				Try {
+					Library.Load(d)
+					Set dKey As String = d + "/" + recv + ".alc"
+					If (Library.HasSymbols(dKey)) {
+						Set okDS As Boolean = Library.LoadSymbols(dKey, SymNames, SymKinds, SymLines)
+						If (okDS And SymNames.Count() > 0) Return True
+					}
+					If (Library.HasEntry(dKey)) {
+						Set okD As Boolean = Scan(Library.Read(dKey))
+						If (okD And SymNames.Count() > 0) Return True
+					}
+				} Catch (eD As Error) {
 				}
 			}
-			Set packed As String = Library.FindAny(d, recv + ".alc")
+			Set packed As String = ""
+			Try {
+				packed = Library.FindAny(d, recv + ".alc")
+			} Catch (eP As Error) {
+				packed = ""
+			}
 			If (packed != "") {
 				If (Library.HasSymbols(packed)) {
 					Set okPS As Boolean = Library.LoadSymbols(packed, SymNames, SymKinds, SymLines)
@@ -88,6 +96,10 @@ Class AlSymbols {
 			}
 		}
 		If (Library.Loaded.Has("<builtin>.all")) {
+			If (Library.HasSymbols("<builtin>.all/" + recv + ".alc")) {
+				Set okBS As Boolean = Library.LoadSymbols("<builtin>.all/" + recv + ".alc", SymNames, SymKinds, SymLines)
+				Return okBS And SymNames.Count() > 0
+			}
 			If (Library.HasEntry("<builtin>.all/" + recv + ".alc")) {
 				Set okB As Boolean = Scan(Library.Read("<builtin>.all/" + recv + ".alc"))
 				Return okB And SymNames.Count() > 0

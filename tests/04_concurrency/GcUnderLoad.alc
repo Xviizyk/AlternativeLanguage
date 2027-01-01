@@ -30,7 +30,6 @@ Class GcUnderLoad {
 			})
 			workers.Add(th)
 		}
-		# Exercise safepoint in main loop while workers trigger GC #
 		Set spin As Integer = 0
 		While (done.Get() < 600L And spin < 5000000) {
 			spin += 1

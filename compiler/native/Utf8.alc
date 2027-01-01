@@ -1,0 +1,79 @@
+Use Unsafe
+Use AlHeap
+Use Text
+
+Class Utf8 {
+	Set Data As Private Long = 0L
+	Set Len As Private Integer = 0
+	Set Cap As Private Integer = 0
+
+	FromString (s As String) As Static Utf8 {
+		Set u As Utf8
+		Set blen As Integer = Text.Utf8Length(s)
+		u.Len = blen
+		u.Cap = blen + 1
+		u.Data = AlRuntime.ToUtf8Heap(s)
+		Return u
+	}
+
+	ToString () As String {
+		If (Data == 0L Or Len <= 0) Return ""
+		Return AlRuntime.FromUtf8(Data, Len As Long)
+	}
+
+	ByteLen () As Integer { Return Len }
+	Ptr () As Long { Return Data }
+
+	ByteAt (index As Integer) As Integer {
+		If (index < 0 Or index >= Len) Throw Error.Create("Utf8: byte index out of range")
+		Return Unsafe.Load8(Data + (index As Long)) As Integer
+	}
+
+	CodepointCount () As Integer {
+		If (Data == 0L Or Len <= 0) Return 0
+		Set n As Integer = 0
+		For (i As Integer In Range(Len)) {
+			Set b As Integer = Unsafe.Load8(Data + (i As Long)) As Integer
+			If (b < 128 Or b >= 192) n += 1
+		}
+		Return n
+	}
+
+	Equals (other As Link As Utf8) As Boolean {
+		If (Len != other.Len) Return False
+		For (i As Integer In Range(Len)) {
+			If (Unsafe.Load8(Data + (i As Long)) != Unsafe.Load8(other.Data + (i As Long))) Return False
+		}
+		Return True
+	}
+
+	Concat (other As Link As Utf8) As Utf8 {
+		Set r As Utf8
+		Set total As Integer = Len + other.Len
+		r.Len = total
+		r.Cap = total + 1
+		r.Data = AlHeap.AllocZero((total + 1) As Long)
+		For (i As Integer In Range(Len)) Unsafe.Store8(r.Data + (i As Long), Unsafe.Load8(Data + (i As Long)))
+		For (j As Integer In Range(other.Len)) Unsafe.Store8(r.Data + ((Len + j) As Long), Unsafe.Load8(other.Data + (j As Long)))
+		Return r
+	}
+
+	SliceBytes (start As Integer, length As Integer) As Utf8 {
+		If (start < 0 Or length < 0 Or start + length > Len) Throw Error.Create("Utf8: slice out of range")
+		Set r As Utf8
+		r.Len = length
+		r.Cap = length + 1
+		r.Data = AlHeap.AllocZero((length + 1) As Long)
+		For (i As Integer In Range(length)) Unsafe.Store8(r.Data + (i As Long), Unsafe.Load8(Data + ((start + i) As Long)))
+		Return r
+	}
+
+	Free () {
+		If (Data != 0L) {
+			AlHeap.Free(Data)
+			Data = 0L
+		}
+		Len = 0
+		Cap = 0
+	}
+} As Reference

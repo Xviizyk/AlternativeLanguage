@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains accepts #
+# @tags negative,phase2 #
+
+Class WrongArgCount {
+	Foo (a As Integer) {}
+
+	Main () {
+		Foo(1, 2)
+	}
+}

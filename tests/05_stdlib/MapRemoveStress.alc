@@ -1,0 +1,36 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+
+Class MapRemoveStress {
+	Main () {
+		Set im As Map As Integer And Integer
+		im[0] = 777
+		im[1] = 888
+		Assert.Eq(im.Get(0), 777, "zero key present")
+		Assert.True(im.Remove(1), "remove non-zero key")
+		Assert.Eq(im.Get(0), 777, "zero key survives swap")
+		Assert.Eq(im.Count(), 1, "count after remove")
+
+		Set m As Map As String And Integer
+		For (i As Integer In Range(5000)) {
+			m.Put("k-" + i As String, i)
+		}
+		Assert.Eq(m.Count(), 5000, "inserted 5000")
+		For (j As Integer In Range(0, 5000, 2)) {
+			Assert.True(m.Remove("k-" + j As String), "remove even key")
+		}
+		Assert.Eq(m.Count(), 2500, "2500 left")
+		For (k As Integer In Range(1, 5000, 2)) {
+			Assert.Eq(m.Get("k-" + k As String), k, "odd key preserved")
+		}
+		For (r As Integer In Range(0, 5000, 2)) {
+			m.Put("k-" + r As String, r + 10)
+		}
+		Assert.Eq(m.Count(), 5000, "re-inserted evens")
+		Assert.Eq(m.Get("k-42"), 52, "re-inserted value")
+		Assert.Done()
+	}
+}

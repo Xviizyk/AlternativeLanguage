@@ -1,74 +1,54 @@
 Use Unsafe
 Use System
 Use Text
-Use AlLinux
-Use AlWindows
-Use AlDarwin
+Use AlHeap
+Use AlPlatform
 
 Class PipeProcess {
 	Set Handle As Private Long = 0L
 
 	Start (cmd As String) {
 		Stop()
-		If (System.OsName() == "Windows") {
-			Handle = AlWindows.Pipe_Start(cmd)
-		} Else If (System.OsName() == "macOS") {
-			Handle = AlDarwin.Pipe_Start(cmd)
-		} Else {
-			Handle = AlLinux.Pipe_Start(cmd)
-		}
+		Handle = AlPlatform.Pipe_Start(cmd)
 		Return Handle != 0L
 	} As Boolean
 
 	IsAlive () {
 		If (Handle == 0L) Return False
-		If (System.OsName() == "Windows") Return AlWindows.Pipe_IsAlive(Handle)
-		If (System.OsName() == "macOS") Return AlDarwin.Pipe_IsAlive(Handle)
-		Return AlLinux.Pipe_IsAlive(Handle)
+		Return AlPlatform.Pipe_IsAlive(Handle)
 	} As Boolean
 
 	WriteText (text As String) {
 		If (Handle == 0L) Return False
-		Set ptr As Long = AlRuntime.ToUtf8(text)
 		Set n As Long = Text.Utf8Length(text) As Long
 		If (n <= 0L) Return True
+		Set ptr As Long = AlRuntime.ToUtf8Heap(text)
 		Set w As Long = 0L
-		If (System.OsName() == "Windows") {
-			w = AlWindows.Pipe_Write(Handle, ptr, n)
-		} Else If (System.OsName() == "macOS") {
-			w = AlDarwin.Pipe_Write(Handle, ptr, n)
-		} Else {
-			w = AlLinux.Pipe_Write(Handle, ptr, n)
-		}
+		w = AlPlatform.Pipe_Write(Handle, ptr, n)
+		AlHeap.Free(ptr)
 		Return w == n
 	} As Boolean
 
 	ReadBytes () {
 		If (Handle == 0L) Return []
-		If (System.OsName() == "Windows") Return AlWindows.Pipe_ReadBytes(Handle)
-		If (System.OsName() == "macOS") Return AlDarwin.Pipe_ReadBytes(Handle)
-		Return AlLinux.Pipe_ReadBytes(Handle)
+		Return AlPlatform.Pipe_ReadBytes(Handle)
 	} As List As Integer
 
 	DecodeUtf8 (bytes As Link As List As Integer, start As Integer, length As Integer) {
 		If (length <= 0) Return ""
-		Set ptr As Long = Unsafe.Alloc((length + 1) As Long)
+		Set ptr As Long = AlHeap.Alloc((length + 1) As Long)
 		For (i As Integer In Range(length)) {
 			Unsafe.Store8(ptr + i As Long, bytes[start + i] As Long)
 		}
 		Unsafe.Store8(ptr + length As Long, 0L)
-		Return AlRuntime.FromUtf8(ptr, length As Long)
+		Set res As String = AlRuntime.FromUtf8(ptr, length As Long)
+		AlHeap.Free(ptr)
+		Return res
 	} As Static String
 
 	Stop () {
 		If (Handle == 0L) Return
-		If (System.OsName() == "Windows") {
-			AlWindows.Pipe_Stop(Handle)
-		} Else If (System.OsName() == "macOS") {
-			AlDarwin.Pipe_Stop(Handle)
-		} Else {
-			AlLinux.Pipe_Stop(Handle)
-		}
+		AlPlatform.Pipe_Stop(Handle)
 		Handle = 0L
 	}
 } As Reference

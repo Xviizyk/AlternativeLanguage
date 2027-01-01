@@ -1,0 +1,53 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+Use ../../compiler/frontend/AstGen
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+
+Class V2Phase4Test {
+	Main () {
+		Set genSrc As String = "Class Box Of T {\n\tSet Val As Public T\n\tGet () As T { Return Val }\n}\n"
+		Set ap As AstParser
+		Set genAst As AstNode = ap.Parse(genSrc, "Box.alc")
+		Set boxCls As AstNode = genAst.Children[0]
+		Set intBox As AstNode = AstGen.InstantiateClass(boxCls, ["Integer"])
+		Assert.EqS(intBox.Name, "Box_Integer", "monomorphized class name")
+		Assert.Eq(intBox.TypeArgs.Count(), 0, "no remaining generic params")
+		Assert.EqS(intBox.Children[0].TypeName, "Integer", "field type substituted")
+		Assert.EqS(intBox.Children[1].TypeName, "Integer", "method return type substituted")
+
+		Set progSrc As String = "Class Pure {\n\tFact (n As Integer) As Integer {\n\t\tIf (n <= 1) Return 1\n\t\tReturn n * Fact(n - 1)\n\t}\n\tMain () As Integer {\n\t\tReturn Fact(5)\n\t}\n}\n"
+		Set pAst As AstNode = ap.Parse(progSrc, "Pure.alc")
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerProgram(pAst, "Pure")
+		IrOpt2.Run(mod)
+		Set cg As RegCodegenX64
+		cg.CompileModule(mod, "Main")
+		Assert.True(cg.Count() > 32, "emitted real x64 machine code")
+		Assert.True(cg.TotalHwRegs >= 1, "allocated real callee-saved hw regs")
+		Assert.Eq(cg.TotalSpills, 0, "Fact/Main needed 0 spills")
+
+		Set t As Target
+		Assert.EqS(t.Parse("linux-x64"), "", "target linux-x64 valid")
+		Set ds As DataSection
+		Set rt As List As Integer
+		Set ic As List As Integer
+		Set lnk As Linker
+		Set elf As List As Integer = lnk.Build(t, cg, ds, rt, "", "", ic, False)
+		Assert.Eq(elf[0], 127, "ELF magic 0x7f")
+		Assert.Eq(elf[1], 69, "ELF magic E")
+		Assert.Eq(elf[2], 76, "ELF magic L")
+		Assert.Eq(elf[3], 70, "ELF magic F")
+		Assert.Done()
+	}
+}

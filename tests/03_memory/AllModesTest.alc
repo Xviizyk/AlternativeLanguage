@@ -1,0 +1,159 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @tags regression,memory #
+Use Assert
+Use System
+Use File
+Use Directory
+Use Path
+Use ../../compiler/packaging/Library
+Use ../../compiler/packaging/LibraryBuilder
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+
+Class AllModesTest {
+	RunWithMode (appSrc As String, searchDirs As Link As List As String, mode As String) {
+		Set prevMode As String = Library.ActiveMemMode
+		Library.ActiveMemMode = mode
+		Set res As Long = -1L
+		Try {
+			Set ld As AstLoader
+			ld.MemMode = mode
+			ld.Overrides["App.alc"] = appSrc
+			Set dirs As List As String
+			For (d As String In searchDirs) dirs.Add(d)
+			Set uAst As AstNode = ld.LoadProgram("App.alc", dirs)
+			Set ly As AstLayout
+			ly.Build(ld)
+			Set tc As AstTypeCheck
+			tc.MemMode = mode
+			If (Not tc.CheckProgram(ld, ly, "App.alc")) Throw Error.Create("typecheck failed")
+			Set lw As AstLower
+			lw.MemMode = mode
+			For (gk As String In tc.GcModules.Keys()) lw.GcModules[gk] = True
+			For (gcK As String In tc.GcClasses.Keys()) lw.GcClasses[gcK] = True
+			Set mod As IrModule = lw.LowerWithLayout(ld, ly, "App")
+			IrOpt2.Run(mod)
+			Set interp As Ir2Interp
+			interp.ResetRuntime(mod)
+			res = interp.CallFunc(mod, "App_Main", [], 0)
+		} Finally {
+			Library.ActiveMemMode = prevMode
+		}
+		Return res
+	} As Long
+
+	Main () {
+		Set root As String = System.TempDir() + "/al_all_modes_test_" + Path.FileName(System.ExecutablePath())
+		If (Directory.Exists(root)) Directory.Delete(root, True)
+		Directory.Create(root + "/gc")
+		Directory.Create(root + "/own")
+		Directory.Create(root + "/lib1")
+		Directory.Create(root + "/lib3")
+		Directory.Create(root + "/lib4")
+
+		Try {
+			Set gcOnlySrc As String = """Class GcOnly {
+	Calc () As Static Integer {
+		Set a As List As Integer = [10, 20]
+		Set b As List As Integer = a
+		Return a.Count() + b.Count()
+	}
+}
+"""
+			Set ownSafeSrc As String = """Class GcOnly {
+	Calc () As Static Integer {
+		Set a As List As Integer = [10, 20, 30]
+		Set r As Link As List As Integer = a
+		Return a.Count() + r.Count()
+	}
+}
+"""
+			Set commonSrc As String = """Use GcOnly
+
+Class Common {
+	Value () As Static Integer { Return GcOnly.Calc() + 100 }
+}
+"""
+
+			File.WriteText(root + "/gc/GcOnly.alc", gcOnlySrc)
+			File.WriteText(root + "/own/GcOnly.alc", ownSafeSrc)
+			File.WriteText(root + "/Common.alc", commonSrc)
+
+			Set extraDirs As List As String
+			extraDirs.Add(root)
+
+			# 1. gc-only .all must reject own consumer cleanly #
+			Set gcAll As String = root + "/lib1/OnlyGc.all"
+			LibraryBuilder.BuildLib(gcAll, [root + "/gc/GcOnly.alc"], "OnlyGc", "1.0", [root + "/gc"], False, "gc")
+			Assert.True(Library.SupportsMode(gcAll, "gc"), "OnlyGc supports gc")
+			Assert.False(Library.SupportsMode(gcAll, "own"), "OnlyGc rejects own")
+
+			Set appGcOnly As String = """Use OnlyGc/GcOnly
+
+Class App {
+	Main () As Integer { Return GcOnly.Calc() }
+}
+"""
+			Assert.EqL(RunWithMode(appGcOnly, [root + "/lib1"], "gc"), 4L, "gc app runs OnlyGc.all")
+
+			Set rejectedOwn As Boolean = False
+			Try {
+				Set uIgn As Long = RunWithMode(appGcOnly, [root + "/lib1"], "own")
+			} Catch (e As Error) {
+				rejectedOwn = e.Message.Contains("was built for memory mode") And e.Message.Contains("own")
+			}
+			Assert.True(rejectedOwn, "own app rejects gc-only .all instead of breaking gc logic")
+
+			# 2. Building multi-mode .all with gc-only code in shared file must fail at build time #
+			Set buildRejected As Boolean = False
+			Try {
+				LibraryBuilder.BuildLib(root + "/BadMulti.all", [root + "/gc/GcOnly.alc"], "BadMulti", "1.0", [root + "/gc"], False, "gc,own")
+			} Catch (e2 As Error) {
+				buildRejected = e2.Message.Contains("failed check for memory mode 'own'")
+			}
+			Assert.True(buildRejected, "BuildLib rejects gc-only code when targeting gc,own")
+
+			# 3. Multi-mode .all with separate gc and own variants + shared Common.alc #
+			Set multiAll As String = root + "/lib3/DualLib.all"
+			LibraryBuilder.BuildLibMulti(multiAll, [root + "/Common.alc", root + "/gc/GcOnly.alc", root + "/own/GcOnly.alc"], ["all", "gc", "own"], "DualLib", "1.0", extraDirs, False, "gc,own", True)
+			Assert.EqS(Library.SupportedModes(multiAll), "gc,own", "DualLib supports gc,own")
+
+			Set appDual As String = """Use DualLib/Common
+
+Class App {
+	Main () As Integer { Return Common.Value() }
+}
+"""
+			Assert.EqL(RunWithMode(appDual, [root + "/lib3"], "gc"), 104L, "gc selects gc variant (4+100)")
+			Assert.EqL(RunWithMode(appDual, [root + "/lib3"], "own"), 106L, "own selects own variant (6+100)")
+
+			# 4. MergeLibs combines single-mode .all archives into one dual-mode .all #
+			Set partGc As String = root + "/PartGc.all"
+			Set partOwn As String = root + "/PartOwn.all"
+			Set mergedAll As String = root + "/lib4/MergedLib.all"
+			LibraryBuilder.BuildLibMulti(partGc, [root + "/gc/GcOnly.alc", root + "/Common.alc"], ["gc", "gc"], "MergedLib", "1.0", [root, root + "/gc"], False, "gc", True)
+			LibraryBuilder.BuildLibMulti(partOwn, [root + "/own/GcOnly.alc", root + "/Common.alc"], ["own", "own"], "MergedLib", "1.0", [root, root + "/own"], False, "own", True)
+			LibraryBuilder.MergeLibs(mergedAll, [partGc, partOwn], "MergedLib", "1.0")
+			Assert.EqS(Library.SupportedModes(mergedAll), "gc,own", "MergedLib supports gc,own")
+			Set appMerged As String = """Use MergedLib/Common
+
+Class App {
+	Main () As Integer { Return Common.Value() }
+}
+"""
+			Assert.EqL(RunWithMode(appMerged, [root + "/lib4"], "gc"), 104L, "merged gc variant")
+			Assert.EqL(RunWithMode(appMerged, [root + "/lib4"], "own"), 106L, "merged own variant")
+		} Finally {
+			If (Directory.Exists(root)) Directory.Delete(root, True)
+		}
+		Assert.Done()
+	}
+}

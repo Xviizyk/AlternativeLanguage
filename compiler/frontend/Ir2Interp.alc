@@ -1,0 +1,614 @@
+Use IrOp
+Use IrInst
+Use IrBlock
+Use IrFunc
+Use IrModule
+Use Bits
+Use Unsafe
+
+Class Ir2Interp {
+	Set Globals As Public Map As String And Long
+	Set Heap As Public List As Long
+	Set StrPool As Public List As String
+	Set StrIdByLabel As Public Map As String And Long
+	Set DescIdByName As Public Map As String And Integer
+	Set DescNames As Public List As String
+	Set DescVtables As Public List As List As String
+	Set HasThrow As Public Boolean = False
+	Set ThrownVal As Public Long = 0L
+	Set FreedCount As Public Integer = 0
+	Set ListStore As Public List As List As Long
+	Set MapKeysStore As Public List As List As Long
+	Set MapValsStore As Public List As List As Long
+	Set CapturedOut As Public String = "" 
+
+	ResetRuntime (mod As IrModule) {
+		Globals.Clear()
+		Heap.Clear()
+		Heap.Add(0L)
+		StrPool.Clear()
+		StrIdByLabel.Clear()
+		DescIdByName.Clear()
+		DescNames.Clear()
+		DescVtables.Clear()
+		HasThrow = False
+		ThrownVal = 0L
+		FreedCount = 0
+		ListStore.Clear()
+		MapKeysStore.Clear()
+		MapValsStore.Clear()
+		CapturedOut = "" 
+		For (si As Integer In Range(mod.Strings.Count())) {
+			Set sLbl As String = "S_V2_" + si As String
+			StrPool.Add(mod.Strings[si])
+			StrIdByLabel[sLbl] = (si + 1) As Long
+		}
+		For (di As Integer In Range(mod.DescNames.Count())) {
+			DescIdByName[mod.DescNames[di]] = di
+			DescNames.Add(mod.DescNames[di])
+			Set parts As List As String = mod.DescWords[di].Split(" ")
+			DescVtables.Add(parts)
+		}
+	}
+
+	FloatBitsOf (mod As IrModule, sym As String) As Long {
+		For (fi As Integer In Range(mod.FloatLabels.Count())) {
+			If (mod.FloatLabels[fi] == sym) {
+				Set dv As Double = AlRuntime.f_parse(mod.FloatConsts[fi])
+				If (mod.FloatIsSingle[fi]) {
+					Set fv As Float = dv As Float
+					Return Unsafe.DoubleBits(fv As Double)
+				}
+				Return Unsafe.DoubleBits(dv)
+			}
+		}
+		Return Unsafe.DoubleBits(AlRuntime.f_parse(sym))
+	}
+
+	AllocSlots (wordCount As Integer) As Long {
+		Set base As Integer = Heap.Count()
+		Set wc As Integer = wordCount
+		If (wc < 2) wc = 2
+		For (wi As Integer In Range(wc)) Heap.Add(0L)
+		Return base As Long
+	}
+
+	FindFunc (mod As IrModule, name As String) As Maybe IrFunc {
+		For (f As IrFunc In mod.Funcs) {
+			If (f.Name == name) Return f
+		}
+		Return Null
+	}
+
+	CallFunc (mod As IrModule, name As String, args As List As Long, depth As Integer) As Long {
+		If (depth > 128) Throw Error.Create("Ir2Interp: stack overflow in " + name)
+		If (name == "Range" And args.Count() == 1) Return args[0]
+		Set fm As Maybe IrFunc = FindFunc(mod, name)
+		If (fm Is Null) Throw Error.Create("Ir2Interp: unknown function " + name)
+		Set fn As IrFunc = fm As NotMaybe
+		Set regs As List As Long
+		For (ri As Integer In Range(fn.NextReg)) regs.Add(0L)
+		Set slots As List As Long
+		For (si As Integer In Range(fn.NextSlot + 1)) slots.Add(0L)
+		For (pi As Integer In Range(args.Count())) {
+			If (pi < slots.Count()) slots[pi] = args[pi]
+		}
+		Set lblIdx As Map As String And Integer
+		For (bi As Integer In Range(fn.Blocks.Count())) lblIdx[fn.Blocks[bi].Label] = bi
+
+		If (depth == 0 And Heap.Count() == 0) ResetRuntime(mod)
+		Set tryStack As List As Integer
+		Set curBi As Integer = 0
+		Set steps As Integer = 0
+		While (curBi >= 0 And curBi < fn.Blocks.Count()) {
+			Set b As IrBlock = fn.Blocks[curBi]
+			Set jumped As Boolean = False
+			For (inst As IrInst In b.Insts) {
+				steps += 1
+				If (steps > 100000) Throw Error.Create("Ir2Interp: step limit exceeded in " + name)
+				Set op As IrOp = inst.Op
+				If (op == IrOp.Const) {
+					regs[inst.Dst] = inst.Imm
+				} Else If (op == IrOp.Copy) {
+					regs[inst.Dst] = regs[inst.Src1]
+				} Else If (op == IrOp.LoadLocal) {
+					regs[inst.Dst] = slots[inst.Imm As Integer]
+				} Else If (op == IrOp.StoreLocal) {
+					slots[inst.Imm As Integer] = regs[inst.Src1]
+				} Else If (op == IrOp.Add) {
+					regs[inst.Dst] = regs[inst.Src1] + regs[inst.Src2]
+				} Else If (op == IrOp.Sub) {
+					regs[inst.Dst] = regs[inst.Src1] - regs[inst.Src2]
+				} Else If (op == IrOp.Mul) {
+					regs[inst.Dst] = regs[inst.Src1] * regs[inst.Src2]
+				} Else If (op == IrOp.Div) {
+					regs[inst.Dst] = regs[inst.Src1] / regs[inst.Src2]
+				} Else If (op == IrOp.Mod) {
+					regs[inst.Dst] = regs[inst.Src1] % regs[inst.Src2]
+				} Else If (op == IrOp.Neg) {
+					regs[inst.Dst] = 0L - regs[inst.Src1]
+				} Else If (op == IrOp.Not) {
+					If (regs[inst.Src1] == 0L) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.BitNot) {
+					regs[inst.Dst] = Bits.Not(regs[inst.Src1])
+				} Else If (op == IrOp.And) {
+					regs[inst.Dst] = Bits.And(regs[inst.Src1], regs[inst.Src2])
+				} Else If (op == IrOp.Or) {
+					regs[inst.Dst] = Bits.Or(regs[inst.Src1], regs[inst.Src2])
+				} Else If (op == IrOp.Xor) {
+					regs[inst.Dst] = Bits.Xor(regs[inst.Src1], regs[inst.Src2])
+				} Else If (op == IrOp.Shl) {
+					Set shL As Long = inst.Imm
+					If (inst.Src2 >= 0) shL = regs[inst.Src2]
+					regs[inst.Dst] = Bits.ShiftLeft(regs[inst.Src1], shL As Integer)
+				} Else If (op == IrOp.Shr) {
+					Set shR As Long = inst.Imm
+					If (inst.Src2 >= 0) shR = regs[inst.Src2]
+					regs[inst.Dst] = Bits.ShiftRight(regs[inst.Src1], shR As Integer)
+				} Else If (op == IrOp.Eq) {
+					If (regs[inst.Src1] == regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Ne) {
+					If (regs[inst.Src1] != regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Lt) {
+					If (regs[inst.Src1] < regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Le) {
+					If (regs[inst.Src1] <= regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Gt) {
+					If (regs[inst.Src1] > regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Ge) {
+					If (regs[inst.Src1] >= regs[inst.Src2]) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.ConstStr) {
+					If (StrIdByLabel.Has(inst.Sym)) {
+						regs[inst.Dst] = StrIdByLabel[inst.Sym]
+					} Else {
+						StrPool.Add(inst.Sym)
+						regs[inst.Dst] = StrPool.Count() As Long
+					}
+				} Else If (op == IrOp.ConstFloat) {
+					regs[inst.Dst] = FloatBitsOf(mod, inst.Sym)
+				} Else If (op == IrOp.FAdd) {
+					regs[inst.Dst] = Unsafe.DoubleBits(Unsafe.AsDouble(regs[inst.Src1]) + Unsafe.AsDouble(regs[inst.Src2]))
+				} Else If (op == IrOp.FSub) {
+					regs[inst.Dst] = Unsafe.DoubleBits(Unsafe.AsDouble(regs[inst.Src1]) - Unsafe.AsDouble(regs[inst.Src2]))
+				} Else If (op == IrOp.FMul) {
+					regs[inst.Dst] = Unsafe.DoubleBits(Unsafe.AsDouble(regs[inst.Src1]) * Unsafe.AsDouble(regs[inst.Src2]))
+				} Else If (op == IrOp.FDiv) {
+					regs[inst.Dst] = Unsafe.DoubleBits(Unsafe.AsDouble(regs[inst.Src1]) / Unsafe.AsDouble(regs[inst.Src2]))
+				} Else If (op == IrOp.FNeg) {
+					regs[inst.Dst] = Unsafe.DoubleBits(0.0 - Unsafe.AsDouble(regs[inst.Src1]))
+				} Else If (op == IrOp.FEq) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) == Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.FNe) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) != Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.FLt) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) < Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.FLe) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) <= Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.FGt) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) > Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.FGe) {
+					If (Unsafe.AsDouble(regs[inst.Src1]) >= Unsafe.AsDouble(regs[inst.Src2])) { regs[inst.Dst] = 1L } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.I2D) {
+					regs[inst.Dst] = Unsafe.DoubleBits(regs[inst.Src1] As Double)
+				} Else If (op == IrOp.D2I) {
+					regs[inst.Dst] = Unsafe.AsDouble(regs[inst.Src1]) As Long
+				} Else If (op == IrOp.F2F) {
+					Set fvR As Float = Unsafe.AsDouble(regs[inst.Src1]) As Float
+					regs[inst.Dst] = Unsafe.DoubleBits(fvR As Double)
+				} Else If (op == IrOp.LoadGlobal) {
+					If (Globals.Has(inst.Sym)) { regs[inst.Dst] = Globals[inst.Sym] } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.StoreGlobal) {
+					Globals[inst.Sym] = regs[inst.Src1]
+				} Else If (op == IrOp.NewObj Or op == IrOp.NewObjGc) {
+					Set nWords As Integer = (inst.Imm / 8L) As Integer
+					Set ptrO As Long = AllocSlots(nWords)
+					If (DescIdByName.Has(inst.Sym)) Heap.Put(ptrO As Integer, DescIdByName[inst.Sym] As Long)
+					regs[inst.Dst] = ptrO
+				} Else If (op == IrOp.AllocGc Or op == IrOp.AllocNoScan Or op == IrOp.AllocOwn) {
+					Set reqW As Integer = (regs[inst.Src1] / 8L) As Integer
+					regs[inst.Dst] = AllocSlots(reqW)
+				} Else If (op == IrOp.FreeOwn) {
+					If (regs[inst.Src1] != 0L) FreedCount += 1
+				} Else If (op == IrOp.LoadField) {
+					Set fIdxL As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					regs[inst.Dst] = Heap[fIdxL]
+				} Else If (op == IrOp.StoreField) {
+					Set fIdxS As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					Heap.Put(fIdxS, regs[inst.Src2])
+				} Else If (op == IrOp.Load64) {
+					Set lIdx64 As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					If (lIdx64 >= 0 And lIdx64 < Heap.Count()) { regs[inst.Dst] = Heap[lIdx64] } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Store64) {
+					Set sIdx64 As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					While (Heap.Count() <= sIdx64) Heap.Add(0L)
+					Heap.Put(sIdx64, regs[inst.Src2])
+				} Else If (op == IrOp.Load8) {
+					Set lIdx8 As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					If (lIdx8 >= 0 And lIdx8 < Heap.Count()) { regs[inst.Dst] = Bits.And(Heap[lIdx8], 255L) } Else { regs[inst.Dst] = 0L }
+				} Else If (op == IrOp.Store8) {
+					Set sIdx8 As Integer = (regs[inst.Src1] As Integer) + ((inst.Imm / 8L) As Integer)
+					While (Heap.Count() <= sIdx8) Heap.Add(0L)
+					Heap.Put(sIdx8, Bits.And(regs[inst.Src2], 255L))
+				} Else If (op == IrOp.CpuPause) {
+				} Else If (op == IrOp.AtomicCas64) {
+					Set cIdx64 As Integer = regs[inst.Args[0]] As Integer
+					Set oldCas As Long = 0L
+					If (cIdx64 >= 0 And cIdx64 < Heap.Count()) oldCas = Heap[cIdx64]
+					If (oldCas == regs[inst.Args[1]]) Heap.Put(cIdx64, regs[inst.Args[2]])
+					regs[inst.Dst] = oldCas
+				} Else If (op == IrOp.IsA) {
+					Set objPtrI As Long = regs[inst.Src1]
+					Set isMatchI As Long = 0L
+					If (objPtrI > 0L) {
+						Set curDId As Integer = Heap[objPtrI As Integer] As Integer
+						If (inst.Imm < 0L) {
+							If (curDId >= 0 And curDId < DescNames.Count() And DescNames[curDId].StartsWith("D_")) {
+								Set itNameI As String = "IT_" + DescNames[curDId].Substring(2)
+								If (DescIdByName.Has(itNameI)) {
+									Set itWordsI As List As String = DescVtables[DescIdByName[itNameI]]
+									Set itIdxI As Integer = itWordsI.Count() + ((inst.Imm / 8L) As Integer)
+									If (itIdxI >= 0 And itIdxI < itWordsI.Count() And itWordsI[itIdxI] != "-") isMatchI = 1L
+								}
+							}
+						} Else {
+							Set targetDescI As String = inst.Sym
+							If (targetDescI == "") targetDescI = "D_" + inst.TypeName
+							Set guardD As Integer = 0
+							While (curDId >= 0 And curDId < DescVtables.Count() And guardD < 32) {
+								If (DescNames[curDId] == targetDescI) {
+									isMatchI = 1L
+									Break
+								}
+								Set parNameI As String = DescVtables[curDId][0]
+								If (parNameI == "-" Or Not DescIdByName.Has(parNameI)) Break
+								curDId = DescIdByName[parNameI]
+								guardD += 1
+							}
+						}
+					}
+					regs[inst.Dst] = isMatchI
+				} Else If (op == IrOp.Cast) {
+					Set cObjI As Long = regs[inst.Src1]
+					If (cObjI > 0L And inst.Sym != "") {
+						Set cOkI As Boolean = False
+						Set cCurD As Integer = Heap[cObjI As Integer] As Integer
+						Set cGuard As Integer = 0
+						While (cCurD >= 0 And cCurD < DescVtables.Count() And cGuard < 32) {
+							If (DescNames[cCurD] == inst.Sym) {
+								cOkI = True
+								Break
+							}
+							Set cPar As String = DescVtables[cCurD][0]
+							If (cPar == "-" Or Not DescIdByName.Has(cPar)) Break
+							cCurD = DescIdByName[cPar]
+							cGuard += 1
+						}
+						If (Not cOkI) {
+							HasThrow = True
+							ThrownVal = cObjI
+							If (tryStack.Count() > 0) {
+								curBi = tryStack[tryStack.Count() - 1]
+								tryStack.RemoveAt(tryStack.Count() - 1)
+								jumped = True
+								Break
+							}
+							Return 0L
+						}
+					}
+					regs[inst.Dst] = cObjI
+				} Else If (op == IrOp.Unwrap) {
+					Set uwV As Long = regs[inst.Src1]
+					If (uwV == 0L) Throw Error.Create("Ir2Interp: Null unwrap")
+					If (inst.Imm == 1L) {
+						regs[inst.Dst] = Heap[(uwV As Integer) + 1]
+					} Else {
+						regs[inst.Dst] = uwV
+					}
+				} Else If (op == IrOp.NewList) {
+					Set lstObj As Long = AllocSlots(3)
+					Set lId As Integer = ListStore.Count()
+					Set emptyL As List As Long
+					For (arL As Integer In inst.Args) emptyL.Add(regs[arL])
+					ListStore.Add(emptyL)
+					Heap.Put(lstObj As Integer, emptyL.Count() As Long)
+					Heap.Put((lstObj As Integer) + 1, lId As Long)
+					regs[inst.Dst] = lstObj
+				} Else If (op == IrOp.IndexGet) {
+					Set lObjG As Long = regs[inst.Src1]
+					Set lIdxG As Integer = regs[inst.Src2] As Integer
+					Set lIdG As Integer = Heap[(lObjG As Integer) + 1] As Integer
+					regs[inst.Dst] = ListStore[lIdG][lIdxG]
+				} Else If (op == IrOp.IndexSet) {
+					Set lObjS As Long = regs[inst.Args[0]]
+					Set lIdxS As Integer = regs[inst.Args[1]] As Integer
+					Set lValS As Long = regs[inst.Args[2]]
+					Set lIdS As Integer = Heap[(lObjS As Integer) + 1] As Integer
+					ListStore[lIdS].Put(lIdxS, lValS)
+				} Else If (op == IrOp.NewMap) {
+					Set mpObj As Long = AllocSlots(3)
+					Set mId As Integer = MapKeysStore.Count()
+					Set mkL As List As Long
+					Set mvL As List As Long
+					Set pmi As Integer = 0
+					While (pmi + 1 < inst.Args.Count()) {
+						mkL.Add(regs[inst.Args[pmi]])
+						mvL.Add(regs[inst.Args[pmi + 1]])
+						pmi += 2
+					}
+					MapKeysStore.Add(mkL)
+					MapValsStore.Add(mvL)
+					Heap.Put(mpObj As Integer, mkL.Count() As Long)
+					Heap.Put((mpObj As Integer) + 1, mId As Long)
+					Heap.Put((mpObj As Integer) + 2, inst.Imm)
+					regs[inst.Dst] = mpObj
+				} Else If (op == IrOp.Closure) {
+					Set cloPtr As Long = AllocSlots(3)
+					If (DescIdByName.Has(inst.Sym)) Heap.Put(cloPtr As Integer, DescIdByName[inst.Sym] As Long)
+					If (inst.Src1 >= 0) Heap.Put((cloPtr As Integer) + 1, regs[inst.Src1])
+					regs[inst.Dst] = cloPtr
+				} Else If (op == IrOp.CallInd) {
+					Set ciArgs As List As Long
+					For (caR As Integer In inst.Args) ciArgs.Add(regs[caR])
+					Set cloRef As Long = regs[inst.Src1]
+					Set cDId As Integer = Heap[cloRef As Integer] As Integer
+					Set cFnName As String = DescVtables[cDId][3]
+					Set ciRes As Long = CallFunc(mod, cFnName, ciArgs, depth + 1)
+					If (HasThrow) {
+						If (tryStack.Count() > 0) {
+							curBi = tryStack[tryStack.Count() - 1]
+							tryStack.RemoveAt(tryStack.Count() - 1)
+							jumped = True
+							Break
+						}
+						Return 0L
+					}
+					If (inst.Dst >= 0) regs[inst.Dst] = ciRes
+				} Else If (op == IrOp.CallDtor) {
+					Set dObj As Long = regs[inst.Src1]
+					If (dObj > 0L) {
+						Set dDId As Integer = Heap[dObj As Integer] As Integer
+						If (dDId >= 0 And dDId < DescVtables.Count()) {
+							Set dtWords As List As String = DescVtables[dDId]
+							If (dtWords.Count() >= 3 And dtWords[2] != "-") {
+								Set uDt As Long = CallFunc(mod, dtWords[2], [dObj], depth + 1)
+								If (HasThrow) {
+									If (tryStack.Count() > 0) {
+										curBi = tryStack[tryStack.Count() - 1]
+										tryStack.RemoveAt(tryStack.Count() - 1)
+										jumped = True
+										Break
+									}
+									Return 0L
+								}
+							}
+						}
+					}
+				} Else If (op == IrOp.CallRt) {
+					Set rtRes As Long = 0L
+					If (inst.Sym == "rt_out" Or inst.Sym == "rt_out_line") {
+						Set sIdOut As Integer = (regs[inst.Args[0]] As Integer) - 1
+						If (sIdOut >= 0 And sIdOut < StrPool.Count()) CapturedOut = CapturedOut + StrPool[sIdOut]
+						If (inst.Sym == "rt_out_line") CapturedOut = CapturedOut + "\n"
+					} Else If (inst.Sym == "rt_str_from_i64") {
+						StrPool.Add((regs[inst.Args[0]]) As String)
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_str_from_bool") {
+						If (regs[inst.Args[0]] != 0L) { StrPool.Add("True") } Else { StrPool.Add("False") }
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_str_concat") {
+						Set sA As String = ""
+						Set sB As String = ""
+						If (regs[inst.Args[0]] > 0L) sA = StrPool[(regs[inst.Args[0]] As Integer) - 1]
+						If (regs[inst.Args[1]] > 0L) sB = StrPool[(regs[inst.Args[1]] As Integer) - 1]
+						StrPool.Add(sA + sB)
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_str_len") {
+						If (regs[inst.Args[0]] > 0L) rtRes = StrPool[(regs[inst.Args[0]] As Integer) - 1].Length() As Long
+					} Else If (inst.Sym == "rt_str_eq") {
+						Set idEqA As Long = regs[inst.Args[0]]
+						Set idEqB As Long = regs[inst.Args[1]]
+						If (idEqA == idEqB) {
+							rtRes = 1L
+						} Else If (idEqA <= 0L Or idEqB <= 0L) {
+							rtRes = 0L
+						} Else {
+							If (StrPool[(idEqA As Integer) - 1] == StrPool[(idEqB As Integer) - 1]) { rtRes = 1L } Else { rtRes = 0L }
+						}
+					} Else If (inst.Sym == "rt_str_cmp") {
+						Set sCpA As String = ""
+						Set sCpB As String = ""
+						If (regs[inst.Args[0]] > 0L) sCpA = StrPool[(regs[inst.Args[0]] As Integer) - 1]
+						If (regs[inst.Args[1]] > 0L) sCpB = StrPool[(regs[inst.Args[1]] As Integer) - 1]
+						If (sCpA < sCpB) { rtRes = -1L } Else If (sCpA > sCpB) { rtRes = 1L } Else { rtRes = 0L }
+					} Else If (inst.Sym == "rt_str_substring") {
+						Set sSub As String = ""
+						If (regs[inst.Args[0]] > 0L) sSub = StrPool[(regs[inst.Args[0]] As Integer) - 1]
+						StrPool.Add(sSub.Substring(regs[inst.Args[1]] As Integer, regs[inst.Args[2]] As Integer))
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_str_index_of") {
+						Set sIoA As String = ""
+						Set sIoB As String = ""
+						If (regs[inst.Args[0]] > 0L) sIoA = StrPool[(regs[inst.Args[0]] As Integer) - 1]
+						If (regs[inst.Args[1]] > 0L) sIoB = StrPool[(regs[inst.Args[1]] As Integer) - 1]
+						rtRes = sIoA.IndexOf(sIoB, regs[inst.Args[2]] As Integer) As Long
+					} Else If (inst.Sym == "rt_str_char") {
+						Set sChS As String = ""
+						If (regs[inst.Args[0]] > 0L) sChS = StrPool[(regs[inst.Args[0]] As Integer) - 1]
+						StrPool.Add(sChS.Get(regs[inst.Args[1]] As Integer))
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_str_code") {
+						If (regs[inst.Args[0]] > 0L) rtRes = StrPool[(regs[inst.Args[0]] As Integer) - 1].Code(regs[inst.Args[1]] As Integer) As Long
+					} Else If (inst.Sym == "rt_Text_Join") {
+						Set jLId As Integer = Heap[(regs[inst.Args[0]] As Integer) + 1] As Integer
+						Set jSep As String = ""
+						If (regs[inst.Args[1]] > 0L) jSep = StrPool[(regs[inst.Args[1]] As Integer) - 1]
+						Set jParts As List As String
+						For (jpId As Long In ListStore[jLId]) {
+							If (jpId > 0L) { jParts.Add(StrPool[(jpId As Integer) - 1]) } Else { jParts.Add("") }
+						}
+						StrPool.Add(Text.Join(jParts, jSep))
+						rtRes = StrPool.Count() As Long
+					} Else If (inst.Sym == "rt_Bits_Count") {
+						rtRes = Bits.Count(regs[inst.Args[0]] As Integer) As Long
+					} Else If (inst.Sym == "rt_list_add") {
+						Set laObj As Long = regs[inst.Args[0]]
+						Set laId As Integer = Heap[(laObj As Integer) + 1] As Integer
+						ListStore[laId].Add(regs[inst.Args[1]])
+						Heap.Put(laObj As Integer, ListStore[laId].Count() As Long)
+					} Else If (inst.Sym == "rt_list_clear") {
+						Set lcObj As Long = regs[inst.Args[0]]
+						Set lcId As Integer = Heap[(lcObj As Integer) + 1] As Integer
+						ListStore[lcId].Clear()
+						Heap.Put(lcObj As Integer, 0L)
+					} Else If (inst.Sym == "rt_list_remove_at") {
+						Set lrObj As Long = regs[inst.Args[0]]
+						Set lrId As Integer = Heap[(lrObj As Integer) + 1] As Integer
+						ListStore[lrId].RemoveAt(regs[inst.Args[1]] As Integer)
+						Heap.Put(lrObj As Integer, ListStore[lrId].Count() As Long)
+					} Else If (inst.Sym == "rt_list_insert") {
+						Set liObj As Long = regs[inst.Args[0]]
+						Set liId As Integer = Heap[(liObj As Integer) + 1] As Integer
+						ListStore[liId].Insert(regs[inst.Args[1]] As Integer, regs[inst.Args[2]])
+						Heap.Put(liObj As Integer, ListStore[liId].Count() As Long)
+					} Else If (inst.Sym == "rt_map_keys") {
+						Set mkO As Long = regs[inst.Args[0]]
+						Set mkId As Integer = Heap[(mkO As Integer) + 1] As Integer
+						Set mkOut As Long = AllocSlots(3)
+						Set mkOutId As Integer = ListStore.Count()
+						Set mkCopy As List As Long
+						For (kvI As Long In MapKeysStore[mkId]) mkCopy.Add(kvI)
+						ListStore.Add(mkCopy)
+						Heap.Put(mkOut As Integer, mkCopy.Count() As Long)
+						Heap.Put((mkOut As Integer) + 1, mkOutId As Long)
+						rtRes = mkOut
+					} Else If (inst.Sym == "rt_map_clear") {
+						Set mcO As Long = regs[inst.Args[0]]
+						Set mcId As Integer = Heap[(mcO As Integer) + 1] As Integer
+						MapKeysStore[mcId].Clear()
+						MapValsStore[mcId].Clear()
+						Heap.Put(mcO As Integer, 0L)
+					} Else If (inst.Sym == "rt_map_put" Or inst.Sym == "rt_map_get" Or inst.Sym == "rt_map_has" Or inst.Sym == "rt_map_find" Or inst.Sym == "rt_map_remove") {
+						Set mpO As Long = regs[inst.Args[0]]
+						Set mpId As Integer = Heap[(mpO As Integer) + 1] As Integer
+						Set isStrK As Boolean = Heap[(mpO As Integer) + 2] != 0L
+						Set kVal As Long = regs[inst.Args[1]]
+						Set kList As Link As List As Long = MapKeysStore[mpId]
+						Set vList As Link As List As Long = MapValsStore[mpId]
+						Set hitIdx As Integer = -1
+						For (ki As Integer In Range(kList.Count())) {
+							If (isStrK) {
+								If (StrPool[(kList[ki] As Integer) - 1] == StrPool[(kVal As Integer) - 1]) {
+									hitIdx = ki
+									Break
+								}
+							} Else If (kList[ki] == kVal) {
+								hitIdx = ki
+								Break
+							}
+						}
+						If (inst.Sym == "rt_map_put") {
+							Set vVal As Long = regs[inst.Args[2]]
+							If (hitIdx >= 0) {
+								vList.Put(hitIdx, vVal)
+							} Else {
+								kList.Add(kVal)
+								vList.Add(vVal)
+								Heap.Put(mpO As Integer, kList.Count() As Long)
+							}
+						} Else If (inst.Sym == "rt_map_has") {
+							If (hitIdx >= 0) { rtRes = 1L } Else { rtRes = 0L }
+						} Else If (inst.Sym == "rt_map_remove") {
+							If (hitIdx >= 0) {
+								kList.RemoveAt(hitIdx)
+								vList.RemoveAt(hitIdx)
+								Heap.Put(mpO As Integer, kList.Count() As Long)
+								rtRes = 1L
+							} Else {
+								rtRes = 0L
+							}
+						} Else {
+							If (hitIdx >= 0) { rtRes = vList[hitIdx] } Else { rtRes = 0L }
+						}
+					}
+					If (inst.Dst >= 0) regs[inst.Dst] = rtRes
+				} Else If (op == IrOp.TryBegin) {
+					tryStack.Add(lblIdx[inst.Sym])
+				} Else If (op == IrOp.TryEnd) {
+					If (tryStack.Count() > 0) tryStack.RemoveAt(tryStack.Count() - 1)
+				} Else If (op == IrOp.Catch) {
+					regs[inst.Dst] = ThrownVal
+					HasThrow = False
+				} Else If (op == IrOp.Throw) {
+					HasThrow = True
+					ThrownVal = regs[inst.Src1]
+					If (tryStack.Count() > 0) {
+						curBi = tryStack[tryStack.Count() - 1]
+						tryStack.RemoveAt(tryStack.Count() - 1)
+						jumped = True
+						Break
+					}
+					Return 0L
+				} Else If (op == IrOp.CallVirt) {
+					Set cvArgs As List As Long
+					For (va As Integer In inst.Args) cvArgs.Add(regs[va])
+					Set tgtName As String = inst.Sym
+					If (cvArgs.Count() > 0 And cvArgs[0] > 0L) {
+						Set dId As Integer = Heap[cvArgs[0] As Integer] As Integer
+						If (dId >= 0 And dId < DescVtables.Count()) {
+							Set vtWords As List As String = DescVtables[dId]
+							Set slotW As Integer = 3 + (inst.Imm As Integer)
+							If (inst.Imm >= 0L And slotW < vtWords.Count() And vtWords[slotW] != "-") {
+								tgtName = vtWords[slotW]
+							}
+						}
+					}
+					Set cvRes As Long = CallFunc(mod, tgtName, cvArgs, depth + 1)
+					If (HasThrow) {
+						If (tryStack.Count() > 0) {
+							curBi = tryStack[tryStack.Count() - 1]
+							tryStack.RemoveAt(tryStack.Count() - 1)
+							jumped = True
+							Break
+						}
+						Return 0L
+					}
+					If (inst.Dst >= 0) regs[inst.Dst] = cvRes
+				} Else If (op == IrOp.Call) {
+					Set cArgs As List As Long
+					For (ar As Integer In inst.Args) cArgs.Add(regs[ar])
+					Set cRes As Long = CallFunc(mod, inst.Sym, cArgs, depth + 1)
+					If (HasThrow) {
+						If (tryStack.Count() > 0) {
+							curBi = tryStack[tryStack.Count() - 1]
+							tryStack.RemoveAt(tryStack.Count() - 1)
+							jumped = True
+							Break
+						}
+						Return 0L
+					}
+					If (inst.Dst >= 0) regs[inst.Dst] = cRes
+				} Else If (op == IrOp.Jmp) {
+					curBi = lblIdx[inst.Sym]
+					jumped = True
+					Break
+				} Else If (op == IrOp.BrZero) {
+					If (regs[inst.Src1] == 0L) {
+						curBi = lblIdx[inst.Sym]
+						jumped = True
+						Break
+					}
+				} Else If (op == IrOp.BrNonZero) {
+					If (regs[inst.Src1] != 0L) {
+						curBi = lblIdx[inst.Sym]
+						jumped = True
+						Break
+					}
+				} Else If (op == IrOp.Ret) {
+					Return regs[inst.Src1]
+				}
+			}
+			If (Not jumped) curBi += 1
+		}
+		Return 0L
+	}
+} As Reference

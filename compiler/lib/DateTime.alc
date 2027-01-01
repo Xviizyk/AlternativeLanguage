@@ -115,42 +115,65 @@ Class DateTime {
 		Return base + sign + Pad(om / 60, 2) + ":" + Pad(om % 60, 2)
 	} As String
 
+	ParseDigits2 (s As String, off As Integer, label As String) {
+		Set c0 As Integer = s.Code(off)
+		Set c1 As Integer = s.Code(off + 1)
+		If (c0 < 48 Or c0 > 57 Or c1 < 48 Or c1 > 57) Throw Error.Create("DateTime: invalid " + label + " in: " + s)
+		Return (c0 - 48) * 10 + (c1 - 48)
+	} As Static Integer
+
 	ParseIso (text As String) {
-		If (text.Length() < 10) Throw Error.Create("DateTime: invalid ISO-8601 string: " + text)
+		Set n As Integer = text.Length()
+		If (n < 10 Or text.Get(4) != "-" Or text.Get(7) != "-") Throw Error.Create("DateTime: invalid ISO-8601 string: " + text)
+		For (yi As Integer In Range(4)) {
+			Set yc As Integer = text.Code(yi)
+			If (yc < 48 Or yc > 57) Throw Error.Create("DateTime: invalid year in: " + text)
+		}
 		Set dt As DateTime
 		dt.Year = text.Substring(0, 4) As Integer
-		dt.Month = text.Substring(5, 2) As Integer
-		dt.Day = text.Substring(8, 2) As Integer
+		dt.Month = ParseDigits2(text, 5, "month")
+		dt.Day = ParseDigits2(text, 8, "day")
 		If (dt.Month < 1 Or dt.Month > 12 Or dt.Day < 1 Or dt.Day > DaysInMonth(dt.Year, dt.Month)) {
 			Throw Error.Create("DateTime: invalid date: " + text)
 		}
-		If (text.Length() >= 19) {
-			dt.Hour = text.Substring(11, 2) As Integer
-			dt.Minute = text.Substring(14, 2) As Integer
-			dt.Second = text.Substring(17, 2) As Integer
-			Set p As Integer = 19
-			If (p < text.Length() And text.Get(p) == ".") {
+		If (n == 10) Return dt
+		Set sep As String = text.Get(10)
+		If (n < 19 Or (sep != "T" And sep != "t" And sep != " ") Or text.Get(13) != ":" Or text.Get(16) != ":") {
+			Throw Error.Create("DateTime: invalid ISO-8601 time in: " + text)
+		}
+		dt.Hour = ParseDigits2(text, 11, "hour")
+		dt.Minute = ParseDigits2(text, 14, "minute")
+		dt.Second = ParseDigits2(text, 17, "second")
+		If (dt.Hour > 23 Or dt.Minute > 59 Or dt.Second > 59) Throw Error.Create("DateTime: time out of range in: " + text)
+		Set p As Integer = 19
+		If (p < n And text.Get(p) == ".") {
+			p += 1
+			If (p >= n Or text.Code(p) < 48 Or text.Code(p) > 57) Throw Error.Create("DateTime: invalid fraction in: " + text)
+			Set msStr As String = ""
+			While (p < n And text.Code(p) >= 48 And text.Code(p) <= 57) {
+				If (msStr.Length() < 3) msStr = msStr + text.Get(p)
 				p += 1
-				Set msStr As String = ""
-				While (p < text.Length() And text.Code(p) >= 48 And text.Code(p) <= 57) {
-					If (msStr.Length() < 3) msStr = msStr + text.Get(p)
-					p += 1
-				}
-				While (msStr.Length() < 3) msStr = msStr + "0"
-				dt.Millis = msStr As Integer
 			}
-			If (p < text.Length()) {
-				Set tz As String = text.Get(p)
-				If (tz == "+" Or tz == "-") {
-					If (p + 6 <= text.Length()) {
-						Set oh As Integer = text.Substring(p + 1, 2) As Integer
-						Set omin As Integer = text.Substring(p + 4, 2) As Integer
-						dt.OffsetMinutes = oh * 60 + omin
-						If (tz == "-") dt.OffsetMinutes = 0 - dt.OffsetMinutes
-					}
-				}
+			While (msStr.Length() < 3) msStr = msStr + "0"
+			dt.Millis = msStr As Integer
+		}
+		If (p < n) {
+			Set tz As String = text.Get(p)
+			If (tz == "Z" Or tz == "z") {
+				p += 1
+			} Else If (tz == "+" Or tz == "-") {
+				If (p + 6 != n Or text.Get(p + 3) != ":") Throw Error.Create("DateTime: invalid timezone in: " + text)
+				Set oh As Integer = ParseDigits2(text, p + 1, "tz hour")
+				Set omin As Integer = ParseDigits2(text, p + 4, "tz minute")
+				If (oh > 23 Or omin > 59) Throw Error.Create("DateTime: timezone out of range in: " + text)
+				dt.OffsetMinutes = oh * 60 + omin
+				If (tz == "-") dt.OffsetMinutes = 0 - dt.OffsetMinutes
+				p += 6
+			} Else {
+				Throw Error.Create("DateTime: unexpected trailing characters in: " + text)
 			}
 		}
+		If (p != n) Throw Error.Create("DateTime: unexpected trailing characters in: " + text)
 		Return dt
 	} As Static DateTime
 }

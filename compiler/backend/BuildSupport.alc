@@ -1,0 +1,142 @@
+Use File
+Use Bits
+Use Text
+Use Directory
+Use Memory
+Use Unsafe
+Use ByteArray
+Use DataSection
+
+Class BuildSupport {
+	PdbPathFor (outPath As String) {
+		Set norm As String = outPath.Replace("\\", "/")
+		Set low As String = norm.ToLower()
+		If (low.EndsWith(".exe") Or low.EndsWith(".als")) Return norm.Substring(0, norm.Length() - 4) + ".pdb"
+		Return norm + ".pdb"
+	} As Static String
+
+	PutU32 (dst As Link As ByteArray, v As Integer) {
+		dst.Add(Bits.And(v, 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 8), 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 16), 255))
+		dst.Add(Bits.And(Bits.ShiftRight(v, 24), 255))
+	} As Static
+
+	CollectAssetDir (base As String, sub As String, keyBase As String, outKeys As Link As List As String, outPaths As Link As List As String, seen As Link As Map As String And Boolean) {
+		Set cur As String = base
+		If (sub != "") cur = base + "/" + sub
+		For (f As String In Directory.Files(cur)) {
+			Set rel As String = f
+			If (sub != "") rel = sub + "/" + f
+			Set k As String = rel
+			If (keyBase != "") k = keyBase + "/" + rel
+			If (Not seen.Has(k)) {
+				seen[k] = True
+				outKeys.Add(k)
+				outPaths.Add(cur + "/" + f)
+			}
+		}
+		For (d As String In Directory.Folders(cur)) {
+			If (d == ".git") Continue
+			Set relD As String = d
+			If (sub != "") relD = sub + "/" + d
+			CollectAssetDir(base, relD, keyBase, outKeys, outPaths, seen)
+		}
+	} As Static
+
+	PackAssets (ds As Link As DataSection, inKeys As Link As List As String, inPaths As Link As List As String) {
+		Set flatKeys As List As String
+		Set flatPaths As List As String
+		Set seen As Map As String And Boolean
+		For (i As Integer In Range(inKeys.Count())) {
+			Set k As String = inKeys[i].Replace("\\", "/")
+			If (k.StartsWith("./")) k = k.Substring(2)
+			While (k.EndsWith("/")) k = k.Substring(0, k.Length() - 1)
+			Set fp As String = inPaths[i].Replace("\\", "/")
+			While (fp.EndsWith("/")) fp = fp.Substring(0, fp.Length() - 1)
+			If (Directory.Exists(fp)) {
+				CollectAssetDir(fp, "", k, flatKeys, flatPaths, seen)
+			} Else If (File.Exists(fp)) {
+				If (Not seen.Has(k)) {
+					seen[k] = True
+					flatKeys.Add(k)
+					flatPaths.Add(fp)
+				}
+			} Else {
+				Throw Error.Create("cannot find embedded asset: " + fp)
+			}
+		}
+		Set blob As ByteArray
+		blob.Add(65)
+		blob.Add(76)
+		blob.Add(65)
+		blob.Add(49)
+		PutU32(blob, flatKeys.Count())
+		Set fSzSlot As Long = Memory.HeapAllocZero(8L)
+		Try {
+			For (i As Integer In Range(flatKeys.Count())) {
+				Set kLen As Integer = Text.Utf8Length(flatKeys[i])
+				Set kPtr As Long = 0L
+				If (kLen > 0) kPtr = AlRuntime.ToUtf8Heap(flatKeys[i])
+				Set dPtr As Long = File.ReadPtr(flatPaths[i], fSzSlot)
+				Set dLen As Integer = Unsafe.Load64(fSzSlot) As Integer
+				PutU32(blob, kLen)
+				PutU32(blob, dLen)
+				If (kPtr != 0L) {
+					blob.AppendPtr(kPtr, kLen)
+					Memory.HeapFree(kPtr)
+				}
+				If (dPtr != 0L) {
+					If (dLen > 0) blob.AppendPtr(dPtr, dLen)
+					Memory.HeapFree(dPtr)
+				}
+			}
+		} Finally {
+			Memory.HeapFree(fSzSlot)
+		}
+		ds.Define("g_assets")
+		ds.Data.AppendByteArray(blob)
+		ds.Pad(8)
+		blob.Free()
+	} As Static
+
+	AddEmbeddedAll2 (ds As Link As DataSection, name As String, blob As Link As ByteArray) {
+		ds.Define(name)
+		Set nBytes As Integer = blob.Count()
+		Set nU16 As Integer = 6 + (nBytes + 1) / 2
+		ds.U64(nU16 As Long)
+		ds.U16(65)
+		ds.U16(76)
+		ds.U16(50)
+		ds.U16(66)
+		ds.U16(Bits.And(nBytes, 65535))
+		ds.U16(Bits.And(Bits.ShiftRight(nBytes, 16), 65535))
+		ds.Data.AppendByteArray(blob)
+		If (nBytes % 2 != 0) ds.Byte(0)
+		ds.Pad(8)
+	} As Static
+
+	WinImports () {
+		Set names As List As String = [
+			"ExitProcess", "GetStdHandle", "WriteFile", "ReadFile",
+			"WriteConsoleW", "ReadConsoleW", "GetConsoleMode", "VirtualAlloc",
+			"CreateFileW", "GetFileSizeEx", "CloseHandle", "GetFileAttributesW",
+			"DeleteFileW", "MoveFileExW", "CreateDirectoryW", "RemoveDirectoryW",
+			"FindFirstFileW", "FindNextFileW", "FindClose", "GetCurrentDirectoryW",
+			"GetEnvironmentVariableW", "GetCommandLineW", "GetSystemTimeAsFileTime",
+			"QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+			"GetSystemInfo", "GetLastError", "GetModuleHandleW", "LoadLibraryA", "GetProcAddress"
+		]
+		Set s As String = ""
+		For (n As String In names) s = s + "kernel32 " + n + "\n"
+		Set wsNames As List As String = [
+			"WSAStartup", "socket", "bind", "listen", "accept", "connect",
+			"send", "recv", "sendto", "recvfrom", "setsockopt", "ioctlsocket",
+			"closesocket", "WSAGetLastError", "WSAPoll", "getsockopt",
+			"getpeername", "getaddrinfo", "freeaddrinfo"
+		]
+		For (wn As String In wsNames) s = s + "ws2_32 " + wn + "\n"
+		s = s + "bcrypt BCryptGenRandom\n"
+		Return s
+	} As Static String
+} As Static

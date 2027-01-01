@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc,own,arena #
+# @err_contains needs Otherwise or As NotMaybe #
+# @tags negative #
+Use Terminal
+
+Class MaybeMember {
+	Main () {
+		Set s As Maybe String = Null
+		Terminal.OutLine(s.Length() As String)
+	}
+}

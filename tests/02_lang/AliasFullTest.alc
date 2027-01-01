@@ -1,0 +1,83 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use System
+Use File
+Use Directory
+Use Path
+Use Process
+
+Class AliasFullTest {
+	Main () {
+		Set root As String = System.TempDir() + "/al_alias_full_" + Path.FileName(System.ExecutablePath())
+		If (Directory.Exists(root)) Directory.Delete(root, True)
+		Directory.Create(root)
+		Try {
+			File.WriteText(root + "/Alpha.alc", """Class Alpha {
+	Set Count As Public Static Integer = 5
+	Set Val As Public Integer = 10
+	Bonus () { Return 100 } As Static Integer
+	GetVal () { Return Val } As Integer
+}
+""")
+			File.WriteText(root + "/Beta.alc", """Class Beta {
+	Set Val As Public Integer = 200
+	Bonus () { Return 300 } As Static Integer
+}
+""")
+			File.WriteText(root + "/Shade.alc", """Enum Shade {
+	Light = 3,
+	Dark = 9
+}
+""")
+			File.WriteText(root + "/HelperUser.alc", """Use Beta As SharedAlias
+
+Class HelperUser {
+	Read () {
+		Set b As SharedAlias
+		Return b.Val + SharedAlias.Bonus()
+	} As Static Integer
+}
+""")
+			File.WriteText(root + "/App.alc", """Use Alpha As SharedAlias
+Use Shade As Tint
+Use HelperUser
+
+Class App {
+	Main () {
+		SharedAlias.Count += 2
+		Set a As SharedAlias
+		a.Val = 20
+		Set t As Tint = Tint.Dark
+		If (Not (a IsA SharedAlias)) Return 1
+		Set sum As Integer = SharedAlias.Count + SharedAlias.Bonus() + a.GetVal() + a.Val + (t As Integer) + HelperUser.Read()
+		If (sum != 656) Return 2
+		Return 0
+	} As Integer
+}
+""")
+			Set exe As String = root + "/app_bin"
+			If (System.OsName() == "Windows") exe = exe + ".exe"
+			Set alcBin As String = ""
+			Set envAlc As Maybe String = System.Env("AL_COMPILER")
+			If (envAlc IsNot Null) alcBin = envAlc As NotMaybe
+			If (alcBin == "") alcBin = "alc"
+			Set selfExe As String = System.ExecutablePath()
+			If (alcBin == selfExe Or Path.Full(alcBin) == Path.Full(selfExe)) {
+				Assert.Fail("AL_COMPILER points to test binary itself")
+			} Else {
+				Set cOut As List As String
+				Set cRc As Integer = Process.Exec(alcBin, [root + "/App.alc", exe, "--no-cache"], cOut)
+				Assert.Eq(cRc, 0, "alias program compiled")
+				Set rOut As List As String
+				Set rRc As Integer = Process.Exec(exe, [], rOut)
+				Assert.Eq(rRc, 0, "alias program returned 0 (sum == 656)")
+			}
+		} Finally {
+			If (Directory.Exists(root)) Directory.Delete(root, True)
+		}
+		Assert.Done()
+	}
+}

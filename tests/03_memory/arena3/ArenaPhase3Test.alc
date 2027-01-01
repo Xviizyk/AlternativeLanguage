@@ -1,0 +1,36 @@
+# @expect pass #
+# @modes arena #
+# @flags default,--fast #
+# @tags regression,memory,phase3 #
+Use Assert
+Use Memory
+Use ArenaItem
+
+Class ArenaPhase3Test {
+	Main () {
+		Assert.EqS(Memory.Mode(), "arena", "mode is arena")
+		Set baseUsed As Long = Memory.UsedBytes()
+		Set baseLive As Long = Memory.LiveObjects()
+		Set mark As Long = Memory.ArenaMark()
+		For (i As Integer In Range(500)) {
+			Set it As ArenaItem
+			it.X = i
+			it.Name = "arena-item-" + i As String
+			Set xs As List As Integer = [i, i + 1, i + 2]
+		}
+		Assert.True(Memory.UsedBytes() > baseUsed, "arena grew during loop")
+		Assert.True(Memory.LiveObjects() > baseLive, "arena tracked live objects")
+		Memory.ArenaResetTo(mark)
+		Assert.EqL(Memory.UsedBytes(), baseUsed, "ArenaResetTo restored UsedBytes")
+		Assert.EqL(Memory.LiveObjects(), baseLive, "ArenaResetTo restored LiveObjects")
+		Assert.True(Memory.FreedBytes() > 0L, "ArenaResetTo recorded FreedBytes")
+		Assert.True(Memory.SlabCount() >= 1L, "arena allocated slab")
+
+		Set big As Long = Memory.AllocNoScan(2097152L)
+		Assert.True(Memory.SlabCount() >= 2L, "large arena alloc got own slab")
+		Memory.ArenaReset()
+		Assert.EqL(Memory.UsedBytes(), 0L, "ArenaReset cleared UsedBytes")
+		Assert.EqL(Memory.LiveObjects(), 0L, "ArenaReset cleared LiveObjects")
+		Assert.Done()
+	}
+}

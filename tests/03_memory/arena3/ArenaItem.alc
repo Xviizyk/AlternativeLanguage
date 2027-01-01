@@ -1,0 +1,4 @@
+Class ArenaItem {
+	Set X As Public Integer = 0
+	Set Name As Public String = ""
+}

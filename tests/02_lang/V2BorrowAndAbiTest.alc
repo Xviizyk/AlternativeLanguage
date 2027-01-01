@@ -1,0 +1,103 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use ByteArray
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+
+Class V2BorrowAndAbiTest {
+	Main () {
+		Set ap As AstParser
+
+		Set moveBad As String = "Class MoveBad {\n\tMain () {\n\t\tSet a As List As Integer = [1, 2]\n\t\tSet b As List As Integer = a\n\t\tSet c As Integer = a.Count()\n\t}\n}\n"
+		Set tc1 As AstTypeCheck
+		tc1.MemMode = "own"
+		Assert.False(tc1.Check(ap.Parse(moveBad, "MoveBad.alc"), "MoveBad.alc"), "own rejects use after move")
+		Assert.True(tc1.Errors.Count() >= 1 And tc1.Errors[0].Contains("use of moved value"), "error mentions moved value")
+
+		Set borrowBad As String = "Class BorrowBad {\n\tMain () {\n\t\tSet a As List As Integer = [1, 2]\n\t\tSet r As Link As List As Integer = a\n\t\tSet b As List As Integer = a\n\t}\n}\n"
+		Set tc2 As AstTypeCheck
+		tc2.MemMode = "own"
+		Assert.False(tc2.Check(ap.Parse(borrowBad, "BorrowBad.alc"), "BorrowBad.alc"), "own rejects move while borrowed")
+		Assert.True(tc2.Errors.Count() >= 1 And tc2.Errors[0].Contains("while it is borrowed"), "error mentions active borrow")
+
+		Set retLocalBad As String = "Class RetLocalBad {\n\tBad () As Link As List As Integer {\n\t\tSet xs As List As Integer = [1, 2]\n\t\tReturn xs\n\t}\n}\n"
+		Set tc3 As AstTypeCheck
+		tc3.MemMode = "own"
+		Assert.False(tc3.Check(ap.Parse(retLocalBad, "RetLocalBad.alc"), "RetLocalBad.alc"), "own rejects returning Link to local")
+		Assert.True(tc3.Errors.Count() >= 1 And tc3.Errors[0].Contains("cannot return a Link to local"), "error mentions local Link")
+
+		Set ownOk As String = "Class OwnOk {\n\tMain () {\n\t\tSet a As List As Integer = [1, 2]\n\t\tSet r As Link As List As Integer = a\n\t\tSet n As Integer = r.Count()\n\t\tSet b As List As Integer = a.Clone()\n\t\tSet m As Integer = b.Count()\n\t}\n}\n"
+		Set tc4 As AstTypeCheck
+		tc4.MemMode = "own"
+		Assert.True(tc4.Check(ap.Parse(ownOk, "OwnOk.alc"), "OwnOk.alc"), "own accepts borrow + clone")
+
+		Set condMoveBad As String = "Class CondMoveBad {\n\tMain (flag As Boolean) {\n\t\tSet a As List As Integer = [1, 2]\n\t\tIf (flag) {\n\t\t\tSet b As List As Integer = a\n\t\t}\n\t\tSet n As Integer = a.Count()\n\t}\n}\n"
+		Set tc5 As AstTypeCheck
+		tc5.MemMode = "own"
+		Assert.False(tc5.Check(ap.Parse(condMoveBad, "CondMoveBad.alc"), "CondMoveBad.alc"), "own rejects use after conditional move")
+		Assert.True(tc5.Errors.Count() >= 1 And tc5.Errors[0].Contains("use of moved value"), "cond move error mentions moved value")
+
+		Set loopSrc As String = "Class LoopDemo {\n\tR2 () As Integer {\n\t\tSet s As Integer = 0\n\t\tFor (i As Integer In Range(1, 5)) { s += i }\n\t\tReturn s\n\t}\n\tR3Pos () As Integer {\n\t\tSet s As Integer = 0\n\t\tFor (i As Integer In Range(0, 10, 2)) { s += i }\n\t\tReturn s\n\t}\n\tR3Neg () As Integer {\n\t\tSet s As Integer = 0\n\t\tFor (i As Integer In Range(5, 0, -1)) { s += i }\n\t\tReturn s\n\t}\n\tContSum () As Integer {\n\t\tSet s As Integer = 0\n\t\tFor (i As Integer In Range(5)) {\n\t\t\tIf (i == 2) Continue\n\t\t\ts += i\n\t\t}\n\t\tReturn s\n\t}\n\tShadow () As Integer {\n\t\tSet x As Integer = 100\n\t\tFor (x As Integer In Range(3)) {\n\t\t\tSet y As Integer = x\n\t\t}\n\t\tReturn x\n\t}\n}\n"
+		Set lw As AstLower
+		Set lMod As IrModule = lw.LowerProgram(ap.Parse(loopSrc, "LoopDemo.alc"), "LoopDemo")
+		IrOpt2.Run(lMod)
+		Set interp As Ir2Interp
+		Assert.EqL(interp.CallFunc(lMod, "R2", [], 0), 10L, "Range(1,5) sum")
+		Assert.EqL(interp.CallFunc(lMod, "R3Pos", [], 0), 20L, "Range(0,10,2) sum")
+		Assert.EqL(interp.CallFunc(lMod, "R3Neg", [], 0), 15L, "Range(5,0,-1) sum")
+		Assert.EqL(interp.CallFunc(lMod, "ContSum", [], 0), 8L, "Continue increments For index")
+		Assert.EqL(interp.CallFunc(lMod, "Shadow", [], 0), 100L, "For var does not clobber outer var")
+
+		Set abiSrc As String = "Class AbiDemo {\n\tSum7 (a As Integer, b As Integer, c As Integer, d As Integer, e As Integer, f As Integer, g As Integer) As Integer {\n\t\tReturn a + b + c + d + e + f + g\n\t}\n\tMain () As Integer {\n\t\tReturn Sum7(1, 2, 3, 4, 5, 6, 7)\n\t}\n}\n"
+		Set aMod As IrModule = lw.LowerProgram(ap.Parse(abiSrc, "AbiDemo.alc"), "AbiDemo")
+		IrOpt2.Run(aMod)
+
+		Set cgW As RegCodegenX64
+		cgW.Windows = True
+		cgW.CompileModule(aMod, "Main")
+		Assert.True(cgW.TotalHwRegs >= 1, "win64 allocated hw regs")
+		Assert.True(cgW.LocalDisp(0L) <= -16, "LocalDisp(0) does not overwrite saved callee reg")
+		Set tW As Target
+		Assert.EqS(tW.Parse("windows-x64"), "", "target windows-x64 valid")
+		Set dsW As DataSection
+		dsW.Define("g_imp")
+		dsW.U64(0L)
+		Set rtW As List As Integer
+		Set icW As List As Integer
+		Set lnkW As Linker
+		Set pe As List As Integer = lnkW.Build(tW, cgW, dsW, rtW, "", "kernel32 ExitProcess\n", icW, False)
+		Assert.Eq(pe[0], 77, "PE magic M")
+		Assert.Eq(pe[1], 90, "PE magic Z")
+		Assert.Eq(pe[64], 80, "PE sig P")
+		Assert.Eq(pe[65], 69, "PE sig E")
+
+		Set cgM As RegCodegenA64
+		cgM.Darwin = True
+		cgM.CompileModule(aMod, "Main")
+		Set tM As Target
+		Assert.EqS(tM.Parse("macos-arm64"), "", "target macos-arm64 valid")
+		Set dsM As DataSection
+		Set lnkM As Linker
+		Set mach As ByteArray = lnkM.BuildMachO(tM, cgM, dsM, "abi_arm64")
+		Assert.Eq(mach.Get(0), 207, "Mach-O magic 0xCF")
+		Assert.Eq(mach.Get(1), 250, "Mach-O magic 0xFA")
+		Assert.Eq(mach.Get(2), 237, "Mach-O magic 0xED")
+		Assert.Eq(mach.Get(3), 254, "Mach-O magic 0xFE")
+		mach.Free()
+
+		Assert.Done()
+	}
+}

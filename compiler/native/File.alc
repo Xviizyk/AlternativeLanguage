@@ -1,9 +1,7 @@
 Use Text
 Use Memory
 Use Unsafe
-Use AlLinux
-Use AlWindows
-Use AlDarwin
+Use AlPlatform
 
 Class File {
 	Exists (path As String) As Boolean
@@ -19,13 +17,7 @@ Class File {
 	Size (path As String) As Long
 
 	AppendText (path As String, text As String) {
-		If (System.OsName() == "Windows") {
-			AlWindows.File_AppendText(path, text)
-		} Else If (System.OsName() == "macOS") {
-			AlDarwin.File_AppendText(path, text)
-		} Else {
-			AlLinux.File_AppendText(path, text)
-		}
+		AlPlatform.File_AppendText(path, text)
 	}
 
 	ReadLines (path As String) {

@@ -5,6 +5,7 @@ Use ../arch/Arch
 Use Bits
 Use Sha256
 Use DebugData
+Use ByteArray
 
 Class MachO {
 	Align (v As Integer, a As Integer) {
@@ -67,7 +68,7 @@ Class MachO {
 		Return 0
 	} As Static Integer
 
-	BuildCodeSig (imageData As Link As List As Integer, sigOff As Integer, textFileSize As Integer, ident As String) {
+	BuildCodeSig (imageData As Link As ByteArray, sigOff As Integer, textFileSize As Integer, ident As String) {
 		Set identBytes As List As Integer = DebugData.Utf8Of(ident)
 		Set identLen As Integer = identBytes.Count() + 1
 		Set nCodeSlots As Integer = (sigOff + 4095) / 4096
@@ -112,7 +113,7 @@ Class MachO {
 			Set pStart As Integer = pi * 4096
 			Set pLen As Integer = 4096
 			If (pStart + pLen > sigOff) pLen = sigOff - pStart
-			Set dig As List As Integer = Sha256.DigestRange(imageData, pStart, pLen)
+			Set dig As List As Integer = Sha256.DigestByteArray(imageData, pStart, pLen)
 			For (db As Integer In dig) sb.Byte(db)
 		}
 		sb.Pad(16)
@@ -120,6 +121,9 @@ Class MachO {
 	} As Static Bytes
 
 	Build (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, outName As String) {
+		If (Not ds.Syms.Has("g_darwin_argc")) ds.AddGlobal("g_darwin_argc")
+		If (Not ds.Syms.Has("g_darwin_argv")) ds.AddGlobal("g_darwin_argv")
+		If (Not ds.Syms.Has("g_darwin_envp")) ds.AddGlobal("g_darwin_envp")
 		Set pageSize As Integer = 16384
 		Set vmBase As Long = 4294967296L
 		Set codeOff As Integer = pageSize
@@ -150,18 +154,19 @@ Class MachO {
 		rebase.Byte(0)
 		rebase.Pad(8)
 
-		Set dynSymOff As Integer = 0
-		If (ds.Syms.Has("g_dynsym")) dynSymOff = ds.Syms["g_dynsym"]
 		Set bind As Bytes
-		bind.Byte(17)
-		bind.Byte(81)
-		Set impSyms As List As String = ["_dlopen", "_dlsym", "_dlclose"]
-		For (si As Integer In Range(impSyms.Count())) {
-			bind.Byte(64)
-			PutCStr(bind, impSyms[si])
-			bind.Byte(114)
-			Uleb128(bind, (dynSymOff + si * 8) As Long)
-			bind.Byte(144)
+		If (ds.Syms.Has("g_dynsym")) {
+			Set dynSymOff As Integer = ds.Syms["g_dynsym"]
+			bind.Byte(17)
+			bind.Byte(81)
+			Set impSyms As List As String = ["_dlopen", "_dlsym", "_dlclose"]
+			For (si As Integer In Range(impSyms.Count())) {
+				bind.Byte(64)
+				PutCStr(bind, impSyms[si])
+				bind.Byte(114)
+				Uleb128(bind, (dynSymOff + si * 8) As Long)
+				bind.Byte(144)
+			}
 		}
 		bind.Byte(0)
 		bind.Pad(8)
@@ -214,7 +219,7 @@ Class MachO {
 		Set leFileSize As Integer = totalFileSize - leOff
 		Set leVmSize As Integer = Align(leFileSize, pageSize)
 
-		Set uuid As List As Integer = Sha256.DigestRange(tr.Data, 0, tr.Count())
+		Set uuid As List As Integer = Sha256.DigestByteArray(tr.Data, 0, tr.Count())
 
 		Set out As Bytes
 		U32L(out, 4277009103L)
@@ -364,20 +369,25 @@ Class MachO {
 		out.U32(sigOff)
 		out.U32(sigSize)
 
-		While (out.Count() < codeOff) out.Byte(0)
-		For (b As Integer In tr.Data) out.Data.Add(b)
-		While (out.Count() < dataOff) out.Byte(0)
-		For (b As Integer In ds.Data) out.Data.Add(b)
-		While (out.Count() < leOff) out.Byte(0)
-		For (b As Integer In rebase.Data) out.Data.Add(b)
-		For (b As Integer In bind.Data) out.Data.Add(b)
-		For (b As Integer In symTab.Data) out.Data.Add(b)
-		For (b As Integer In strTab.Data) out.Data.Add(b)
-		While (out.Count() < sigOff) out.Byte(0)
+		out.Data.ZeroPadTo(codeOff)
+		out.Data.AppendByteArray(tr.Data)
+		out.Data.ZeroPadTo(dataOff)
+		out.Data.AppendByteArray(ds.Data)
+		out.Data.ZeroPadTo(leOff)
+		out.Data.AppendByteArray(rebase.Data)
+		out.Data.AppendByteArray(bind.Data)
+		out.Data.AppendByteArray(symTab.Data)
+		out.Data.AppendByteArray(strTab.Data)
+		out.Data.ZeroPadTo(sigOff)
 
 		Set sigBlob As Bytes = BuildCodeSig(out.Data, sigOff, textSize, ident)
-		For (sb As Integer In sigBlob.Data) out.Data.Add(sb)
-		While (out.Count() < totalFileSize) out.Byte(0)
+		out.Data.AppendByteArray(sigBlob.Data)
+		sigBlob.Data.Free()
+		rebase.Data.Free()
+		bind.Data.Free()
+		symTab.Data.Free()
+		strTab.Data.Free()
+		out.Data.ZeroPadTo(totalFileSize)
 		Return out.Data
-	} As Static List As Integer
+	} As Static ByteArray
 } As Static

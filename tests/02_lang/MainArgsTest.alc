@@ -1,0 +1,14 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+
+Class MainArgsTest {
+	Main (args As List As String) {
+		Assert.Eq(args.Count(), 0, "empty args passed cleanly to Main(args)")
+		args.Add("ok")
+		Assert.EqS(args[0], "ok", "args list is a real mutable List As String")
+		Assert.Done()
+	}
+}

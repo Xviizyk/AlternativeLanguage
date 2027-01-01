@@ -19,6 +19,7 @@ Class DebugData {
 	Set FnNParams As Public List As Integer
 	Set FnHasEnv As Public List As Boolean
 	Set FnHasHot As Public List As Boolean
+	Set FnHotMask As Public List As String
 	Set FnLineStart As Public List As Integer
 	Set FnLineCount As Public List As Integer
 	Set FnVarStart As Public List As Integer
@@ -34,6 +35,7 @@ Class DebugData {
 	Set VarType As Public List As String
 	Set VarFile As Public List As Integer
 	Set VarLine As Public List As Integer
+	Set VarDisp As Public List As Integer
 
 	Utf8Of (s As String) {
 		Set out As List As Integer
@@ -80,4 +82,9 @@ Class DebugData {
 		If (t == "Boolean") Return 3
 		Return 4
 	} As Static Integer
+
+	IsHot (hotMask As String, slot As Integer) {
+		If (hotMask == "") Return False
+		Return hotMask.Contains("|" + slot As String + "|")
+	} As Static Boolean
 }

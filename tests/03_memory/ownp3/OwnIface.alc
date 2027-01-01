@@ -1,0 +1,3 @@
+Interface OwnIface {
+	Tag () As Integer
+}

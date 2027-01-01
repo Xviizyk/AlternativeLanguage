@@ -15,6 +15,10 @@ Class Thread {
 		Return AlThread.ActiveCount()
 	} As Static Integer
 
+	CpuCount () {
+		Return System.CpuCount()
+	} As Static Integer
+
 	Sleep (milliseconds As Integer) {
 		If (milliseconds > 0) System.Sleep(milliseconds As Long)
 	} As Static

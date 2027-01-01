@@ -1,0 +1,314 @@
+Use AstKind
+Use AstNode
+Use AstParser
+Use AstGen
+Use File
+Use Text
+Use ../packaging/Library
+
+Class AstLoader {
+	Set ModuleKeys As Public List As String
+	Set ModuleVals As Public List As AstNode
+	Set ModuleIdx As Private Map As String And Integer
+	Set OrderedKeys As Public List As String
+	Set SearchDirs As Public List As String
+	Set Overrides As Public Map As String And String
+	Set Aliases As Public Map As String And String
+	Set AliasTypes As Public Map As String And String
+	Set GenericVals As Private List As AstNode
+	Set GenericIdx As Private Map As String And Integer
+	Set InstKeys As Public List As String
+	Set InstVals As Public List As AstNode
+	Set InstIdx As Private Map As String And Integer
+	Set Loading As Private Map As String And Boolean
+	Set TemplateOrigin As Public Map As String And String
+	Set InstOrigin As Public Map As String And String
+	Set MemMode As Public String = "gc"
+	Set KeyByShort As Public Map As String And String
+	Set AmbigShort As Public Map As String And Boolean
+
+	Clear () {
+		ModuleKeys.Clear()
+		ModuleVals.Clear()
+		ModuleIdx.Clear()
+		OrderedKeys.Clear()
+		SearchDirs.Clear()
+		Aliases.Clear()
+		AliasTypes.Clear()
+		GenericVals.Clear()
+		GenericIdx.Clear()
+		InstKeys.Clear()
+		InstVals.Clear()
+		InstIdx.Clear()
+		Loading.Clear()
+		TemplateOrigin.Clear()
+		InstOrigin.Clear()
+		KeyByShort.Clear()
+		AmbigShort.Clear()
+	}
+
+	HasModule (key As String) As Boolean { Return ModuleIdx.Has(key) }
+	GetModule (key As String) As AstNode { Return ModuleVals[ModuleIdx[key]] }
+	PutModule (key As String, node As AstNode) {
+		If (ModuleIdx.Has(key)) {
+			ModuleVals.Put(ModuleIdx[key], node)
+			Return
+		}
+		ModuleIdx[key] = ModuleVals.Count()
+		ModuleKeys.Add(key)
+		ModuleVals.Add(node)
+	}
+
+	HasTemplate (name As String) As Boolean { Return GenericIdx.Has(name) }
+	GetTemplate (name As String) As AstNode { Return GenericVals[GenericIdx[name]] }
+	PutTemplate (name As String, node As AstNode) {
+		If (GenericIdx.Has(name)) {
+			GenericVals.Put(GenericIdx[name], node)
+			Return
+		}
+		GenericIdx[name] = GenericVals.Count()
+		GenericVals.Add(node)
+	}
+
+	HasInst (name As String) As Boolean { Return InstIdx.Has(name) }
+	GetInst (name As String) As AstNode { Return InstVals[InstIdx[name]] }
+	PutInst (name As String, node As AstNode) {
+		If (InstIdx.Has(name)) {
+			InstVals.Put(InstIdx[name], node)
+			Return
+		}
+		InstIdx[name] = InstVals.Count()
+		InstKeys.Add(name)
+		InstVals.Add(node)
+	}
+
+	DirOf (path As String) As String {
+		Set p As String = path.Replace("\\", "/")
+		Set s As Integer = p.LastIndexOf("/")
+		If (s < 0) Return "."
+		If (s == 0) Return "/"
+		Return p.Substring(0, s)
+	}
+
+	FileBase (path As String) As String {
+		Set p As String = path.Replace("\\", "/")
+		Set s As Integer = p.LastIndexOf("/")
+		Set name As String = p.Substring(s + 1)
+		If (name.EndsWith(".alc")) Return name.Substring(0, name.Length() - 4)
+		Return name
+	}
+
+	NormalizePath (path As String) As String {
+		Set p As String = path.Replace("\\", "/")
+		Set allIdx As Integer = p.IndexOf(".all/", 0)
+		If (allIdx >= 0) {
+			Set arch As String = p.Substring(0, allIdx + 4)
+			Set inner As String = p.Substring(allIdx + 5)
+			Set iParts As List As String
+			Set staysInArch As Boolean = True
+			For (segI As String In inner.Split("/")) {
+				If (segI == "" Or segI == ".") {
+					Continue
+				} Else If (segI == "..") {
+					If (iParts.Count() > 0) {
+						iParts.RemoveAt(iParts.Count() - 1)
+					} Else {
+						staysInArch = False
+						Break
+					}
+				} Else {
+					iParts.Add(segI)
+				}
+			}
+			If (staysInArch) Return arch + "/" + Text.Join(iParts, "/")
+		}
+		Set abs As Boolean = p.StartsWith("/")
+		Set prefix As String = ""
+		If (p.Length() >= 2 And p.Substring(1, 1) == ":") {
+			prefix = p.Substring(0, 2)
+			p = p.Substring(2)
+			abs = p.StartsWith("/")
+		}
+		Set parts As List As String
+		For (seg As String In p.Split("/")) {
+			If (seg == "" Or seg == ".") {
+				Continue
+			} Else If (seg == "..") {
+				If (parts.Count() > 0 And parts[parts.Count() - 1] != "..") {
+					parts.RemoveAt(parts.Count() - 1)
+				} Else If (Not abs) {
+					parts.Add("..")
+				}
+			} Else {
+				parts.Add(seg)
+			}
+		}
+		Set joined As String = Text.Join(parts, "/")
+		If (abs) Return prefix + "/" + joined
+		If (joined == "") Return "."
+		Return prefix + joined
+	}
+
+	ReadSource (path As String) As String {
+		If (Overrides.Has(path)) Return Overrides[path]
+		Set norm As String = NormalizePath(path)
+		If (Overrides.Has(norm)) Return Overrides[norm]
+		Return Library.Source(norm)
+	}
+
+	ExistsSource (path As String) As Boolean {
+		If (Overrides.Has(path)) Return True
+		Set norm As String = NormalizePath(path)
+		If (Overrides.Has(norm)) Return True
+		If (Library.IsVirtual(norm)) Return Library.HasEntryFor(norm, MemMode)
+		Return File.Exists(norm)
+	}
+
+	ResolveUse (usePath As String, fromDir As String) As String {
+		Set rel As String = usePath + ".alc"
+		If (fromDir != "") {
+			If (fromDir.EndsWith(".all") Or Library.IsVirtual(fromDir)) {
+				Set candV As String = NormalizePath(fromDir + "/" + rel)
+				If (ExistsSource(candV)) Return candV
+				Set archRoot As String = fromDir
+				If (Library.IsVirtual(fromDir)) archRoot = Library.ArchiveOf(fromDir)
+				Set candRoot As String = NormalizePath(archRoot + "/" + rel)
+				If (ExistsSource(candRoot)) Return candRoot
+			} Else {
+				Set candLocal As String = NormalizePath(fromDir + "/" + rel)
+				If (ExistsSource(candLocal)) Return candLocal
+			}
+		}
+		If (Overrides.Has(rel)) Return rel
+		For (d As String In SearchDirs) {
+			Set cand As String = NormalizePath(d + "/" + rel)
+			If (ExistsSource(cand)) Return cand
+		}
+		If (Library.Loaded.Has("<builtin>.all")) {
+			If (Library.HasEntryFor("<builtin>.all/" + rel, MemMode)) Return "<builtin>.all/" + rel
+			If (Not usePath.Contains("/") And Library.HasEntryFor("<builtin>.all/Collections/" + rel, MemMode)) Return "<builtin>.all/Collections/" + rel
+		}
+		For (d2 As String In SearchDirs) {
+			Set packed As String = Library.FindFor(d2, rel, MemMode)
+			If (packed != "") Return packed
+		}
+		Return ""
+	}
+
+	RegisterShort (shortName As String, fullKey As String) {
+		If (Not KeyByShort.Has(shortName)) {
+			KeyByShort[shortName] = fullKey
+		} Else If (KeyByShort[shortName] != fullKey) {
+			AmbigShort[shortName] = True
+		}
+	}
+
+	LoadProgram (entryPath As String, libDirs As List As String) As AstNode {
+		SearchDirs.Clear()
+		Set normEntry As String = NormalizePath(entryPath)
+		SearchDirs.Add(DirOf(normEntry))
+		For (d As String In libDirs) {
+			Set nd As String = NormalizePath(d)
+			If (Not SearchDirs.Contains(nd)) SearchDirs.Add(nd)
+		}
+		Return LoadModule(normEntry)
+	}
+
+	LoadModule (path As String) As AstNode {
+		Set norm As String = NormalizePath(path)
+		If (HasModule(norm)) Return GetModule(norm)
+		If (Loading.Has(norm)) Throw Error.Create("AstLoader: cyclic Use dependency involving " + norm)
+		If (Library.IsVirtual(norm)) {
+			Set archChk As String = Library.ArchiveOf(norm)
+			Library.Load(archChk)
+			If (Not Library.SupportsMode(archChk, MemMode)) {
+				Throw Error.Create("library '" + archChk + "' was built for memory mode '" + Library.SupportedModes(archChk) + "' and does not support '" + MemMode + "'")
+			}
+		}
+		If (Not ExistsSource(norm)) Throw Error.Create("AstLoader: cannot find module " + norm)
+		Loading[norm] = True
+		Set ap As AstParser
+		Set prog As AstNode = AstNode.Make(AstKind.Program, 1, 1)
+		If (Not Overrides.Has(path) And Not Overrides.Has(norm) And Library.IsVirtual(norm) And Library.HasTokensFor(norm, MemMode)) {
+			Set tkKinds As List As String
+			Set tkTexts As List As String
+			Set tkLines As List As Integer
+			Set tkCols As List As Integer
+			Set okTk As Boolean = Library.LoadTokensFor(norm, MemMode, tkKinds, tkTexts, tkLines, tkCols)
+			If (Not okTk) Throw Error.Create("AstLoader: cannot load tokens from " + norm)
+			prog = ap.ParseTokens(tkKinds, tkTexts, tkLines, tkCols, norm)
+		} Else {
+			Set src As String = ReadSource(norm)
+			prog = ap.Parse(src, norm)
+		}
+		Set fromDir As String = DirOf(norm)
+		For (ch As AstNode In prog.Children) {
+			If (ch.Kind == AstKind.UseDecl) {
+				Set shortN As String = FileBase(ch.Name)
+				If (shortN == "Terminal" Or shortN == "System") Continue
+				Set target As String = ResolveUse(ch.Name, fromDir)
+				If (target == "") Continue
+				Set depProg As AstNode = LoadModule(target)
+				Set bind As String = shortN
+				If (ch.SVal != "") bind = ch.SVal
+				Aliases[norm + ":" + bind] = target
+				Set depTypeName As String = FileBase(target)
+				For (dch As AstNode In depProg.Children) {
+					If (dch.Kind == AstKind.ClassDecl Or dch.Kind == AstKind.EnumDecl) {
+						RegisterShort(dch.Name, target)
+						depTypeName = dch.Name
+					}
+				}
+				AliasTypes[norm + ":" + bind] = depTypeName
+			} Else If (ch.Kind == AstKind.ClassDecl) {
+				RegisterShort(ch.Name, norm)
+				If (ch.TypeArgs.Count() > 0) {
+					PutTemplate(ch.Name, ch)
+					TemplateOrigin[ch.Name] = norm
+				}
+			} Else If (ch.Kind == AstKind.EnumDecl) {
+				RegisterShort(ch.Name, norm)
+			}
+		}
+		Set uRm As Boolean = Loading.Remove(norm)
+		PutModule(norm, prog)
+		OrderedKeys.Add(norm)
+		Return prog
+	}
+
+	InstantiateClass (baseName As String, typeArgs As List As String) As AstNode {
+		Set mangled As String = AstGen.Mangle(baseName, typeArgs)
+		If (HasInst(mangled)) Return GetInst(mangled)
+		If (Not HasTemplate(baseName)) Throw Error.Create("AstLoader: unknown generic class '" + baseName + "'")
+		Set inst As AstNode = AstGen.InstantiateClass(GetTemplate(baseName), typeArgs)
+		If (TemplateOrigin.Has(baseName)) InstOrigin[mangled] = TemplateOrigin[baseName]
+		PutInst(mangled, inst)
+		Return inst
+	}
+
+	ResolveAliasName (modKey As String, name As String) As String {
+		If (modKey == "" Or name == "") Return name
+		Set ak As String = modKey + ":" + name
+		If (AliasTypes.Has(ak)) Return AliasTypes[ak]
+		Return name
+	}
+
+	ResolveType (modKey As String, t As String) As String {
+		If (t == "" Or modKey == "") Return t
+		Set r As String = ""
+		Set first As Boolean = True
+		For (tok As String In t.Split(" ")) {
+			Set w As String = tok
+			Set ak As String = modKey + ":" + tok
+			If (AliasTypes.Has(ak)) w = AliasTypes[ak]
+			If (Not first) r = r + " "
+			r = r + w
+			first = False
+		}
+		Return r
+	}
+
+	HasTypeDecl (name As String) As Boolean {
+		Return KeyByShort.Has(name) Or HasInst(name) Or HasTemplate(name)
+	}
+} As Reference

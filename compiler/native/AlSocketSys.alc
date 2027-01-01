@@ -11,4 +11,14 @@ Class AlSocketSys {
 	SendTo (fd As Long, buf As Long, len As Integer, ip As String, port As Integer) As Integer
 	RecvFrom (fd As Long, buf As Long, len As Integer, outAddr16 As Long) As Integer
 	Close (fd As Long)
+	OpenFamily (family As Integer, isUdp As Integer, nonBlock As Integer) As Long
+	SetTimeout (fd As Long, isRecv As Boolean, ms As Integer) As Boolean
+	SetOption (fd As Long, levelKind As Integer, optKind As Integer, val As Integer) As Boolean
+	GetError (fd As Long) As Integer
+	PollRaw (fds As Long, count As Integer, timeoutMs As Integer) As Integer
+	ResolveRaw (host As String, family As Integer) As List As String
+	AddrIp (addrBuf As Long) As String
+	AddrPort (addrBuf As Long) As Integer
+	PeerIp (fd As Long) As String
+	PeerPort (fd As Long) As Integer
 } As Static

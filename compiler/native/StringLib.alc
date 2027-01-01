@@ -1,4 +1,6 @@
 Use Text
+Use Unsafe
+Use AlRuntime
 
 Class StringLib {
 	IsEmpty (s As String) {
@@ -45,36 +47,67 @@ Class StringLib {
 	} As String
 
 	ToUpper (s As String) {
-		Set r As String = ""
-		For (i As Integer In Range(s.Length())) {
-			Set c As Integer = s.Code(i)
-			If (c >= 97 And c <= 122) c -= 32
-			r = r + Text.FromCode(c)
+		Set n As Integer = s.Length()
+		If (n == 0) Return ""
+		Set p As Long = Unsafe.AddressOf(s)
+		Set r As Long = AlRuntime.NewString(n As Long)
+		For (i As Integer In Range(n)) {
+			Set c As Long = Unsafe.Load16(p + 8L + 2L * (i As Long))
+			If (c >= 97L And c <= 122L) c -= 32L
+			Unsafe.Store16(r + 8L + 2L * (i As Long), c)
 		}
-		Return r
+		Return Unsafe.AsString(r)
 	} As String
 
 	ToLower (s As String) {
-		Set r As String = ""
-		For (i As Integer In Range(s.Length())) {
-			Set c As Integer = s.Code(i)
-			If (c >= 65 And c <= 90) c += 32
-			r = r + Text.FromCode(c)
+		Set n As Integer = s.Length()
+		If (n == 0) Return ""
+		Set p As Long = Unsafe.AddressOf(s)
+		Set r As Long = AlRuntime.NewString(n As Long)
+		For (i As Integer In Range(n)) {
+			Set c As Long = Unsafe.Load16(p + 8L + 2L * (i As Long))
+			If (c >= 65L And c <= 90L) c += 32L
+			Unsafe.Store16(r + 8L + 2L * (i As Long), c)
 		}
-		Return r
+		Return Unsafe.AsString(r)
 	} As String
 
 	Replace (s As String, a As String, b As String) {
 		If (a.Length() == 0) Return s
-		Set r As String = ""
-		Set i As Integer = 0
-		While (True) {
-			Set j As Integer = s.IndexOf(a, i)
-			If (j < 0) Return r + s.Substring(i, s.Length() - i)
-			r = r + s.Substring(i, j - i) + b
-			i = j + a.Length()
+		Set first As Integer = s.IndexOf(a, 0)
+		If (first < 0) Return s
+		Set n As Integer = s.Length()
+		Set alen As Integer = a.Length()
+		Set blen As Integer = b.Length()
+		Set matches As Integer = 0
+		Set probe As Integer = first
+		While (probe >= 0) {
+			matches += 1
+			probe = s.IndexOf(a, probe + alen)
 		}
-		Return r
+		Set newLen As Long = (n + matches * (blen - alen)) As Long
+		Set r As Long = AlRuntime.NewString(newLen)
+		Set p As Long = Unsafe.AddressOf(s)
+		Set pb As Long = Unsafe.AddressOf(b)
+		Set dst As Long = r + 8L
+		Set i As Integer = 0
+		Set j As Integer = first
+		While (j >= 0) {
+			Set chunk As Long = (j - i) As Long
+			If (chunk > 0L) {
+				AlRuntime.Copy(p + 8L + 2L * (i As Long), dst, 2L * chunk)
+				dst += 2L * chunk
+			}
+			If (blen > 0) {
+				AlRuntime.Copy(pb + 8L, dst, 2L * (blen As Long))
+				dst += 2L * (blen As Long)
+			}
+			i = j + alen
+			j = s.IndexOf(a, i)
+		}
+		Set tail As Long = (n - i) As Long
+		If (tail > 0L) AlRuntime.Copy(p + 8L + 2L * (i As Long), dst, 2L * tail)
+		Return Unsafe.AsString(r)
 	} As String
 
 	Split (s As String, sep As String) {
@@ -97,21 +130,37 @@ Class StringLib {
 	} As List As String
 
 	Repeat (s As String, n As Integer) {
-		Set r As String = ""
-		For (i As Integer In Range(n)) r = r + s
-		Return r
+		If (n <= 0 Or s.Length() == 0) Return ""
+		If (n == 1) Return s
+		Set slen As Long = s.Length() As Long
+		Set total As Long = slen * (n As Long)
+		Set r As Long = AlRuntime.NewString(total)
+		Set p As Long = Unsafe.AddressOf(s)
+		Set dst As Long = r + 8L
+		For (i As Integer In Range(n)) {
+			AlRuntime.Copy(p + 8L, dst, 2L * slen)
+			dst += 2L * slen
+		}
+		Return Unsafe.AsString(r)
 	} As String
 
 	PadLeft (s As String, n As Integer) {
-		Set r As String = s
-		While (r.Length() < n) r = " " + r
-		Return r
+		Set slen As Integer = s.Length()
+		If (slen >= n) Return s
+		Set pad As Integer = n - slen
+		Set r As Long = AlRuntime.NewString(n As Long)
+		For (i As Integer In Range(pad)) Unsafe.Store16(r + 8L + 2L * (i As Long), 32L)
+		If (slen > 0) AlRuntime.Copy(Unsafe.AddressOf(s) + 8L, r + 8L + 2L * (pad As Long), 2L * (slen As Long))
+		Return Unsafe.AsString(r)
 	} As String
 
 	PadRight (s As String, n As Integer) {
-		Set r As String = s
-		While (r.Length() < n) r = r + " "
-		Return r
+		Set slen As Integer = s.Length()
+		If (slen >= n) Return s
+		Set r As Long = AlRuntime.NewString(n As Long)
+		If (slen > 0) AlRuntime.Copy(Unsafe.AddressOf(s) + 8L, r + 8L, 2L * (slen As Long))
+		For (i As Integer In Range(slen, n)) Unsafe.Store16(r + 8L + 2L * (i As Long), 32L)
+		Return Unsafe.AsString(r)
 	} As String
 
 	ParseLong (s As String) {

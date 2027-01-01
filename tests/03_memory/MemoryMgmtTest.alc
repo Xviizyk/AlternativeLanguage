@@ -1,0 +1,74 @@
+# @expect pass #
+# @modes gc,own #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+Use Memory
+
+Class MemoryMgmtTest {
+	Apply (f As Func As Integer To Integer, x As Integer) {
+		Return f(x)
+	} As Integer
+
+	TestListOps () {
+		Set baseUsed As Long = Memory.UsedBytes()
+		Set baseLive As Long = Memory.LiveObjects()
+		Set s As String = ""
+		For (si As Integer In Range(500)) {
+			s = "str-" + si As String
+		}
+		Assert.EqL(Memory.UsedBytes(), baseUsed, "strings do not bloat OwnTab")
+
+		Set matrix As List As List As Integer
+		For (i As Integer In Range(40)) {
+			Set row As List As Integer = [i, i + 1, i + 2]
+			matrix.Add(row)
+		}
+		Assert.True(Memory.UsedBytes() > baseUsed, "matrix allocated")
+		matrix.Put(0, [99, 100])
+		Assert.Eq(matrix[0][0], 99, "list.Put replaced")
+		matrix.RemoveAt(1)
+		Assert.Eq(matrix.Count(), 39, "list.RemoveAt count")
+		matrix.Clear()
+		Assert.Eq(matrix.Count(), 0, "list.Clear count")
+		Assert.EqL(Memory.LiveObjects(), baseLive + 2L, "only empty matrix alive after Clear")
+		Assert.True(Memory.FreedBytes() > 0L, "list Clear/Put/RemoveAt freed owned rows")
+	}
+
+	TestLeafLambda () {
+		Set fn As Func As Integer To Integer = Lambda (v As Integer) {
+			Set tmp As List As Integer = [v, v + 1, v + 2]
+			Return tmp[2]
+		} As Integer
+		Set beforeLam As Long = Memory.LiveObjects()
+		Set sum As Integer = 0
+		For (k As Integer In Range(50)) {
+			sum += Apply(fn, k)
+		}
+		Assert.Eq(sum, 1325, "leaf lambda 50 calls sum")
+		Assert.EqL(Memory.LiveObjects(), beforeLam, "leaf lambda dropped local lists")
+	}
+
+	Main () {
+		If (Memory.Mode() == "own") {
+			TestListOps()
+			TestLeafLambda()
+			Set p40k As Long = Memory.AllocNoScan(40960L)
+			Memory.Free(p40k)
+			Assert.Done()
+			Return
+		}
+
+		Set origT As Long = Memory.GcThreshold()
+		Memory.SetGcThreshold(1048576L)
+		Assert.EqL(Memory.GcThreshold(), 1048576L, "SetGcThreshold")
+		For (k As Integer In Range(40)) {
+			Set big As Long = Memory.AllocNoScan(49152L)
+		}
+		Memory.Trim()
+		Assert.True(Memory.Collections() >= 1L, "Memory.Trim collected")
+		Assert.True(Memory.FreedBytes() > 0L, "Memory.Trim freed bytes")
+		Memory.SetGcThreshold(origT)
+		Assert.Done()
+	}
+}

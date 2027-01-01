@@ -1,0 +1,8 @@
+Class P1Holder {
+	Set Val As Public Integer = 0
+	Set Items As Public List As Integer
+
+	GetItems () As List As Integer {
+		Return Items
+	}
+}

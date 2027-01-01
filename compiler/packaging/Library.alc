@@ -2,20 +2,29 @@ Use File
 Use Directory
 Use Text
 Use Bits
+Use Unsafe
+Use Memory
+Use ByteArray
 
 Class Library {
 	Set Contents As Static Map As String And String
 	Set Loaded As Static Map As String And Boolean
 	Set Listing As Static Map As String And String
 	Set Meta As Static Map As String And String
+	Set ActiveMemMode As Static String = "gc"
 
 	Set ArchiveId As Static Map As String And Integer
-	Set BinPayloads As Static List As List As Integer
+	Set BinPayloads As Static List As ByteArray
 	Set BinStrings As Static List As List As String
 	Set EntryArch As Static Map As String And Integer
 	Set EntryTokOff As Static Map As String And Integer
 	Set EntrySymOff As Static Map As String And Integer
 	Set EntryMetaOff As Static Map As String And Integer
+	Set EntryModeMask As Static Map As String And Integer
+	Set ModeEntryArch As Static Map As String And Integer
+	Set ModeTokOff As Static Map As String And Integer
+	Set ModeSymOff As Static Map As String And Integer
+	Set ModeMetaOff As Static Map As String And Integer
 
 	Set ArchIrOff As Static Map As String And Integer
 	Set ArchLibTag As Static Map As String And String
@@ -40,7 +49,7 @@ Class Library {
 	EnsureOps () {
 		If (OpsReady) Return
 		OpsReady = True
-		Set raw As String = "|const|ldloc|stloc|gload|gstore|dup|drop|swap|add|sub|mul|add32|sub32|mul32|div|mod|div32|mod32|neg|neg32|eq|ne|lt|le|gt|ge|frame|fadd|fsub|fmul|fdiv|flt|fle|fgt|fge|feq|fne|fsqrt|i2d|d2i|f2f|not|and|or|xor|shl|shr|sar|loc|label|jmp|jz|jnz|call|callrt|calli|callv|ret|ldf|stf|new|str|descaddr|faddr|gaddr|ld8|ld16|ld32|ld32s|ld64|st8|st16|st32|st64|arch|import|wincall|wincallfp|dynsym|ccall|ccallfp|wndprocaddr|wldispatchaddr|callal|sys|try|endtry|catch|throw|flushcode|callc0|threadspawn|threadentryaddr|winthreadthunkaddr|cas64|cpupause|memfence|safepoint|gcsafeenter|gcsafeexit|simdcaps|simdbinf32|simdscalef32|simdfmaf32|simddotf32|simdmat4mulbatch|simdmat4vec4batch|saveregs|callvi|ldfimark"
+		Set raw As String = "|const|ldloc|stloc|gload|gstore|dup|drop|swap|add|sub|mul|add32|sub32|mul32|div|mod|div32|mod32|neg|neg32|eq|ne|lt|le|gt|ge|frame|fadd|fsub|fmul|fdiv|flt|fle|fgt|fge|feq|fne|fsqrt|i2d|d2i|f2f|not|and|or|xor|shl|shr|sar|loc|label|jmp|jz|jnz|call|callrt|calli|callv|ret|ldf|stf|new|str|descaddr|faddr|gaddr|ld8|ld16|ld32|ld32s|ld64|st8|st16|st32|st64|arch|import|wincall|wincallfp|dynsym|ccall|ccallfp|wndprocaddr|wldispatchaddr|callal|sys|try|endtry|catch|throw|flushcode|callc0|threadspawn|threadentryaddr|winthreadthunkaddr|cas64|cpupause|memfence|safepoint|gcsafeenter|gcsafeexit|simdcaps|simdbinf32|simdscalef32|simdfmaf32|simddotf32|simdmat4mulbatch|simdmat4vec4batch|saveregs|callvi|ldfimark|crashthunkaddr|sigrestoreraddr"
 		OpNames = raw.Split("|")
 		For (i As Integer In Range(1, OpNames.Count())) {
 			OpCodes[OpNames[i]] = i
@@ -59,6 +68,90 @@ Class Library {
 		Return ""
 	} As Static String
 
+	ModeBit (mode As String) {
+		If (mode == "gc") Return 16
+		If (mode == "own") Return 32
+		If (mode == "arena") Return 64
+		Return 0
+	} As Static Integer
+
+	NormalizeModes (spec As String) {
+		Set s As String = spec.Trim().ToLower()
+		If (s == "") Return "gc"
+		If (s == "any" Or s == "all") Return "gc,own,arena"
+		Set hasGc As Boolean = False
+		Set hasOwn As Boolean = False
+		Set hasArena As Boolean = False
+		For (part As String In s.Split(",")) {
+			Set m As String = part.Trim()
+			If (m == "") Continue
+			If (m == "gc") {
+				hasGc = True
+			} Else If (m == "own") {
+				hasOwn = True
+			} Else If (m == "arena") {
+				hasArena = True
+			} Else If (m == "any" Or m == "all") {
+				hasGc = True
+				hasOwn = True
+				hasArena = True
+			} Else {
+				Throw Error.Create("unknown memory mode '" + m + "' (expected gc, own, arena or any)")
+			}
+		}
+		Set out As List As String
+		If (hasGc) out.Add("gc")
+		If (hasOwn) out.Add("own")
+		If (hasArena) out.Add("arena")
+		If (out.Count() == 0) Throw Error.Create("empty memory mode specification")
+		Return Text.Join(out, ",")
+	} As Static String
+
+	ModesMask (spec As String) {
+		Set mask As Integer = 0
+		For (m As String In NormalizeModes(spec).Split(",")) {
+			mask = Bits.Or(mask, ModeBit(m))
+		}
+		Return mask
+	} As Static Integer
+
+	MaskToString (mask As Integer) {
+		Set out As List As String
+		If (Bits.And(mask, 16) != 0) out.Add("gc")
+		If (Bits.And(mask, 32) != 0) out.Add("own")
+		If (Bits.And(mask, 64) != 0) out.Add("arena")
+		If (out.Count() == 0) Return "gc"
+		Return Text.Join(out, ",")
+	} As Static String
+
+	SupportedModes (archive As String) {
+		Load(archive)
+		Set m As String = Header(archive, "memmodes")
+		If (m == "") m = Header(archive, "memmode")
+		If (m == "") Return "gc"
+		Return NormalizeModes(m)
+	} As Static String
+
+	SupportsMode (archive As String, mode As String) {
+		Set sup As String = SupportedModes(archive)
+		For (m As String In sup.Split(",")) {
+			If (m == mode) Return True
+		}
+		Return False
+	} As Static Boolean
+
+	ModeKey (path As String, mode As String) {
+		Set arch As String = ArchiveOf(path)
+		Set inner As String = path.Substring(arch.Length() + 1)
+		Return arch + "|" + mode + "|" + inner
+	} As Static String
+
+	EntryModes (path As String) {
+		If (EntryModeMask.Has(path)) Return MaskToString(EntryModeMask[path])
+		If (IsVirtual(path)) Return SupportedModes(ArchiveOf(path))
+		Return "gc"
+	} As Static String
+
 	IsVirtual (path As String) {
 		Return path.Contains(".all/")
 	} As Static Boolean
@@ -72,31 +165,38 @@ Class Library {
 		Throw Error.Create("bad library " + archive + ": " + why)
 	} As Static
 
-	PutU32 (dst As Link As List As Integer, v As Integer) {
+	PutU32 (dst As Link As ByteArray, v As Integer) {
 		dst.Add(Bits.And(v, 255))
 		dst.Add(Bits.And(Bits.ShiftRight(v, 8), 255))
 		dst.Add(Bits.And(Bits.ShiftRight(v, 16), 255))
 		dst.Add(Bits.And(Bits.ShiftRight(v, 24), 255))
 	} As Static
 
-	PutU32L (dst As Link As List As Integer, v As Long) {
+	PutU32L (dst As Link As ByteArray, v As Long) {
 		dst.Add(Bits.And(v, 255L) As Integer)
 		dst.Add(Bits.And(Bits.ShiftRight(v, 8), 255L) As Integer)
 		dst.Add(Bits.And(Bits.ShiftRight(v, 16), 255L) As Integer)
 		dst.Add(Bits.And(Bits.ShiftRight(v, 24), 255L) As Integer)
 	} As Static
 
-	GetU32L (src As Link As List As Integer, pos As Integer) {
-		Return (src[pos] As Long) + (src[pos + 1] As Long) * 256L + (src[pos + 2] As Long) * 65536L + (src[pos + 3] As Long) * 16777216L
+	GetU32L (src As Link As ByteArray, pos As Integer) {
+		Set p As Long = src.Ptr() + (pos As Long)
+		Return Unsafe.Load8(p) + Unsafe.Load8(p + 1L) * 256L + Unsafe.Load8(p + 2L) * 65536L + Unsafe.Load8(p + 3L) * 16777216L
 	} As Static Long
 
-	GetU32 (src As Link As List As Integer, pos As Integer) {
+	GetU32 (src As Link As ByteArray, pos As Integer) {
+		If (pos < 0 Or pos + 4 > src.Count()) Throw Error.Create("bad library: truncated U32")
 		Set v As Long = GetU32L(src, pos)
 		If (v >= 2147483648L) v -= 4294967296L
 		Return v As Integer
 	} As Static Integer
 
-	PutUleb (dst As Link As List As Integer, v As Integer) {
+	StrAt (strs As Link As List As String, idx As Integer, archive As String) {
+		If (idx < 0 Or idx >= strs.Count()) Fail(archive, "string index out of bounds")
+		Return strs[idx]
+	} As Static String
+
+	PutUleb (dst As Link As ByteArray, v As Integer) {
 		Set x As Integer = v
 		If (x < 0) x = 0
 		While (True) {
@@ -111,16 +211,19 @@ Class Library {
 		}
 	} As Static
 
-	GetUleb (src As Link As List As Integer, pBox As Link As List As Integer) {
+	GetUleb (src As Link As ByteArray, pBox As Link As List As Integer) {
 		Set res As Integer = 0
 		Set shift As Integer = 0
 		Set p As Integer = pBox[0]
+		If (p < 0 Or p >= src.Count()) Throw Error.Create("bad library: truncated ULEB128")
 		While (p < src.Count()) {
-			Set b As Integer = src[p]
+			Set b As Integer = src.Get(p)
 			p += 1
+			If (shift > 28) Throw Error.Create("bad library: ULEB128 overflow")
 			res = Bits.Or(res, Bits.ShiftLeft(Bits.And(b, 127), shift))
 			If (Bits.And(b, 128) == 0) Break
 			shift += 7
+			If (p >= src.Count()) Throw Error.Create("bad library: truncated ULEB128")
 		}
 		pBox[0] = p
 		Return res
@@ -136,124 +239,69 @@ Class Library {
 		Return 0 - ((z + 1) / 2)
 	} As Static Integer
 
-	PutUtf8 (dst As Link As List As Integer, s As String) {
-		Set bytes As List As Integer
-		Set n As Integer = s.Length()
-		Set i As Integer = 0
-		While (i < n) {
-			Set c As Integer = s.Code(i)
-			If (c >= 55296 And c < 56320 And i + 1 < n) {
-				Set lo As Integer = s.Code(i + 1)
-				If (lo >= 56320 And lo < 57344) {
-					c = 65536 + (c - 55296) * 1024 + (lo - 56320)
-					i += 1
-				}
-			}
-			If (c < 128) {
-				bytes.Add(c)
-			} Else If (c < 2048) {
-				bytes.Add(192 + c / 64)
-				bytes.Add(128 + c % 64)
-			} Else If (c < 65536) {
-				bytes.Add(224 + c / 4096)
-				bytes.Add(128 + (c / 64) % 64)
-				bytes.Add(128 + c % 64)
-			} Else {
-				bytes.Add(240 + c / 262144)
-				bytes.Add(128 + (c / 4096) % 64)
-				bytes.Add(128 + (c / 64) % 64)
-				bytes.Add(128 + c % 64)
-			}
-			i += 1
+	PutUtf8 (dst As Link As ByteArray, s As String) {
+		Set n As Integer = Text.Utf8Length(s)
+		PutU32(dst, n)
+		If (n > 0) {
+			Set ptr As Long = AlRuntime.ToUtf8Heap(s)
+			dst.AppendPtr(ptr, n)
+			Memory.HeapFree(ptr)
 		}
-		PutU32(dst, bytes.Count())
-		For (b As Integer In bytes) dst.Add(b)
 	} As Static
 
-	ReadUtf8 (src As Link As List As Integer, pos As Integer, len As Integer) {
-		Set r As String = ""
-		Set i As Integer = 0
-		While (i < len) {
-			Set c As Integer = Bits.And(src[pos + i], 255)
-			Set extra As Integer = 0
-			If (c >= 194 And c < 224) {
-				c = c % 32
-				extra = 1
-			} Else If (c >= 224 And c < 240) {
-				c = c % 16
-				extra = 2
-			} Else If (c >= 240 And c < 245) {
-				c = c % 8
-				extra = 3
-			} Else If (c >= 128) {
-				c = 65533
-			}
-			i += 1
-			While (extra > 0 And i < len) {
-				Set nxt As Integer = Bits.And(src[pos + i], 255)
-				If (nxt < 128 Or nxt >= 192) {
-					c = 65533
-					Break
-				}
-				c = c * 64 + (nxt % 64)
-				i += 1
-				extra -= 1
-			}
-			If (extra > 0) c = 65533
-			If (c >= 65536) {
-				c -= 65536
-				r = r + Text.FromCode(55296 + c / 1024) + Text.FromCode(56320 + (c % 1024))
-			} Else {
-				r = r + Text.FromCode(c)
-			}
-		}
-		Return r
+	ReadUtf8 (src As Link As ByteArray, pos As Integer, len As Integer) {
+		If (len <= 0) Return ""
+		Return AlRuntime.FromUtf8(src.Ptr() + (pos As Long), len As Long)
 	} As Static String
 
-	Fnv32 (data As Link As List As Integer) {
+	Fnv32 (data As Link As ByteArray) {
 		Set h As Long = 2166136261L
+		Set p As Long = data.Ptr()
 		For (i As Integer In Range(data.Count())) {
-			h = Bits.And(Bits.Xor(h, Bits.And(data[i] As Long, 255L)) * 16777619L, 4294967295L)
+			h = Bits.And(Bits.Xor(h, Unsafe.Load8(p + (i As Long))) * 16777619L, 4294967295L)
 		}
 		Return h
 	} As Static Long
 
-	MaskInPlace (buf As Link As List As Integer, rawSize As Integer, csum As Long) {
+	MaskInPlace (buf As Link As ByteArray, rawSize As Integer, csum As Long) {
 		Set state As Long = Bits.And(Bits.Xor(Bits.Xor(2654435769L, rawSize As Long), Bits.And(csum * 73244475L, 4294967295L)), 4294967295L)
+		Set p As Long = buf.Ptr()
 		For (i As Integer In Range(buf.Count())) {
 			state = Bits.And(state * 1664525L + 1013904223L, 4294967295L)
-			Set m As Integer = Bits.And(Bits.ShiftRight(state, 16), 255L) As Integer
-			buf[i] = Bits.Xor(buf[i], m)
+			Set m As Long = Bits.And(Bits.ShiftRight(state, 16), 255L)
+			Unsafe.Store8(p + (i As Long), Bits.Xor(Unsafe.Load8(p + (i As Long)), m))
 		}
 	} As Static
 
-	LzDecompress (data As Link As List As Integer, rawSize As Integer, archive As String) {
-		Set out As List As Integer
+	LzDecompress (data As Link As ByteArray, rawSize As Integer, archive As String) {
+		Set out As ByteArray
+		out.Reserve(rawSize)
+		Set dp As Long = data.Ptr()
 		Set p As Integer = 0
 		Set endP As Integer = data.Count()
 		While (p < endP And out.Count() < rawSize) {
-			Set flags As Integer = data[p]
+			Set flags As Integer = Unsafe.Load8(dp + (p As Long)) As Integer
 			p += 1
 			For (bit As Integer In Range(8)) {
 				If (out.Count() >= rawSize Or p >= endP) Break
 				If (Bits.And(Bits.ShiftRight(flags, bit), 1) == 0) {
-					out.Add(data[p])
+					out.Add(Unsafe.Load8(dp + (p As Long)) As Integer)
 					p += 1
 				} Else {
 					If (p + 1 >= endP) Fail(archive, "truncated LZ stream")
-					Set b0 As Integer = data[p]
-					Set b1 As Integer = data[p + 1]
+					Set b0 As Integer = Unsafe.Load8(dp + (p As Long)) As Integer
+					Set b1 As Integer = Unsafe.Load8(dp + ((p + 1) As Long)) As Integer
 					p += 2
 					Set mLen As Integer = Bits.ShiftRight(b0, 4) + 3
 					Set dist As Integer = Bits.Or(Bits.ShiftLeft(Bits.And(b0, 15), 8), b1) + 1
 					If (dist > out.Count()) Fail(archive, "invalid LZ distance")
-					For (k As Integer In Range(mLen)) out.Add(out[out.Count() - dist])
+					For (k As Integer In Range(mLen)) out.Add(out.Get(out.Count() - dist))
 				}
 			}
 		}
 		If (out.Count() != rawSize) Fail(archive, "decompressed size mismatch")
 		Return out
-	} As Static List As Integer
+	} As Static ByteArray
 
 	KindName (code As Integer) {
 		If (code == 0) Return "nl"
@@ -284,66 +332,91 @@ Class Library {
 
 	Load (archive As String) {
 		If (Loaded.Has(archive)) Return
-		Set raw As List As Integer = File.ReadBytes(archive)
-		If (raw.Count() >= 16 And raw[0] == 65 And raw[1] == 76 And raw[2] == 76 And raw[3] == 50) {
+		Set szSlot As Long = Memory.HeapAllocZero(8L)
+		Set ptr As Long = 0L
+		Set raw As ByteArray
+		Try {
+			ptr = File.ReadPtr(archive, szSlot)
+			Set n As Integer = Unsafe.Load64(szSlot) As Integer
+			If (ptr != 0L And n > 0) raw.AppendPtr(ptr, n)
+		} Finally {
+			If (ptr != 0L) Memory.HeapFree(ptr)
+			Memory.HeapFree(szSlot)
+		}
+		If (raw.Count() >= 16 And raw.Get(0) == 65 And raw.Get(1) == 76 And raw.Get(2) == 76 And raw.Get(3) == 50) {
 			LoadAll2Bytes(archive, raw)
+			raw.Free()
 			Return
 		}
+		raw.Free()
 		LoadText(archive, File.ReadText(archive))
 	} As Static
 
-	ParseIrModule (archive As String, aid As Integer, startPos As Integer) {
-		Set buf As Link As List As Integer = BinPayloads[aid]
+	ParseIrModule (archive As String, aid As Integer, startPos As Integer, secEnd As Integer) {
+		Set buf As Link As ByteArray = BinPayloads[aid]
 		Set strs As Link As List As String = BinStrings[aid]
 		Set pBox As List As Integer = [startPos]
-		ArchLibTag[archive] = strs[GetUleb(buf, pBox)]
-		ArchStaticsFn[archive] = strs[GetUleb(buf, pBox)]
-		ArchFConstsFn[archive] = strs[GetUleb(buf, pBox)]
+		ArchLibTag[archive] = StrAt(strs, GetUleb(buf, pBox), archive)
+		ArchStaticsFn[archive] = StrAt(strs, GetUleb(buf, pBox), archive)
+		ArchFConstsFn[archive] = StrAt(strs, GetUleb(buf, pBox), archive)
 
+		If (pBox[0] + 4 > secEnd) Fail(archive, "truncated IR globals")
 		Set nGlobals As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
+		If (nGlobals < 0) Fail(archive, "negative IR global count")
 		Set gList As List As String
 		For (gi As Integer In Range(nGlobals)) {
-			Set gn As String = strs[GetUleb(buf, pBox)]
+			Set gn As String = StrAt(strs, GetUleb(buf, pBox), archive)
 			gList.Add(gn)
 			IrKnownGlobals[gn] = True
 		}
 		ArchGlobals[archive] = Text.Join(gList, "|")
 
+		If (pBox[0] + 4 > secEnd) Fail(archive, "truncated IR decls")
 		Set nDecls As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
+		If (nDecls < 0) Fail(archive, "negative IR decl count")
 		For (di As Integer In Range(nDecls)) {
-			IrKnownGlobals[strs[GetUleb(buf, pBox)]] = True
+			IrKnownGlobals[StrAt(strs, GetUleb(buf, pBox), archive)] = True
 		}
 
+		If (pBox[0] + 4 > secEnd) Fail(archive, "truncated IR strings")
 		Set nStrings As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
+		If (nStrings < 0) Fail(archive, "negative IR string count")
 		For (si As Integer In Range(nStrings)) {
-			Set sName As String = strs[GetUleb(buf, pBox)]
-			Set sVal As String = strs[GetUleb(buf, pBox)]
+			Set sName As String = StrAt(strs, GetUleb(buf, pBox), archive)
+			Set sVal As String = StrAt(strs, GetUleb(buf, pBox), archive)
 			IrStrVal[sName] = sVal
 		}
 
+		If (pBox[0] + 4 > secEnd) Fail(archive, "truncated IR descs")
 		Set nDescs As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
+		If (nDescs < 0) Fail(archive, "negative IR desc count")
 		For (xi As Integer In Range(nDescs)) {
-			Set dName As String = strs[GetUleb(buf, pBox)]
+			Set dName As String = StrAt(strs, GetUleb(buf, pBox), archive)
 			Set nWords As Integer = GetUleb(buf, pBox)
+			If (nWords < 0) Fail(archive, "negative IR desc words")
 			Set wParts As List As String
-			For (wi As Integer In Range(nWords)) wParts.Add(strs[GetUleb(buf, pBox)])
+			For (wi As Integer In Range(nWords)) wParts.Add(StrAt(strs, GetUleb(buf, pBox), archive))
 			IrDescWords[dName] = Text.Join(wParts, " ")
 		}
 
+		If (pBox[0] + 4 > secEnd) Fail(archive, "truncated IR funcs")
 		Set nFuncs As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
+		If (nFuncs < 0) Fail(archive, "negative IR func count")
 		For (fi As Integer In Range(nFuncs)) {
-			Set fnName As String = strs[GetUleb(buf, pBox)]
+			Set fnName As String = StrAt(strs, GetUleb(buf, pBox), archive)
 			Set np As Integer = GetUleb(buf, pBox)
 			Set nl As Integer = GetUleb(buf, pBox)
-			Set fk As Integer = buf[pBox[0]]
+			If (pBox[0] + 5 > secEnd) Fail(archive, "truncated IR func header")
+			Set fk As Integer = buf.Get(pBox[0])
 			pBox[0] = pBox[0] + 1
 			Set bodyLen As Integer = GetU32(buf, pBox[0])
 			pBox[0] = pBox[0] + 4
+			If (bodyLen < 0 Or pBox[0] + bodyLen > secEnd) Fail(archive, "truncated IR func body")
 			Set idx As Integer = IrFnArch.Count()
 			IrFnIndex[fnName] = idx
 			IrFnArch.Add(aid)
@@ -355,19 +428,21 @@ Class Library {
 		}
 	} As Static
 
-	LoadAll2Bytes (archive As String, raw As Link As List As Integer) {
+	LoadAll2Bytes (archive As String, raw As Link As ByteArray) {
 		Loaded[archive] = True
-		If (raw[4] != 2) Fail(archive, "unsupported ALL2 version")
-		Set flags As Integer = raw[5]
+		If (raw.Count() < 16) Fail(archive, "truncated ALL2 header")
+		If (raw.Get(4) != 2) Fail(archive, "unsupported ALL2 version")
+		Set flags As Integer = raw.Get(5)
 		Set rawSize As Integer = GetU32(raw, 8)
 		Set wantCsum As Long = GetU32L(raw, 12)
-		If (rawSize < 8) Fail(archive, "invalid ALL2 payload size")
-		Set body As List As Integer
-		For (ri As Integer In Range(16, raw.Count())) body.Add(raw[ri])
+		If (rawSize < 8 Or rawSize > 268435456) Fail(archive, "invalid ALL2 payload size")
+		Set body As ByteArray
+		body.AppendRange(raw, 16, raw.Count() - 16)
 		If (Bits.And(flags, 2) != 0) MaskInPlace(body, rawSize, wantCsum)
-		Set payload As List As Integer
+		Set payload As ByteArray
 		If (Bits.And(flags, 1) != 0) {
 			payload = LzDecompress(body, rawSize, archive)
+			body.Free()
 		} Else {
 			payload = body
 		}
@@ -377,11 +452,12 @@ Class Library {
 		Set nStr As Integer = GetU32(payload, pos)
 		pos += 4
 		Set strs As List As String
+		If (nStr < 0 Or nStr > 10000000) Fail(archive, "invalid string table count")
 		For (si As Integer In Range(nStr)) {
 			If (pos + 4 > payload.Count()) Fail(archive, "truncated string table")
 			Set sLen As Integer = GetU32(payload, pos)
 			pos += 4
-			If (pos + sLen > payload.Count()) Fail(archive, "truncated string entry")
+			If (sLen < 0 Or pos + sLen > payload.Count()) Fail(archive, "truncated string entry")
 			strs.Add(ReadUtf8(payload, pos, sLen))
 			pos += sLen
 		}
@@ -391,9 +467,11 @@ Class Library {
 		BinPayloads.Add(payload)
 		BinStrings.Add(strs)
 
-		Set refBuf As Link As List As Integer = BinPayloads[aid]
+		Set refBuf As Link As ByteArray = BinPayloads[aid]
 		Set refStr As Link As List As String = BinStrings[aid]
 		Set listing As String = ""
+		Set archMask As Integer = 16
+		Set seenListing As Map As String And Boolean
 		If (pos + 4 > refBuf.Count()) Fail(archive, "missing section count")
 		Set nSec As Integer = GetU32(refBuf, pos)
 		pos += 4
@@ -405,47 +483,101 @@ Class Library {
 			Set secEnd As Integer = pos + secLen
 			If (secEnd > refBuf.Count()) Fail(archive, "truncated section body")
 			Set pBox As List As Integer = [pos]
+			If (secLen < 0 Or secEnd > refBuf.Count()) Fail(archive, "invalid section bounds")
 			If (secId == 1) {
+				If (pBox[0] + 4 > secEnd) Fail(archive, "truncated meta section")
 				Set nMeta As Integer = GetU32(refBuf, pBox[0])
 				pBox[0] = pBox[0] + 4
+				If (nMeta < 0) Fail(archive, "negative meta count")
 				For (mi As Integer In Range(nMeta)) {
-					Set mk As String = refStr[GetUleb(refBuf, pBox)]
-					Set mv As String = refStr[GetUleb(refBuf, pBox)]
+					Set mk As String = StrAt(refStr, GetUleb(refBuf, pBox), archive)
+					Set mv As String = StrAt(refStr, GetUleb(refBuf, pBox), archive)
 					Meta[archive + "|" + mk] = mv
 				}
+				Set mSpec As String = ""
+				If (Meta.Has(archive + "|memmodes")) {
+					mSpec = Meta[archive + "|memmodes"]
+				} Else If (Meta.Has(archive + "|memmode")) {
+					mSpec = Meta[archive + "|memmode"]
+				}
+				If (mSpec != "") archMask = ModesMask(mSpec)
 			} Else If (secId == 2) {
+				If (pBox[0] + 4 > secEnd) Fail(archive, "truncated entries section")
 				Set nFiles As Integer = GetU32(refBuf, pBox[0])
 				pBox[0] = pBox[0] + 4
+				If (nFiles < 0) Fail(archive, "negative entries count")
 				For (fi As Integer In Range(nFiles)) {
-					Set inner As String = refStr[GetUleb(refBuf, pBox)]
-					Set eFlags As Integer = refBuf[pBox[0]]
+					Set inner As String = StrAt(refStr, GetUleb(refBuf, pBox), archive)
+					If (pBox[0] >= secEnd) Fail(archive, "truncated entry flags")
+					Set eFlags As Integer = refBuf.Get(pBox[0])
 					pBox[0] = pBox[0] + 1
+					Set entryMask As Integer = archMask
+					If (Bits.And(eFlags, 8) != 0) entryMask = Bits.And(eFlags, 112)
 					Set fullKey As String = archive + "/" + inner
-					If (listing != "") listing = listing + "\n"
-					listing = listing + inner
-					EntryArch[fullKey] = aid
+					If (Not seenListing.Has(inner)) {
+						seenListing[inner] = True
+						If (listing != "") listing = listing + "\n"
+						listing = listing + inner
+					}
+					Set prevMask As Integer = 0
+					If (EntryModeMask.Has(fullKey)) prevMask = EntryModeMask[fullKey]
+					EntryModeMask[fullKey] = Bits.Or(prevMask, entryMask)
+					Set tokOff As Integer = -1
+					Set symOff As Integer = -1
+					Set metaOff As Integer = -1
 					If (Bits.And(eFlags, 1) != 0) {
+						If (pBox[0] + 4 > secEnd) Fail(archive, "truncated tokens header")
 						Set tokLen As Integer = GetU32(refBuf, pBox[0])
 						pBox[0] = pBox[0] + 4
-						EntryTokOff[fullKey] = pBox[0]
+						If (tokLen < 0 Or pBox[0] + tokLen > secEnd) Fail(archive, "truncated tokens body")
+						tokOff = pBox[0]
 						pBox[0] = pBox[0] + tokLen
 					}
 					If (Bits.And(eFlags, 2) != 0) {
+						If (pBox[0] + 4 > secEnd) Fail(archive, "truncated symbols header")
 						Set symLen As Integer = GetU32(refBuf, pBox[0])
 						pBox[0] = pBox[0] + 4
-						EntrySymOff[fullKey] = pBox[0]
+						If (symLen < 0 Or pBox[0] + symLen > secEnd) Fail(archive, "truncated symbols body")
+						symOff = pBox[0]
 						pBox[0] = pBox[0] + symLen
 					}
 					If (Bits.And(eFlags, 4) != 0) {
+						If (pBox[0] + 4 > secEnd) Fail(archive, "truncated meta entry header")
 						Set metaLen As Integer = GetU32(refBuf, pBox[0])
 						pBox[0] = pBox[0] + 4
-						EntryMetaOff[fullKey] = pBox[0]
+						If (metaLen < 0 Or pBox[0] + metaLen > secEnd) Fail(archive, "truncated meta entry body")
+						metaOff = pBox[0]
 						pBox[0] = pBox[0] + metaLen
+					}
+					If (Not EntryArch.Has(fullKey) Or Bits.And(entryMask, 16) != 0) {
+						EntryArch[fullKey] = aid
+						If (tokOff >= 0) EntryTokOff[fullKey] = tokOff
+						If (symOff >= 0) EntrySymOff[fullKey] = symOff
+						If (metaOff >= 0) EntryMetaOff[fullKey] = metaOff
+					}
+					For (mIdx As Integer In Range(3)) {
+						Set mName As String = "gc"
+						Set mBit As Integer = 16
+						If (mIdx == 1) {
+							mName = "own"
+							mBit = 32
+						}
+						If (mIdx == 2) {
+							mName = "arena"
+							mBit = 64
+						}
+						If (Bits.And(entryMask, mBit) != 0) {
+							Set mKey As String = archive + "|" + mName + "|" + inner
+							ModeEntryArch[mKey] = aid
+							If (tokOff >= 0) ModeTokOff[mKey] = tokOff
+							If (symOff >= 0) ModeSymOff[mKey] = symOff
+							If (metaOff >= 0) ModeMetaOff[mKey] = metaOff
+						}
 					}
 				}
 			} Else If (secId == 3) {
 				ArchIrOff[archive] = pBox[0]
-				ParseIrModule(archive, aid, pBox[0])
+				ParseIrModule(archive, aid, pBox[0], secEnd)
 			}
 			pos = secEnd
 		}
@@ -455,6 +587,20 @@ Class Library {
 			Meta[archive + "|format"] = "ALL2 (bin)"
 		}
 		Listing[archive] = listing
+	} As Static
+
+	LoadEmbedded (emb As String) {
+		If (emb == "" Or Loaded.Has("<builtin>.all")) Return
+		If (emb.StartsWith("AL2B")) {
+			Set byteLen As Integer = emb.Code(4) + emb.Code(5) * 65536
+			Set ptr As Long = Unsafe.AddressOf(emb) + 20L
+			Set raw As ByteArray
+			raw.AppendPtr(ptr, byteLen)
+			LoadAll2Bytes("<builtin>.all", raw)
+			raw.Free()
+			Return
+		}
+		LoadText("<builtin>.all", emb)
 	} As Static
 
 	LoadText (archive As String, text As String) {
@@ -486,6 +632,13 @@ Class Library {
 			listing = listing + inner
 			pos = eol + 1 + len + 1
 		}
+		If (Not Meta.Has(archive + "|memmodes")) {
+			If (Meta.Has(archive + "|memmode")) {
+				Meta[archive + "|memmodes"] = NormalizeModes(Meta[archive + "|memmode"])
+			} Else {
+				Meta[archive + "|memmodes"] = "gc"
+			}
+		}
 		Meta[archive + "|format"] = "ALL1"
 		Listing[archive] = listing
 	} As Static
@@ -494,30 +647,36 @@ Class Library {
 		Return Contents.Has(path) Or EntryArch.Has(path)
 	} As Static Boolean
 
-	HasTokens (path As String) {
+	HasEntryFor (path As String, mode As String) {
+		If (Contents.Has(path)) Return True
 		If (Not IsVirtual(path)) Return False
-		Set archive As String = ArchiveOf(path)
-		Load(archive)
-		Return EntryTokOff.Has(path)
+		Load(ArchiveOf(path))
+		Return ModeEntryArch.Has(ModeKey(path, mode))
 	} As Static Boolean
 
-	LoadTokens (path As String, outKinds As Link As List As String, outTexts As Link As List As String, outLines As Link As List As Integer, outCols As Link As List As Integer) {
-		Set archive As String = ArchiveOf(path)
-		Load(archive)
-		If (Not EntryTokOff.Has(path)) Return False
+	HasTokensFor (path As String, mode As String) {
+		If (Not IsVirtual(path)) Return False
+		Load(ArchiveOf(path))
+		Return ModeTokOff.Has(ModeKey(path, mode))
+	} As Static Boolean
+
+	HasTokens (path As String) {
+		Return HasTokensFor(path, ActiveMemMode) Or EntryTokOff.Has(path)
+	} As Static Boolean
+
+	LoadTokensFromOff (aid As Integer, tokOff As Integer, outKinds As Link As List As String, outTexts As Link As List As String, outLines As Link As List As Integer, outCols As Link As List As Integer) {
 		outKinds.Clear()
 		outTexts.Clear()
 		outLines.Clear()
 		outCols.Clear()
-		Set aid As Integer = EntryArch[path]
-		Set buf As Link As List As Integer = BinPayloads[aid]
+		Set buf As Link As ByteArray = BinPayloads[aid]
 		Set strs As Link As List As String = BinStrings[aid]
-		Set pBox As List As Integer = [EntryTokOff[path]]
+		Set pBox As List As Integer = [tokOff]
 		Set tokCnt As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
 		Set curLine As Integer = 1
 		For (ti As Integer In Range(tokCnt)) {
-			Set kb As Integer = buf[pBox[0]]
+			Set kb As Integer = buf.Get(pBox[0])
 			pBox[0] = pBox[0] + 1
 			Set tid As Integer = GetUleb(buf, pBox)
 			Set dl As Integer = ZzDec(GetUleb(buf, pBox))
@@ -537,29 +696,42 @@ Class Library {
 		Return True
 	} As Static Boolean
 
-	HasSymbols (path As String) {
-		If (Not IsVirtual(path)) Return False
+	LoadTokensFor (path As String, mode As String, outKinds As Link As List As String, outTexts As Link As List As String, outLines As Link As List As Integer, outCols As Link As List As Integer) {
 		Set archive As String = ArchiveOf(path)
 		Load(archive)
-		Return EntrySymOff.Has(path)
+		Set mk As String = ModeKey(path, mode)
+		If (Not ModeTokOff.Has(mk)) Return False
+		Return LoadTokensFromOff(ModeEntryArch[mk], ModeTokOff[mk], outKinds, outTexts, outLines, outCols)
 	} As Static Boolean
 
-	LoadSymbols (path As String, outNames As Link As List As String, outKinds As Link As List As Integer, outLines As Link As List As Integer) {
-		Set archive As String = ArchiveOf(path)
-		Load(archive)
-		If (Not EntrySymOff.Has(path)) Return False
+	LoadTokens (path As String, outKinds As Link As List As String, outTexts As Link As List As String, outLines As Link As List As Integer, outCols As Link As List As Integer) {
+		If (LoadTokensFor(path, ActiveMemMode, outKinds, outTexts, outLines, outCols)) Return True
+		If (Not EntryTokOff.Has(path)) Return False
+		Return LoadTokensFromOff(EntryArch[path], EntryTokOff[path], outKinds, outTexts, outLines, outCols)
+	} As Static Boolean
+
+	HasSymbolsFor (path As String, mode As String) {
+		If (Not IsVirtual(path)) Return False
+		Load(ArchiveOf(path))
+		Return ModeSymOff.Has(ModeKey(path, mode))
+	} As Static Boolean
+
+	HasSymbols (path As String) {
+		Return HasSymbolsFor(path, ActiveMemMode) Or EntrySymOff.Has(path)
+	} As Static Boolean
+
+	LoadSymbolsFromOff (aid As Integer, symOff As Integer, outNames As Link As List As String, outKinds As Link As List As Integer, outLines As Link As List As Integer) {
 		outNames.Clear()
 		outKinds.Clear()
 		outLines.Clear()
-		Set aid As Integer = EntryArch[path]
-		Set buf As Link As List As Integer = BinPayloads[aid]
+		Set buf As Link As ByteArray = BinPayloads[aid]
 		Set strs As Link As List As String = BinStrings[aid]
-		Set pBox As List As Integer = [EntrySymOff[path]]
+		Set pBox As List As Integer = [symOff]
 		Set symCnt As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
 		For (si As Integer In Range(symCnt)) {
 			Set nid As Integer = GetUleb(buf, pBox)
-			Set sk As Integer = buf[pBox[0]]
+			Set sk As Integer = buf.Get(pBox[0])
 			pBox[0] = pBox[0] + 1
 			Set sln As Integer = GetUleb(buf, pBox)
 			outNames.Add(strs[nid])
@@ -567,6 +739,20 @@ Class Library {
 			outLines.Add(sln)
 		}
 		Return True
+	} As Static Boolean
+
+	LoadSymbolsFor (path As String, mode As String, outNames As Link As List As String, outKinds As Link As List As Integer, outLines As Link As List As Integer) {
+		Set archive As String = ArchiveOf(path)
+		Load(archive)
+		Set mk As String = ModeKey(path, mode)
+		If (Not ModeSymOff.Has(mk)) Return False
+		Return LoadSymbolsFromOff(ModeEntryArch[mk], ModeSymOff[mk], outNames, outKinds, outLines)
+	} As Static Boolean
+
+	LoadSymbols (path As String, outNames As Link As List As String, outKinds As Link As List As Integer, outLines As Link As List As Integer) {
+		If (LoadSymbolsFor(path, ActiveMemMode, outNames, outKinds, outLines)) Return True
+		If (Not EntrySymOff.Has(path)) Return False
+		Return LoadSymbolsFromOff(EntryArch[path], EntrySymOff[path], outNames, outKinds, outLines)
 	} As Static Boolean
 
 	HasMeta (path As String) {
@@ -608,7 +794,7 @@ Class Library {
 		If (Not IrFnIndex.Has(fnName)) Return False
 		Set fi As Integer = IrFnIndex[fnName]
 		Set aid As Integer = IrFnArch[fi]
-		Set buf As Link As List As Integer = BinPayloads[aid]
+		Set buf As Link As ByteArray = BinPayloads[aid]
 		Set strs As Link As List As String = BinStrings[aid]
 		outInfo.Clear()
 		outInfo.Add(IrFnParams[fi])
@@ -621,7 +807,7 @@ Class Library {
 		Set nIns As Integer = GetU32(buf, pBox[0])
 		pBox[0] = pBox[0] + 4
 		For (ii As Integer In Range(nIns)) {
-			Set oc As Integer = buf[pBox[0]]
+			Set oc As Integer = buf.Get(pBox[0])
 			pBox[0] = pBox[0] + 1
 			Set opS As String = ""
 			If (oc == 255) {
@@ -670,6 +856,21 @@ Class Library {
 		Return File.ReadText(path)
 	} As Static String
 
+	InvalidateDir (dir As String) {
+		Set nd As String = dir.Replace("\\", "/")
+		While (nd.EndsWith("/") And nd.Length() > 1) nd = nd.Substring(0, nd.Length() - 1)
+		If (Listing.Has("dir:" + nd)) { Set uRmD As Boolean = Listing.Remove("dir:" + nd) }
+		If (Listing.Has("dir:" + dir)) { Set uRmD2 As Boolean = Listing.Remove("dir:" + dir) }
+	} As Static
+
+	InvalidateArchive (archive As String) {
+		Set norm As String = archive.Replace("\\", "/")
+		If (Loaded.Has(norm)) { Set uRmL As Boolean = Loaded.Remove(norm) }
+		If (Loaded.Has(archive)) { Set uRmL2 As Boolean = Loaded.Remove(archive) }
+		Set sl As Integer = norm.LastIndexOf("/")
+		If (sl > 0) { InvalidateDir(norm.Substring(0, sl)) } Else If (sl == 0) { InvalidateDir("/") } Else { InvalidateDir(".") }
+	} As Static
+
 	LibrariesIn (dir As String) {
 		If (Listing.Has("dir:" + dir)) Return Listing["dir:" + dir]
 		Set found As String = ""
@@ -685,17 +886,32 @@ Class Library {
 		Return found
 	} As Static String
 
-	MatchArchive (archive As String, inner As String) {
+	CheckModeHit (archive As String, fullPath As String, mode As String) {
+		If (Not HasEntry(fullPath)) Return ""
+		If (Not SupportsMode(archive, mode)) {
+			Throw Error.Create("library '" + archive + "' was built for memory mode '" + SupportedModes(archive) + "' and does not support '" + mode + "'")
+		}
+		If (Not HasEntryFor(fullPath, mode)) {
+			Throw Error.Create("library '" + archive + "' has no '" + mode + "' variant for '" + fullPath.Substring(archive.Length() + 1) + "' (available: " + EntryModes(fullPath) + ")")
+		}
+		Return fullPath
+	} As Static String
+
+	MatchArchiveFor (archive As String, inner As String, mode As String) {
 		Set slash As Integer = inner.IndexOf("/", 0)
 		If (slash <= 0) Return ""
 		Set pfx As String = inner.Substring(0, slash)
 		Set rest As String = inner.Substring(slash + 1)
 		Set libName As String = Header(archive, "name")
-		If (libName != "" And pfx == libName And HasEntry(archive + "/" + rest)) Return archive + "/" + rest
+		If (libName != "" And pfx == libName) Return CheckModeHit(archive, archive + "/" + rest, mode)
 		Return ""
 	} As Static String
 
-	Find (dir As String, inner As String) {
+	MatchArchive (archive As String, inner As String) {
+		Return MatchArchiveFor(archive, inner, ActiveMemMode)
+	} As Static String
+
+	FindFor (dir As String, inner As String, mode As String) {
 		If (dir.EndsWith(".all") And File.Exists(dir)) {
 			Set okDirect As Boolean = True
 			Try {
@@ -703,7 +919,11 @@ Class Library {
 			} Catch (e As Error) {
 				okDirect = False
 			}
-			If (okDirect) Return MatchArchive(dir, inner)
+			If (okDirect) {
+				Set hitM As String = MatchArchiveFor(dir, inner, mode)
+				If (hitM != "") Return hitM
+				Return CheckModeHit(dir, dir + "/" + inner, mode)
+			}
 			Return ""
 		}
 		Set all As String = LibrariesIn(dir)
@@ -716,14 +936,18 @@ Class Library {
 				readable = False
 			}
 			If (readable) {
-				Set hit As String = MatchArchive(archive, inner)
+				Set hit As String = MatchArchiveFor(archive, inner, mode)
 				If (hit != "") Return hit
 			}
 		}
 		Return ""
 	} As Static String
 
-	FindAny (dir As String, inner As String) {
+	Find (dir As String, inner As String) {
+		Return FindFor(dir, inner, ActiveMemMode)
+	} As Static String
+
+	FindAnyFor (dir As String, inner As String, mode As String) {
 		If (dir.EndsWith(".all") And File.Exists(dir)) {
 			Set okD As Boolean = True
 			Try {
@@ -732,8 +956,9 @@ Class Library {
 				okD = False
 			}
 			If (okD) {
-				If (HasEntry(dir + "/" + inner)) Return dir + "/" + inner
-				Return MatchArchive(dir, inner)
+				Set hitD As String = CheckModeHit(dir, dir + "/" + inner, mode)
+				If (hitD != "") Return hitD
+				Return MatchArchiveFor(dir, inner, mode)
 			}
 			Return ""
 		}
@@ -747,11 +972,16 @@ Class Library {
 				okA = False
 			}
 			If (okA) {
-				If (HasEntry(archive + "/" + inner)) Return archive + "/" + inner
-				Set hitA As String = MatchArchive(archive, inner)
+				Set hitDirect As String = CheckModeHit(archive, archive + "/" + inner, mode)
+				If (hitDirect != "") Return hitDirect
+				Set hitA As String = MatchArchiveFor(archive, inner, mode)
 				If (hitA != "") Return hitA
 			}
 		}
 		Return ""
+	} As Static String
+
+	FindAny (dir As String, inner As String) {
+		Return FindAnyFor(dir, inner, ActiveMemMode)
 	} As Static String
 } As Static

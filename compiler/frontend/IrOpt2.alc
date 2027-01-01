@@ -1,0 +1,466 @@
+Use IrOp
+Use IrInst
+Use IrBlock
+Use IrFunc
+Use IrModule
+Use Bits
+
+Class IrOpt2 {
+	Set FastMode As Public Boolean = False
+
+	IsConst (kind As Link As List As Integer, reg As Integer) As Boolean {
+		Return reg >= 0 And reg < kind.Count() And kind[reg] == 1
+	}
+
+	TryFold (op As IrOp, a As Long, b As Long, out As Link As List As Long) As Boolean {
+		If (op == IrOp.Add) { out[0] = a + b
+			Return True }
+		If (op == IrOp.Sub) { out[0] = a - b
+			Return True }
+		If (op == IrOp.Mul) { out[0] = a * b
+			Return True }
+		Set minL As Long = -9223372036854775807L - 1L
+		If (op == IrOp.Div And b != 0L And Not (a == minL And b == -1L)) { out[0] = a / b
+			Return True }
+		If (op == IrOp.Mod And b != 0L) {
+			If (a == minL And b == -1L) { out[0] = 0L } Else { out[0] = a % b }
+			Return True
+		}
+		If (op == IrOp.And) { out[0] = Bits.And(a, b)
+			Return True }
+		If (op == IrOp.Or) { out[0] = Bits.Or(a, b)
+			Return True }
+		If (op == IrOp.Xor) { out[0] = Bits.Xor(a, b)
+			Return True }
+		If (op == IrOp.Shl And b >= 0L And b < 64L) { out[0] = Bits.ShiftLeft(a, b As Integer)
+			Return True }
+		If (op == IrOp.Shr And b >= 0L And b < 64L) { out[0] = Bits.ShiftRight(a, b As Integer)
+			Return True }
+		If (op == IrOp.Eq) { If (a == b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		If (op == IrOp.Ne) { If (a != b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		If (op == IrOp.Lt) { If (a < b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		If (op == IrOp.Le) { If (a <= b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		If (op == IrOp.Gt) { If (a > b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		If (op == IrOp.Ge) { If (a >= b) { out[0] = 1L } Else { out[0] = 0L }
+			Return True }
+		Return False
+	}
+
+	IsPow2 (v As Long) As Boolean { Return v > 1L And Bits.And(v, v - 1L) == 0L }
+
+	Log2Pos (v As Long) As Long {
+		Set k As Long = 0L
+		Set x As Long = v
+		While (x > 1L) {
+			x = Bits.ShiftRight(x, 1)
+			k += 1L
+		}
+		Return k
+	}
+
+	ResolveReg (aliasOf As Link As List As Integer, r As Integer) As Integer {
+		Set cur As Integer = r
+		Set guard As Integer = 0
+		While (cur >= 0 And cur < aliasOf.Count() And aliasOf[cur] >= 0 And guard < 16) {
+			cur = aliasOf[cur]
+			guard += 1
+		}
+		Return cur
+	}
+
+	ExprKey (inst As IrInst) As String {
+		Return inst.Op.Name() + "|" + inst.Src1 As String + "|" + inst.Src2 As String + "|" + inst.Imm As String + "|" + inst.Sym
+	}
+
+	OptimizeFunc (fn As Link As IrFunc) {
+		Set iter As Integer = 0
+		While (iter < 3) {
+			iter += 1
+			Set changed As Boolean = False
+			Set kind As List As Integer
+			Set cval As List As Long
+			Set aliasOf As List As Integer
+			For (ri As Integer In Range(fn.NextReg)) {
+				kind.Add(0)
+				cval.Add(0L)
+				aliasOf.Add(-1)
+			}
+			Set box As List As Long = [0L]
+			For (b As IrBlock In fn.Blocks) {
+				Set cse As Map As String And Integer
+				Set slotVal As Map As Long And Integer
+				For (inst As IrInst In b.Insts) {
+					If (inst.Src1 >= 0) inst.Src1 = ResolveReg(aliasOf, inst.Src1)
+					If (inst.Src2 >= 0) inst.Src2 = ResolveReg(aliasOf, inst.Src2)
+					For (ai As Integer In Range(inst.Args.Count())) {
+						inst.Args[ai] = ResolveReg(aliasOf, inst.Args[ai])
+					}
+
+					If (inst.Op == IrOp.StoreLocal And inst.Src1 >= 0) {
+						slotVal[inst.Imm] = inst.Src1
+					} Else If (inst.Op == IrOp.LoadLocal And inst.Dst >= 0) {
+						If (slotVal.Has(inst.Imm)) {
+							Set svR As Integer = ResolveReg(aliasOf, slotVal[inst.Imm])
+							inst.Op = IrOp.Copy
+							inst.Src1 = svR
+							inst.Src2 = -1
+							inst.Imm = 0L
+							inst.Sym = ""
+							aliasOf[inst.Dst] = svR
+							If (IsConst(kind, svR)) {
+								kind[inst.Dst] = 1
+								cval[inst.Dst] = cval[svR]
+							}
+							changed = True
+						} Else {
+							slotVal[inst.Imm] = inst.Dst
+						}
+					}
+
+					If (inst.Op == IrOp.Const And inst.Dst >= 0) {
+						kind[inst.Dst] = 1
+						cval[inst.Dst] = inst.Imm
+					} Else If (inst.Op == IrOp.Copy And inst.Dst >= 0 And inst.Src1 >= 0) {
+						aliasOf[inst.Dst] = inst.Src1
+						If (IsConst(kind, inst.Src1)) {
+							kind[inst.Dst] = 1
+							cval[inst.Dst] = cval[inst.Src1]
+						}
+					} Else If (inst.Op == IrOp.Neg And IsConst(kind, inst.Src1) And inst.Dst >= 0 And Not (inst.Dst < fn.RegTypes.Count() And fn.RegTypes[inst.Dst] == "Integer" And cval[inst.Src1] == -2147483648L)) {
+						inst.Op = IrOp.Const
+						inst.Imm = 0L - cval[inst.Src1]
+						inst.Src1 = -1
+						kind[inst.Dst] = 1
+						cval[inst.Dst] = inst.Imm
+						changed = True
+					} Else If (inst.Op == IrOp.Not And IsConst(kind, inst.Src1) And inst.Dst >= 0) {
+						inst.Op = IrOp.Const
+						If (cval[inst.Src1] == 0L) { inst.Imm = 1L } Else { inst.Imm = 0L }
+						inst.Src1 = -1
+						kind[inst.Dst] = 1
+						cval[inst.Dst] = inst.Imm
+						changed = True
+					} Else If (IsConst(kind, inst.Src1) And IsConst(kind, inst.Src2) And inst.Dst >= 0) {
+						Set foldOk As Boolean = TryFold(inst.Op, cval[inst.Src1], cval[inst.Src2], box)
+						If (foldOk And (inst.Op == IrOp.Add Or inst.Op == IrOp.Sub Or inst.Op == IrOp.Mul Or inst.Op == IrOp.Div) And inst.Dst < fn.RegTypes.Count() And fn.RegTypes[inst.Dst] == "Integer" And (box[0] < -2147483648L Or box[0] > 2147483647L)) foldOk = False
+						If (foldOk) {
+							inst.Op = IrOp.Const
+							inst.Imm = box[0]
+							inst.Src1 = -1
+							inst.Src2 = -1
+							kind[inst.Dst] = 1
+							cval[inst.Dst] = box[0]
+							changed = True
+						}
+					} Else If (IsConst(kind, inst.Src2) And inst.Dst >= 0) {
+						Set rval As Long = cval[inst.Src2]
+						If ((inst.Op == IrOp.Add Or inst.Op == IrOp.Sub Or inst.Op == IrOp.Or Or inst.Op == IrOp.Xor Or inst.Op == IrOp.Shl Or inst.Op == IrOp.Shr) And rval == 0L) {
+							inst.Op = IrOp.Copy
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If ((inst.Op == IrOp.Mul Or inst.Op == IrOp.Div) And rval == 1L) {
+							inst.Op = IrOp.Copy
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If (inst.Op == IrOp.And And rval == -1L) {
+							inst.Op = IrOp.Copy
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If ((inst.Op == IrOp.Mul Or inst.Op == IrOp.And) And rval == 0L) {
+							inst.Op = IrOp.Const
+							inst.Imm = 0L
+							inst.Src1 = -1
+							inst.Src2 = -1
+							kind[inst.Dst] = 1
+							cval[inst.Dst] = 0L
+							changed = True
+						} Else If (inst.Op == IrOp.Mul And IsPow2(rval) And (FastMode Or inst.Dst >= fn.RegTypes.Count() Or fn.RegTypes[inst.Dst] != "Integer")) {
+							inst.Op = IrOp.Shl
+							inst.Imm = Log2Pos(rval)
+							inst.Src2 = -1
+							changed = True
+						}
+					} Else If (IsConst(kind, inst.Src1) And inst.Dst >= 0) {
+						Set lval As Long = cval[inst.Src1]
+						If ((inst.Op == IrOp.Add Or inst.Op == IrOp.Or Or inst.Op == IrOp.Xor) And lval == 0L And inst.Src2 >= 0) {
+							inst.Op = IrOp.Copy
+							inst.Src1 = inst.Src2
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If (inst.Op == IrOp.Mul And lval == 1L And inst.Src2 >= 0) {
+							inst.Op = IrOp.Copy
+							inst.Src1 = inst.Src2
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If (inst.Op == IrOp.And And lval == -1L And inst.Src2 >= 0) {
+							inst.Op = IrOp.Copy
+							inst.Src1 = inst.Src2
+							inst.Src2 = -1
+							inst.Imm = 0L
+							aliasOf[inst.Dst] = inst.Src1
+							changed = True
+						} Else If ((inst.Op == IrOp.Mul Or inst.Op == IrOp.And) And lval == 0L) {
+							inst.Op = IrOp.Const
+							inst.Imm = 0L
+							inst.Src1 = -1
+							inst.Src2 = -1
+							kind[inst.Dst] = 1
+							cval[inst.Dst] = 0L
+							changed = True
+						} Else If (inst.Op == IrOp.Mul And IsPow2(lval) And inst.Src2 >= 0 And (FastMode Or inst.Dst >= fn.RegTypes.Count() Or fn.RegTypes[inst.Dst] != "Integer")) {
+							inst.Op = IrOp.Shl
+							inst.Src1 = inst.Src2
+							inst.Src2 = -1
+							inst.Imm = Log2Pos(lval)
+							changed = True
+						}
+					} Else If (inst.Src1 >= 0 And inst.Src1 == inst.Src2 And inst.Dst >= 0) {
+						If (inst.Op == IrOp.Sub Or inst.Op == IrOp.Xor) {
+							inst.Op = IrOp.Const
+							inst.Imm = 0L
+							inst.Src1 = -1
+							inst.Src2 = -1
+							kind[inst.Dst] = 1
+							cval[inst.Dst] = 0L
+							changed = True
+						}
+					}
+
+					If (inst.Dst >= 0 And inst.IsPure() And inst.Op != IrOp.Copy And inst.Op != IrOp.Const) {
+						Set ek As String = ExprKey(inst)
+						If (cse.Has(ek)) {
+							Set prevR As Integer = cse[ek]
+							inst.Op = IrOp.Copy
+							inst.Src1 = prevR
+							inst.Src2 = -1
+							inst.Imm = 0L
+							inst.Sym = ""
+							aliasOf[inst.Dst] = prevR
+							changed = True
+						} Else {
+							cse[ek] = inst.Dst
+						}
+					}
+				}
+			}
+
+			Set readSlot As Map As Long And Boolean
+			For (bD As IrBlock In fn.Blocks) {
+				For (iD As IrInst In bD.Insts) {
+					If (iD.Op == IrOp.LoadLocal) readSlot[iD.Imm] = True
+				}
+			}
+			For (bS As IrBlock In fn.Blocks) {
+				Set keptS As List As IrInst
+				For (iS As IrInst In bS.Insts) {
+					If (iS.Op == IrOp.StoreLocal And Not readSlot.Has(iS.Imm)) {
+						changed = True
+						Continue
+					}
+					keptS.Add(iS)
+				}
+				bS.Insts = keptS
+			}
+
+			Set used As List As Boolean
+			For (ui As Integer In Range(fn.NextReg)) used.Add(False)
+			For (b2 As IrBlock In fn.Blocks) {
+				For (i2 As IrInst In b2.Insts) {
+					If (i2.Src1 >= 0 And i2.Src1 < used.Count()) used[i2.Src1] = True
+					If (i2.Src2 >= 0 And i2.Src2 < used.Count()) used[i2.Src2] = True
+					For (ar As Integer In i2.Args) {
+						If (ar >= 0 And ar < used.Count()) used[ar] = True
+					}
+				}
+			}
+			For (b3 As IrBlock In fn.Blocks) {
+				Set kept As List As IrInst
+				For (i3 As IrInst In b3.Insts) {
+					Set canOvf32 As Boolean = Not FastMode And (i3.Op == IrOp.Add Or i3.Op == IrOp.Sub Or i3.Op == IrOp.Mul Or i3.Op == IrOp.Neg) And i3.Dst < fn.RegTypes.Count() And fn.RegTypes[i3.Dst] == "Integer"
+					If (i3.Dst >= 0 And i3.Dst < used.Count() And Not used[i3.Dst] And Not i3.HasSideEffect() And Not canOvf32) {
+						changed = True
+						Continue
+					}
+					kept.Add(i3)
+				}
+				b3.Insts = kept
+			}
+			If (Not changed) Break
+		}
+	}
+
+	FoldConstBranches (fn As Link As IrFunc) As Boolean {
+		Set kind As List As Integer
+		Set cval As List As Long
+		For (ri As Integer In Range(fn.NextReg)) {
+			kind.Add(0)
+			cval.Add(0L)
+		}
+		Set changed As Boolean = False
+		For (b As IrBlock In fn.Blocks) {
+			Set out As List As IrInst
+			For (inst As IrInst In b.Insts) {
+				If (inst.Op == IrOp.Const And inst.Dst >= 0 And inst.Dst < kind.Count()) {
+					kind[inst.Dst] = 1
+					cval[inst.Dst] = inst.Imm
+					out.Add(inst)
+				} Else If ((inst.Op == IrOp.BrZero Or inst.Op == IrOp.BrNonZero) And IsConst(kind, inst.Src1)) {
+					Set take As Boolean = False
+					If (inst.Op == IrOp.BrZero) { take = cval[inst.Src1] == 0L } Else { take = cval[inst.Src1] != 0L }
+					changed = True
+					If (take) {
+						Set j As IrInst
+						j.Op = IrOp.Jmp
+						j.Sym = inst.Sym
+						j.Line = inst.Line
+						j.FileId = inst.FileId
+						out.Add(j)
+						Break
+					}
+				} Else {
+					out.Add(inst)
+				}
+			}
+			b.Insts = out
+		}
+		Return changed
+	}
+
+	PruneUnreachableBlocks (fn As Link As IrFunc) As Boolean {
+		If (fn.Blocks.Count() <= 1) Return False
+		Set hasTry As Boolean = False
+		For (bt As IrBlock In fn.Blocks) {
+			For (it As IrInst In bt.Insts) {
+				If (it.Op == IrOp.TryBegin Or it.Op == IrOp.TryEnd Or it.Op == IrOp.Catch) hasTry = True
+			}
+		}
+		If (hasTry) Return False
+		Set lblIdx As Map As String And Integer
+		For (bi As Integer In Range(fn.Blocks.Count())) lblIdx[fn.Blocks[bi].Label] = bi
+		Set reach As List As Boolean
+		For (bi2 As Integer In Range(fn.Blocks.Count())) reach.Add(False)
+		Set q As List As Integer = [0]
+		reach[0] = True
+		Set head As Integer = 0
+		While (head < q.Count()) {
+			Set cur As Integer = q[head]
+			head += 1
+			Set blk As IrBlock = fn.Blocks[cur]
+			Set falls As Boolean = True
+			Set cleanInsts As List As IrInst
+			For (ins As IrInst In blk.Insts) {
+				cleanInsts.Add(ins)
+				If (ins.Op == IrOp.Jmp) {
+					If (lblIdx.Has(ins.Sym)) {
+						Set t1 As Integer = lblIdx[ins.Sym]
+						If (Not reach[t1]) { reach[t1] = True
+							q.Add(t1) }
+					}
+					falls = False
+					Break
+				} Else If (ins.Op == IrOp.BrZero Or ins.Op == IrOp.BrNonZero) {
+					If (lblIdx.Has(ins.Sym)) {
+						Set t2 As Integer = lblIdx[ins.Sym]
+						If (Not reach[t2]) { reach[t2] = True
+							q.Add(t2) }
+					}
+				} Else If (ins.Op == IrOp.Ret Or ins.Op == IrOp.Throw) {
+					falls = False
+					Break
+				}
+			}
+			blk.Insts = cleanInsts
+			If (falls And cur + 1 < fn.Blocks.Count() And Not reach[cur + 1]) {
+				reach[cur + 1] = True
+				q.Add(cur + 1)
+			}
+		}
+		Set kept As List As IrBlock
+		Set dropped As Boolean = False
+		For (bi3 As Integer In Range(fn.Blocks.Count())) {
+			If (reach[bi3]) {
+				kept.Add(fn.Blocks[bi3])
+			} Else {
+				dropped = True
+			}
+		}
+		If (dropped) fn.Blocks = kept
+		Return dropped
+	}
+
+	PromoteSingleDefEntrySlots (fn As Link As IrFunc) As Boolean {
+		If (fn.Blocks.Count() == 0 Or fn.NextSlot <= fn.ParamNames.Count()) Return False
+		For (bt As IrBlock In fn.Blocks) {
+			For (it As IrInst In bt.Insts) {
+				If (it.Op == IrOp.TryBegin Or it.Op == IrOp.TryEnd Or it.Op == IrOp.Catch) Return False
+			}
+		}
+		Set nParams As Integer = fn.ParamNames.Count()
+		Set nSlots As Integer = fn.NextSlot
+		Set defCnt As List As Integer
+		Set defBlk As List As Integer
+		Set defSrc As List As Integer
+		For (s As Integer In Range(nSlots)) {
+			defCnt.Add(0)
+			defBlk.Add(-1)
+			defSrc.Add(-1)
+		}
+		For (bi As Integer In Range(fn.Blocks.Count())) {
+			For (ins As IrInst In fn.Blocks[bi].Insts) {
+				If (ins.Op == IrOp.StoreLocal) {
+					Set sl As Integer = ins.Imm As Integer
+					If (sl >= nParams And sl < nSlots) {
+						defCnt[sl] = defCnt[sl] + 1
+						defBlk[sl] = bi
+						defSrc[sl] = ins.Src1
+					}
+				}
+			}
+		}
+		Set changed As Boolean = False
+		For (bi2 As Integer In Range(fn.Blocks.Count())) {
+			For (ins2 As IrInst In fn.Blocks[bi2].Insts) {
+				If (ins2.Op == IrOp.LoadLocal) {
+					Set sl2 As Integer = ins2.Imm As Integer
+					If (sl2 >= nParams And sl2 < nSlots And defCnt[sl2] == 1 And defBlk[sl2] == 0 And defSrc[sl2] >= 0) {
+						ins2.Op = IrOp.Copy
+						ins2.Src1 = defSrc[sl2]
+						ins2.Src2 = -1
+						ins2.Imm = 0L
+						ins2.Sym = ""
+						changed = True
+					}
+				}
+			}
+		}
+		Return changed
+	}
+
+	Run (mod As Link As IrModule) {
+		For (f As IrFunc In mod.Funcs) {
+			OptimizeFunc(f)
+			If (FoldConstBranches(f)) {
+				Set uP As Boolean = PruneUnreachableBlocks(f)
+			}
+			If (PromoteSingleDefEntrySlots(f)) {
+				OptimizeFunc(f)
+			}
+			Set uP2 As Boolean = PruneUnreachableBlocks(f)
+		}
+	}
+} As Static

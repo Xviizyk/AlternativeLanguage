@@ -1,0 +1,5 @@
+Use P1Animal
+
+Class P1Dog By P1Animal {
+	Set Bark As Public Integer = 2
+}

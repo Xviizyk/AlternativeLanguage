@@ -1,0 +1,354 @@
+Use Socket
+Use TlsSocket
+Use Text
+Use StringBuilder
+Use ByteData
+Use Memory
+Use HttpResponse
+Use Json
+
+Class HttpClient {
+	ParseHex (s As String) As Static Integer {
+		Set t As String = s.Trim().ToLower()
+		Set semi As Integer = t.IndexOf(";", 0)
+		If (semi >= 0) t = t.Substring(0, semi).Trim()
+		Set v As Integer = 0
+		For (i As Integer In Range(t.Length())) {
+			Set c As Integer = t.Code(i)
+			If (c >= 48 And c <= 57) {
+				v = v * 16 + (c - 48)
+			} Else If (c >= 97 And c <= 102) {
+				v = v * 16 + (c - 87)
+			} Else {
+				Break
+			}
+		}
+		Return v
+	}
+
+	DecodeChunked (raw As String) As Static String {
+		Set sb As StringBuilder
+		Set pos As Integer = 0
+		Set n As Integer = raw.Length()
+		While (pos < n) {
+			Set eol As Integer = raw.IndexOf("\r\n", pos)
+			If (eol < 0) Break
+			Set sz As Integer = ParseHex(raw.Substring(pos, eol - pos))
+			pos = eol + 2
+			If (sz <= 0) Break
+			If (pos + sz > n) {
+				sb.Append(raw.Substring(pos, n - pos))
+				Break
+			}
+			sb.Append(raw.Substring(pos, sz))
+			pos += sz + 2
+		}
+		Return sb.ToText()
+	}
+
+	ParseUrl (url As String, outParts As Link As List As String) As Static Boolean {
+		outParts.Clear()
+		Set scheme As String = "http"
+		Set rest As String = url.Trim()
+		Set hash As Integer = rest.IndexOf("#", 0)
+		If (hash >= 0) rest = rest.Substring(0, hash)
+		If (rest.StartsWith("https://")) {
+			scheme = "https"
+			rest = rest.Substring(8)
+		} Else If (rest.StartsWith("http://")) {
+			scheme = "http"
+			rest = rest.Substring(7)
+		} Else {
+			Return False
+		}
+		Set path As String = "/"
+		Set sl As Integer = rest.IndexOf("/", 0)
+		Set qm As Integer = rest.IndexOf("?", 0)
+		Set hostPort As String = rest
+		If (sl >= 0 And (qm < 0 Or sl < qm)) {
+			hostPort = rest.Substring(0, sl)
+			path = rest.Substring(sl)
+		} Else If (qm >= 0) {
+			hostPort = rest.Substring(0, qm)
+			path = "/" + rest.Substring(qm)
+		}
+		Set port As String = "80"
+		If (scheme == "https") port = "443"
+		Set host As String = hostPort
+		If (hostPort.StartsWith("[")) {
+			Set rb As Integer = hostPort.IndexOf("]", 0)
+			If (rb < 0) Return False
+			host = hostPort.Substring(1, rb - 1)
+			If (rb + 2 <= hostPort.Length() And hostPort.Get(rb + 1) == ":") port = hostPort.Substring(rb + 2)
+		} Else {
+			Set col As Integer = hostPort.LastIndexOf(":")
+			If (col > 0) {
+				host = hostPort.Substring(0, col)
+				port = hostPort.Substring(col + 1)
+			}
+		}
+		If (host == "" Or Not Text.IsDigits(port)) Return False
+		outParts.Add(scheme)
+		outParts.Add(host)
+		outParts.Add(port)
+		outParts.Add(path)
+		Return True
+	}
+
+	DecodeChunkedBytes (raw As Link As ByteData, startOff As Integer) As Static ByteData {
+		Set out As ByteData
+		Set pos As Integer = startOff
+		Set n As Integer = raw.Count()
+		While (pos < n) {
+			Set eol As Integer = raw.IndexOfAscii("\r\n", pos)
+			Set eolLen As Integer = 2
+			If (eol < 0) {
+				eol = raw.IndexOfAscii("\n", pos)
+				eolLen = 1
+			}
+			If (eol < 0) Break
+			Set sz As Integer = ParseHex(raw.ToUtf8String(pos, eol - pos))
+			pos = eol + eolLen
+			If (sz <= 0) Break
+			If (pos + sz > n) {
+				out.AppendPtr(raw.Ptr() + (pos As Long), n - pos)
+				Break
+			}
+			out.AppendPtr(raw.Ptr() + (pos As Long), sz)
+			pos += sz
+			If (pos + 2 <= n And raw.Get(pos) == 13 And raw.Get(pos + 1) == 10) {
+				pos += 2
+			} Else If (pos < n And raw.Get(pos) == 10) {
+				pos += 1
+			}
+		}
+		Return out
+	}
+
+	ParseResponseBytes (raw As Link As ByteData) As Static HttpResponse {
+		Set resp As HttpResponse
+		Set sepLen As Integer = 4
+		Set splitAt As Integer = raw.IndexOfAscii("\r\n\r\n", 0)
+		If (splitAt < 0) {
+			splitAt = raw.IndexOfAscii("\n\n", 0)
+			sepLen = 2
+		}
+		If (splitAt < 0) Throw Error.Create("HttpClient: malformed HTTP response")
+		Set head As String = raw.ToUtf8String(0, splitAt).Replace("\r\n", "\n")
+		Set bodyOff As Integer = splitAt + sepLen
+		Set lines As List As String = head.Split("\n")
+		If (lines.Count() == 0) Throw Error.Create("HttpClient: empty status line")
+		Set sl As String = lines[0].Trim()
+		Set sp1 As Integer = sl.IndexOf(" ", 0)
+		If (sp1 < 0) Throw Error.Create("HttpClient: bad status line: " + sl)
+		Set rest As String = sl.Substring(sp1 + 1).Trim()
+		Set sp2 As Integer = rest.IndexOf(" ", 0)
+		If (sp2 > 0) {
+			resp.Status = rest.Substring(0, sp2) As Integer
+			resp.Reason = rest.Substring(sp2 + 1).Trim()
+		} Else {
+			resp.Status = rest As Integer
+		}
+		For (i As Integer In Range(1, lines.Count())) {
+			Set hl As String = lines[i]
+			Set c As Integer = hl.IndexOf(":", 0)
+			If (c > 0) {
+				resp.Headers.Put(hl.Substring(0, c).Trim().ToLower(), hl.Substring(c + 1).Trim())
+			}
+		}
+		If (resp.Header("transfer-encoding").ToLower().Contains("chunked")) {
+			Set dec As ByteData = DecodeChunkedBytes(raw, bodyOff)
+			resp.Body = dec.ToUtf8String()
+			dec.Free()
+		} Else {
+			Set rem As Integer = raw.Count() - bodyOff
+			If (resp.Headers.Has("content-length")) {
+				Try {
+					Set clen As Integer = resp.Header("content-length") As Integer
+					If (clen >= 0 And clen < rem) rem = clen
+				} Catch (e As Error) {
+				}
+			}
+			resp.Body = raw.ToUtf8String(bodyOff, rem)
+		}
+		Return resp
+	}
+
+	ParseResponse (raw As String) As Static HttpResponse {
+		Set resp As HttpResponse
+		Set sepLen As Integer = 4
+		Set splitAt As Integer = raw.IndexOf("\r\n\r\n", 0)
+		If (splitAt < 0) {
+			splitAt = raw.IndexOf("\n\n", 0)
+			sepLen = 2
+		}
+		If (splitAt < 0) Throw Error.Create("HttpClient: malformed HTTP response")
+		Set head As String = raw.Substring(0, splitAt).Replace("\r\n", "\n")
+		Set body As String = raw.Substring(splitAt + sepLen)
+		Set lines As List As String = head.Split("\n")
+		If (lines.Count() == 0) Throw Error.Create("HttpClient: empty status line")
+		Set sl As String = lines[0].Trim()
+		Set sp1 As Integer = sl.IndexOf(" ", 0)
+		If (sp1 < 0) Throw Error.Create("HttpClient: bad status line: " + sl)
+		Set rest As String = sl.Substring(sp1 + 1).Trim()
+		Set sp2 As Integer = rest.IndexOf(" ", 0)
+		If (sp2 > 0) {
+			resp.Status = rest.Substring(0, sp2) As Integer
+			resp.Reason = rest.Substring(sp2 + 1).Trim()
+		} Else {
+			resp.Status = rest As Integer
+		}
+		For (i As Integer In Range(1, lines.Count())) {
+			Set hl As String = lines[i]
+			Set c As Integer = hl.IndexOf(":", 0)
+			If (c > 0) {
+				resp.Headers.Put(hl.Substring(0, c).Trim().ToLower(), hl.Substring(c + 1).Trim())
+			}
+		}
+		If (resp.Header("transfer-encoding").ToLower().Contains("chunked")) {
+			resp.Body = DecodeChunked(body)
+		} Else {
+			resp.Body = body
+		}
+		Return resp
+	}
+
+	Request (method As String, url As String, headers As Link As Map As String And String, body As String = "", timeoutMs As Integer = 10000, verifyTls As Boolean = True, maxRedirects As Integer = 5) As Static HttpResponse {
+		Set curUrl As String = url
+		Set curMethod As String = method.ToUpper()
+		Set curBody As String = body
+		Set curHeaders As Map As String And String
+		For (hk0 As String In headers.Keys()) curHeaders.Put(hk0, headers.Get(hk0))
+		Set hops As Integer = 0
+		While (hops <= maxRedirects) {
+			Set parts As List As String
+			If (Not ParseUrl(curUrl, parts)) Throw Error.Create("HttpClient: invalid URL: " + curUrl)
+			Set scheme As String = parts[0]
+			Set host As String = parts[1]
+			Set port As Integer = parts[2] As Integer
+			Set path As String = parts[3]
+
+			Set reqSb As StringBuilder
+			reqSb.Append(curMethod + " " + path + " HTTP/1.1\r\n")
+			Set hasHostH As Boolean = False
+			Set hasUaH As Boolean = False
+			Set hasConnH As Boolean = False
+			Set hasClenH As Boolean = False
+			For (chkH As String In curHeaders.Keys()) {
+				Set chkLow As String = chkH.ToLower()
+				If (chkLow == "host") hasHostH = True
+				If (chkLow == "user-agent") hasUaH = True
+				If (chkLow == "connection") hasConnH = True
+				If (chkLow == "content-length") hasClenH = True
+			}
+			If (Not hasHostH) {
+				Set hostHdr As String = host
+				If (hostHdr.Contains(":") And Not hostHdr.StartsWith("[")) hostHdr = "[" + hostHdr + "]"
+				If ((scheme == "http" And port != 80) Or (scheme == "https" And port != 443)) hostHdr = hostHdr + ":" + port As String
+				reqSb.Append("Host: " + hostHdr + "\r\n")
+			}
+			If (Not hasUaH) reqSb.Append("User-Agent: AL-HttpClient/2.0\r\n")
+			If (Not hasConnH) reqSb.Append("Connection: close\r\n")
+			For (hk As String In curHeaders.Keys()) {
+				reqSb.Append(hk + ": " + curHeaders.Get(hk) + "\r\n")
+			}
+			If (Not hasClenH And (curBody != "" Or curMethod == "POST" Or curMethod == "PUT")) {
+				reqSb.Append("Content-Length: " + Text.Utf8Length(curBody) As String + "\r\n")
+			}
+			reqSb.Append("\r\n")
+			If (curBody != "") reqSb.Append(curBody)
+			Set reqText As String = reqSb.ToText()
+
+			Set respRaw As ByteData
+			Set tmpBuf As Long = Memory.HeapAlloc(8192L)
+			Set resp As HttpResponse
+			Try {
+				If (scheme == "https") {
+					Set tls As TlsSocket = TlsSocket.Connect(host, port, verifyTls, timeoutMs)
+					Try {
+						Set uOkT As Boolean = tls.SendAllText(reqText)
+						While (True) {
+							Set nrT As Integer = tls.RecvPtr(tmpBuf, 8192)
+							If (nrT <= 0) Break
+							respRaw.AppendPtr(tmpBuf, nrT)
+						}
+					} Finally {
+						tls.Shutdown()
+					}
+				} Else {
+					Set sock As Socket = Socket.TcpConnect(host, port, False, timeoutMs)
+					Try {
+						If (timeoutMs > 0) {
+							Set uR As Boolean = sock.SetRecvTimeout(timeoutMs)
+							Set uS As Boolean = sock.SetSendTimeout(timeoutMs)
+						}
+						Set uOkS As Boolean = sock.SendAllText(reqText)
+						While (True) {
+							Set nrS As Integer = sock.RecvPtr(tmpBuf, 8192)
+							If (nrS <= 0) Break
+							respRaw.AppendPtr(tmpBuf, nrS)
+						}
+					} Finally {
+						sock.Shutdown()
+					}
+				}
+				resp = ParseResponseBytes(respRaw)
+			} Finally {
+				Memory.HeapFree(tmpBuf)
+				respRaw.Free()
+			}
+			If ((resp.Status == 301 Or resp.Status == 302 Or resp.Status == 303 Or resp.Status == 307 Or resp.Status == 308) And resp.Header("location") != "" And hops < maxRedirects) {
+				Set loc As String = resp.Header("location")
+				If (loc.StartsWith("//")) {
+					curUrl = scheme + ":" + loc
+				} Else If (loc.StartsWith("/")) {
+					Set rHost As String = host
+					If (rHost.Contains(":") And Not rHost.StartsWith("[")) rHost = "[" + rHost + "]"
+					curUrl = scheme + "://" + rHost + ":" + port As String + loc
+				} Else {
+					curUrl = loc
+				}
+				Set nextParts As List As String
+				If (ParseUrl(curUrl, nextParts)) {
+					If (nextParts[1].ToLower() != host.ToLower() Or nextParts[0].ToLower() != scheme.ToLower()) {
+						Set filteredH As Map As String And String
+						For (fk As String In curHeaders.Keys()) {
+							Set fl As String = fk.ToLower()
+							If (fl != "authorization" And fl != "cookie") filteredH.Put(fk, curHeaders.Get(fk))
+						}
+						curHeaders = filteredH
+					}
+				}
+				If (resp.Status == 303) {
+					curMethod = "GET"
+					curBody = ""
+					Set noBodyH As Map As String And String
+					For (nbk As String In curHeaders.Keys()) {
+						Set nbl As String = nbk.ToLower()
+						If (nbl != "content-type" And nbl != "content-length") noBodyH.Put(nbk, curHeaders.Get(nbk))
+					}
+					curHeaders = noBodyH
+				}
+				hops += 1
+				Continue
+			}
+			Return resp
+		}
+		Throw Error.Create("HttpClient: too many redirects")
+	}
+
+	Get (url As String, timeoutMs As Integer = 10000) As Static HttpResponse {
+		Set hdrs As Map As String And String
+		Return Request("GET", url, hdrs, "", timeoutMs, True, 5)
+	}
+
+	Post (url As String, body As String, contentType As String = "application/json", timeoutMs As Integer = 10000) As Static HttpResponse {
+		Set hdrs As Map As String And String
+		hdrs.Put("Content-Type", contentType)
+		Return Request("POST", url, hdrs, body, timeoutMs, True, 5)
+	}
+
+	PostJson (url As String, json As Link As Json, timeoutMs As Integer = 10000) As Static HttpResponse {
+		Return Post(url, json.Stringify(False), "application/json; charset=utf-8", timeoutMs)
+	}
+} As Static

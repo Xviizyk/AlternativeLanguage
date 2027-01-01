@@ -1,0 +1,224 @@
+Use AstKind
+Use AstNode
+Use Text
+
+Class AstGen {
+	SubstType (t As String, params As Link As List As String, args As Link As List As String) As Static String {
+		If (t == "") Return ""
+		Set r As String = ""
+		Set first As Boolean = True
+		For (tok As String In t.Split(" ")) {
+			Set w As String = tok
+			For (i As Integer In Range(params.Count())) {
+				If (tok == params[i]) w = args[i]
+			}
+			If (Not first) r = r + " "
+			r = r + w
+			first = False
+		}
+		Return r
+	}
+
+	CloneNode (n As AstNode, params As Link As List As String, args As Link As List As String) As Static AstNode {
+		Set c As AstNode = AstNode.Make(n.Kind, n.Line, n.Col)
+		c.EndLine = n.EndLine
+		c.Name = n.Name
+		c.TypeName = SubstType(n.TypeName, params, args)
+		c.Op = n.Op
+		c.Mods = n.Mods
+		c.SVal = n.SVal
+		c.SVal2 = SubstType(n.SVal2, params, args)
+		For (it As String In n.Items) c.Items.Add(SubstType(it, params, args))
+		For (ta As String In n.TypeArgs) c.TypeArgs.Add(ta)
+		If (n.Cond IsNot Null) c.Cond = CloneNode(n.Cond As NotMaybe, params, args)
+		If (n.InitExpr IsNot Null) c.InitExpr = CloneNode(n.InitExpr As NotMaybe, params, args)
+		If (n.Left IsNot Null) c.Left = CloneNode(n.Left As NotMaybe, params, args)
+		If (n.Right IsNot Null) c.Right = CloneNode(n.Right As NotMaybe, params, args)
+		For (p As AstNode In n.Params) c.Params.Add(CloneNode(p, params, args))
+		For (ch As AstNode In n.Children) c.Children.Add(CloneNode(ch, params, args))
+		Return c
+	}
+
+	Mangle (baseName As String, typeArgs As Link As List As String) As Static String {
+		Set r As String = baseName
+		For (ta As String In typeArgs) {
+			r = r + "_" + ta.Replace(" ", "_").Replace("/", "_")
+		}
+		Return r
+	}
+
+	InstantiateClass (tmpl As AstNode, typeArgs As List As String) As Static AstNode {
+		If (tmpl.TypeArgs.Count() != typeArgs.Count()) {
+			Throw Error.Create(tmpl.Name + " needs " + tmpl.TypeArgs.Count() As String + " type arguments")
+		}
+		Set inst As AstNode = CloneNode(tmpl, tmpl.TypeArgs, typeArgs)
+		inst.Name = Mangle(tmpl.Name, typeArgs)
+		inst.TypeArgs.Clear()
+		Return inst
+	}
+
+	InstantiateMethod (md As AstNode, typeArgs As List As String) As Static AstNode {
+		If (md.TypeArgs.Count() != typeArgs.Count()) {
+			Throw Error.Create("AstGen: " + md.Name + " expects " + md.TypeArgs.Count() As String + " type args")
+		}
+		Set inst As AstNode = CloneNode(md, md.TypeArgs, typeArgs)
+		inst.Name = Mangle(md.Name, typeArgs)
+		inst.TypeArgs.Clear()
+		Return inst
+	}
+
+	StripType (t As String) As Static String {
+		Set r As String = t
+		While (r.StartsWith("Maybe ") Or r.StartsWith("Link ")) {
+			If (r.StartsWith("Maybe ")) {
+				r = r.Substring(6)
+			} Else {
+				r = r.Substring(5)
+			}
+		}
+		Return r
+	}
+
+	SplitTopAnd (s As String) As Static List As String {
+		Set parts As List As String
+		If (s == "") Return parts
+		Set toks As List As String = s.Split(" ")
+		Set cur As String = ""
+		Set needAnd As Integer = 0
+		Set inFuncArgs As Integer = 0
+		Set ti As Integer = 0
+		While (ti < toks.Count()) {
+			Set tk As String = toks[ti]
+			If (tk == "And" And needAnd == 0 And inFuncArgs == 0) {
+				If (cur != "") parts.Add(cur)
+				cur = ""
+				ti += 1
+				Continue
+			}
+			If (tk == "And" And needAnd > 0 And inFuncArgs == 0) {
+				needAnd -= 1
+			} Else If (tk == "To" And inFuncArgs > 0) {
+				inFuncArgs -= 1
+			}
+			If (tk == "Map" And ti + 1 < toks.Count() And toks[ti + 1] == "As") needAnd += 1
+			If (tk == "Func" And ti + 1 < toks.Count() And toks[ti + 1] == "As") inFuncArgs += 1
+			If (cur == "") { cur = tk } Else { cur = cur + " " + tk }
+			ti += 1
+		}
+		If (cur != "") parts.Add(cur)
+		Return parts
+	}
+
+	IsMapType (t As String) As Static Boolean {
+		Return StripType(t).StartsWith("Map As ")
+	}
+
+	MapKeyOf (t As String) As Static String {
+		Set b As String = StripType(t)
+		If (Not b.StartsWith("Map As ")) Return ""
+		Set parts As List As String = SplitTopAnd(b.Substring(7))
+		If (parts.Count() < 1) Return ""
+		Return parts[0]
+	}
+
+	MapValOf (t As String) As Static String {
+		Set b As String = StripType(t)
+		If (Not b.StartsWith("Map As ")) Return ""
+		Set parts As List As String = SplitTopAnd(b.Substring(7))
+		If (parts.Count() < 2) Return ""
+		Return parts[1]
+	}
+
+	NormFuncParts (t As String, outParams As Link As List As String) As Static String {
+		outParams.Clear()
+		Set b As String = StripType(t)
+		If (Not b.StartsWith("Func")) Return "Void"
+		Set toks As List As String = b.Split(" ")
+		If (toks.Count() <= 1) Return "Void"
+		Set ti As Integer = 1
+		If (toks[ti] == "As") {
+			ti += 1
+			Set pCur As String = ""
+			Set needAnd As Integer = 0
+			Set inFuncArgs As Integer = 0
+			While (ti < toks.Count()) {
+				Set tk As String = toks[ti]
+				If (tk == "To" And needAnd == 0 And inFuncArgs == 0) Break
+				If (tk == "And" And needAnd == 0 And inFuncArgs == 0) {
+					If (pCur != "") outParams.Add(StripType(pCur))
+					pCur = ""
+					ti += 1
+					Continue
+				}
+				If (tk == "And" And needAnd > 0 And inFuncArgs == 0) {
+					needAnd -= 1
+				} Else If (tk == "To" And inFuncArgs > 0) {
+					inFuncArgs -= 1
+				}
+				If (tk == "Map" And ti + 1 < toks.Count() And toks[ti + 1] == "As") needAnd += 1
+				If (tk == "Func" And ti + 1 < toks.Count() And toks[ti + 1] == "As") inFuncArgs += 1
+				If (pCur == "") { pCur = tk } Else { pCur = pCur + " " + tk }
+				ti += 1
+			}
+			If (pCur != "") outParams.Add(StripType(pCur))
+		}
+		If (ti < toks.Count() And toks[ti] == "To") {
+			Set rParts As List As String
+			For (ri As Integer In Range(ti + 1, toks.Count())) rParts.Add(toks[ri])
+			If (rParts.Count() > 0) Return StripType(Text.Join(rParts, " "))
+		}
+		Return "Void"
+	}
+
+	FuncTypesCompatible (actual As String, expected As String) As Static Boolean {
+		Set aPs As List As String
+		Set ePs As List As String
+		Set aRet As String = NormFuncParts(actual, aPs)
+		Set eRet As String = NormFuncParts(expected, ePs)
+		If (aPs.Count() != ePs.Count()) Return False
+		For (i As Integer In Range(aPs.Count())) {
+			If (aPs[i] != ePs[i]) Return False
+		}
+		Return aRet == eRet
+	}
+
+	UnifyType (pat As String, act As String, gp As Link As List As String, bound As Link As List As String) As Static Boolean {
+		Set pb As String = StripType(pat)
+		Set ab As String = StripType(act)
+		If (ab == "" Or ab == "Unknown" Or ab == "Null") Return True
+		For (gi As Integer In Range(gp.Count())) {
+			If (pb == gp[gi]) {
+				If (bound[gi] == "") {
+					bound[gi] = ab
+					Return True
+				}
+				Return bound[gi] == ab
+			}
+		}
+		If (pb.StartsWith("List As ")) {
+			If (ab == "List") Return True
+			If (ab.StartsWith("List As ")) Return UnifyType(pb.Substring(8), ab.Substring(8), gp, bound)
+			Return False
+		}
+		If (IsMapType(pb)) {
+			If (ab == "Map") Return True
+			If (IsMapType(ab)) {
+				Return UnifyType(MapKeyOf(pb), MapKeyOf(ab), gp, bound) And UnifyType(MapValOf(pb), MapValOf(ab), gp, bound)
+			}
+			Return False
+		}
+		If (pb.StartsWith("Func") And ab.StartsWith("Func")) {
+			Set pPs As List As String
+			Set aPs As List As String
+			Set pRet As String = NormFuncParts(pb, pPs)
+			Set aRet As String = NormFuncParts(ab, aPs)
+			If (pPs.Count() != aPs.Count()) Return False
+			For (fi As Integer In Range(pPs.Count())) {
+				If (Not UnifyType(pPs[fi], aPs[fi], gp, bound)) Return False
+			}
+			If (pRet != "Void" Or aRet != "Void") Return UnifyType(pRet, aRet, gp, bound)
+			Return True
+		}
+		Return True
+	}
+} As Static

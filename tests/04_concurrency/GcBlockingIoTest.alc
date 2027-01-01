@@ -1,0 +1,49 @@
+# @expect pass #
+# @modes gc #
+# @flags default #
+# @timeout 20 #
+# @tags regression,concurrency,memory,phase3 #
+Use Assert
+Use Thread
+Use Mutex
+Use CondVar
+Use Memory
+Use Terminal
+
+Class GcBlockingIoTest {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+		Set mu As Mutex
+		Set cv As CondVar
+		Set stop As Boolean = False
+		Set tWait As Thread = Thread.Spawn(Lambda () {
+			mu.Lock()
+			While (Not stop) cv.Wait(mu, 5000)
+			mu.Unlock()
+		})
+		Set tPrint As Thread = Thread.Spawn(Lambda () {
+			For (i As Integer In Range(20)) {
+				Terminal.Out("")
+				Thread.Sleep(5)
+			}
+		})
+		Thread.Sleep(20)
+		Set c0 As Long = Memory.Collections()
+		For (k As Integer In Range(5)) {
+			Set junk As List As Integer = [k, k + 1, k + 2, k + 3]
+			Memory.Collect()
+		}
+		Set c1 As Long = Memory.Collections()
+		mu.Lock()
+		stop = True
+		cv.Broadcast()
+		mu.Unlock()
+		tWait.Join()
+		tPrint.Join()
+		Assert.True(c1 >= c0 + 5L, "GC collected while worker blocked on CondVar/Sleep/Print")
+		Assert.Done()
+	}
+}

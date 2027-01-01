@@ -1,0 +1,107 @@
+# @expect pass #
+# @modes own #
+# @flags default,--fast #
+# @tags regression,memory,phase3 #
+Use Assert
+Use Memory
+Use Vec3F
+Use Mat4F
+Use OwnIface
+Use OwnBase
+Use OwnDerived
+Use OwnHolder
+
+Class OwnPhase3Test {
+	Set StaticData As Static List As Integer
+
+	TestPolymorphicDrop () As Static {
+		For (i As Integer In Range(100)) {
+			Set d As OwnDerived
+			d.BaseData.Add(i)
+			d.Extra.Add(i + 1)
+			Set b As OwnBase = d
+			Assert.Eq(b.Kind(), 2, "poly kind")
+		}
+		For (j As Integer In Range(100)) {
+			Set d2 As OwnDerived
+			d2.Extra.Add(j)
+			Set iface As OwnIface = d2
+			Assert.Eq(iface.Tag(), 1, "iface tag")
+		}
+	}
+
+	TestOverwrites () As Static {
+		Set h As OwnHolder
+		For (i As Integer In Range(50)) {
+			h.Data = [i, i + 1]
+			StaticData = [i, i + 2]
+		}
+		Set matrix As List As List As Integer = [[1]]
+		For (j As Integer In Range(50)) {
+			matrix[0] = [j, j + 1, j + 2]
+		}
+		Set mp As Map As String And List As Integer
+		For (k As Integer In Range(50)) {
+			mp["k"] = [k, k + 1]
+		}
+		mp.Clear()
+	}
+
+	MakeAdder (k As Integer) As Static Func As Integer To Integer {
+		Return Lambda (x As Integer) As Integer { Return k + x }
+	}
+
+	TestClosures () As Static {
+		Set total As Integer = 0
+		For (i As Integer In Range(50)) {
+			Set fn As Func As Integer To Integer = MakeAdder(i)
+			total += fn(2)
+		}
+		Assert.Eq(total, 1325, "closure loop sum")
+	}
+
+	TestStructsAndMaybe () As Static {
+		Set v As Vec3F = Vec3F.Make(1.0F, 2.0F, 3.0F)
+		For (i As Integer In Range(100)) {
+			Set v2 As Vec3F = v + Vec3F.Make(i As Float, 1.0F, 0.0F)
+			v = v2
+		}
+		Assert.True(v.X > 100.0F, "struct loop sum")
+		For (j As Integer In Range(100)) {
+			Set m As Maybe Integer = j
+			Set m2 As Maybe Integer = m
+			Set u As Integer = m2 Otherwise -1
+			Assert.Eq(u, j, "boxed maybe")
+		}
+		Set tr As Mat4F = Mat4F.Translation(1.0F, 2.0F, 3.0F)
+		Set p As Vec3F = (Mat4F.Identity() * tr).TransformPoint(Vec3F.Make(1.0F, 1.0F, 1.0F))
+		Assert.Approx(p.X As Double, 2.0, 0.001, "mat4 temp dropped")
+	}
+
+	TestLinkListLit () As Static {
+		Set h1 As OwnHolder
+		Set h2 As OwnHolder
+		Set links As List As Link As OwnHolder = [h1, h2]
+		Assert.Eq(links.Count(), 2, "link list len")
+		Assert.Eq(h1.Data.Count(), 0, "h1 still alive")
+		Assert.Eq(h2.Data.Count(), 0, "h2 still alive")
+	}
+
+	Main () {
+		Assert.EqS(Memory.Mode(), "own", "mode is own")
+		TestPolymorphicDrop()
+		TestOverwrites()
+		TestClosures()
+		TestStructsAndMaybe()
+		TestLinkListLit()
+		Set baseLive As Long = Memory.LiveObjects()
+		TestPolymorphicDrop()
+		TestOverwrites()
+		TestClosures()
+		TestStructsAndMaybe()
+		TestLinkListLit()
+		Assert.EqL(Memory.LiveObjects(), baseLive, "zero leaks in own phase3")
+		Assert.True(Memory.FreedBytes() > 0L, "own phase3 freed memory")
+		Assert.Done()
+	}
+}

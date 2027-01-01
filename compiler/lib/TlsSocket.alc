@@ -1,0 +1,366 @@
+Use Socket
+Use Unsafe
+Use AlHeap
+Use Text
+Use AlPlatform
+Use AlNetUtil
+Use Bits
+
+Class TlsSocket {
+	Set Ready As Static Boolean = False
+	Set Available As Static Boolean = False
+	Set FnTlsClientMethod As Static Long = 0L
+	Set FnTlsServerMethod As Static Long = 0L
+	Set FnCtxNew As Static Long = 0L
+	Set FnCtxFree As Static Long = 0L
+	Set FnCtxDefPaths As Static Long = 0L
+	Set FnCtxSetVerify As Static Long = 0L
+	Set FnCtxUseCertFile As Static Long = 0L
+	Set FnCtxUseKeyFile As Static Long = 0L
+	Set FnSslNew As Static Long = 0L
+	Set FnSslFree As Static Long = 0L
+	Set FnSslSetFd As Static Long = 0L
+	Set FnSslCtrl As Static Long = 0L
+	Set FnSslSet1Host As Static Long = 0L
+	Set FnSslConnect As Static Long = 0L
+	Set FnSslAccept As Static Long = 0L
+	Set FnSslRead As Static Long = 0L
+	Set FnSslWrite As Static Long = 0L
+	Set FnSslPending As Static Long = 0L
+	Set FnSslShutdown As Static Long = 0L
+	Set FnCtxLoadLoc As Static Long = 0L
+	Set FnCtxGetStore As Static Long = 0L
+	Set FnD2iX509 As Static Long = 0L
+	Set FnX509StoreAdd As Static Long = 0L
+	Set FnX509Free As Static Long = 0L
+	Set FnCertOpen As Static Long = 0L
+	Set FnCertEnum As Static Long = 0L
+	Set FnCertClose As Static Long = 0L
+
+	Set Raw As Public Maybe Socket = Null
+	Set Ctx As Private Long = 0L
+	Set Ssl As Private Long = 0L
+	Set RecvBuf As Private Long = 0L
+	Set RecvCap As Private Integer = 0
+
+	OsLoad (name As String) { Return AlPlatform.Tls_Load(name) } As Static Long
+	OsSym (lib As Long, name As String) { Return AlPlatform.Tls_Sym(lib, name) } As Static Long
+	Call0 (fn As Long) { Return AlPlatform.Tls_Call0(fn) } As Static Long
+	Call1 (fn As Long, a1 As Long) { Return AlPlatform.Tls_Call1(fn, a1) } As Static Long
+	Call1Safe (fn As Long, a1 As Long) { Return AlPlatform.Tls_Call1Safe(fn, a1) } As Static Long
+	Call2 (fn As Long, a1 As Long, a2 As Long) { Return AlPlatform.Tls_Call2(fn, a1, a2) } As Static Long
+	Call3 (fn As Long, a1 As Long, a2 As Long, a3 As Long) { Return AlPlatform.Tls_Call3(fn, a1, a2, a3) } As Static Long
+	Call3Safe (fn As Long, a1 As Long, a2 As Long, a3 As Long) { Return AlPlatform.Tls_Call3Safe(fn, a1, a2, a3) } As Static Long
+	Call4 (fn As Long, a1 As Long, a2 As Long, a3 As Long, a4 As Long) { Return AlPlatform.Tls_Call4(fn, a1, a2, a3, a4) } As Static Long
+
+	EnsureInit () {
+		If (Ready) {
+			Unsafe.MemFence()
+			Return Available
+		}
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Ready) {
+			Unsafe.MemFence()
+			Unsafe.Store64(lp, 0L)
+			Return Available
+		}
+		Set cands As List As String = ["libssl.so.3", "libssl.so.1.1", "libssl.so"]
+		If (System.OsName() == "Windows") {
+			cands = ["libssl-3-x64.dll", "libssl-3.dll", "libssl-1_1-x64.dll", "libssl-1_1.dll"]
+		} Else If (System.OsName() == "macOS") {
+			cands = ["/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/usr/lib/libssl.48.dylib", "libssl.dylib"]
+		}
+		Set h As Long = 0L
+		For (c As String In cands) {
+			Try {
+				h = OsLoad(c)
+				If (h != 0L) Break
+			} Catch (e As Error) {
+			}
+		}
+		If (h == 0L) {
+			Unsafe.MemFence()
+			Ready = True
+			Unsafe.Store64(lp, 0L)
+			Return False
+		}
+		FnTlsClientMethod = OsSym(h, "TLS_client_method")
+		FnTlsServerMethod = OsSym(h, "TLS_server_method")
+		FnCtxNew = OsSym(h, "SSL_CTX_new")
+		FnCtxFree = OsSym(h, "SSL_CTX_free")
+		FnCtxDefPaths = OsSym(h, "SSL_CTX_set_default_verify_paths")
+		FnCtxSetVerify = OsSym(h, "SSL_CTX_set_verify")
+		FnCtxUseCertFile = OsSym(h, "SSL_CTX_use_certificate_chain_file")
+		FnCtxUseKeyFile = OsSym(h, "SSL_CTX_use_PrivateKey_file")
+		FnSslNew = OsSym(h, "SSL_new")
+		FnSslFree = OsSym(h, "SSL_free")
+		FnSslSetFd = OsSym(h, "SSL_set_fd")
+		FnSslCtrl = OsSym(h, "SSL_ctrl")
+		FnSslSet1Host = OsSym(h, "SSL_set1_host")
+		FnSslConnect = OsSym(h, "SSL_connect")
+		FnSslAccept = OsSym(h, "SSL_accept")
+		FnSslRead = OsSym(h, "SSL_read")
+		FnSslWrite = OsSym(h, "SSL_write")
+		FnSslPending = OsSym(h, "SSL_pending")
+		FnSslShutdown = OsSym(h, "SSL_shutdown")
+		FnCtxLoadLoc = OsSym(h, "SSL_CTX_load_verify_locations")
+		FnCtxGetStore = OsSym(h, "SSL_CTX_get_cert_store")
+		If (System.OsName() == "Windows") {
+			FnD2iX509 = OsSym(h, "d2i_X509")
+			FnX509StoreAdd = OsSym(h, "X509_STORE_add_cert")
+			FnX509Free = OsSym(h, "X509_free")
+			If (FnD2iX509 == 0L Or FnX509StoreAdd == 0L Or FnX509Free == 0L) {
+				For (cc As String In ["libcrypto-3-x64.dll", "libcrypto-3.dll", "libcrypto-1_1-x64.dll", "libcrypto-1_1.dll"]) {
+					Try {
+						Set hc As Long = OsLoad(cc)
+						If (hc != 0L) {
+							If (FnD2iX509 == 0L) FnD2iX509 = OsSym(hc, "d2i_X509")
+							If (FnX509StoreAdd == 0L) FnX509StoreAdd = OsSym(hc, "X509_STORE_add_cert")
+							If (FnX509Free == 0L) FnX509Free = OsSym(hc, "X509_free")
+							If (FnD2iX509 != 0L And FnX509StoreAdd != 0L And FnX509Free != 0L) Break
+						}
+					} Catch (ec As Error) {}
+				}
+			}
+			Try {
+				Set hCr As Long = OsLoad("crypt32.dll")
+				If (hCr != 0L) {
+					FnCertOpen = OsSym(hCr, "CertOpenSystemStoreA")
+					FnCertEnum = OsSym(hCr, "CertEnumCertificatesInStore")
+					FnCertClose = OsSym(hCr, "CertCloseStore")
+				}
+			} Catch (ecr As Error) {}
+		}
+		Available = FnTlsClientMethod != 0L And FnCtxNew != 0L And FnSslNew != 0L And FnSslSetFd != 0L And FnSslConnect != 0L And FnSslRead != 0L And FnSslWrite != 0L
+		Unsafe.MemFence()
+		Ready = True
+		Unsafe.Store64(lp, 0L)
+		Return Available
+	} As Static Boolean
+
+	LoadWindowsRoots (ctx As Long) As Static {
+		If (FnCtxLoadLoc != 0L) {
+			Set envCf As Maybe String = System.Env("SSL_CERT_FILE")
+			Set envCd As Maybe String = System.Env("SSL_CERT_DIR")
+			Set cfPtr As Long = 0L
+			Set cdPtr As Long = 0L
+			If (envCf IsNot Null) {
+				Set sCf As String = envCf As NotMaybe
+				If (sCf != "") cfPtr = AlRuntime.ToUtf8Heap(sCf)
+			}
+			If (envCd IsNot Null) {
+				Set sCd As String = envCd As NotMaybe
+				If (sCd != "") cdPtr = AlRuntime.ToUtf8Heap(sCd)
+			}
+			If (cfPtr != 0L Or cdPtr != 0L) {
+				Set uLoc As Long = Call3(FnCtxLoadLoc, ctx, cfPtr, cdPtr)
+			}
+			If (cfPtr != 0L) AlHeap.Free(cfPtr)
+			If (cdPtr != 0L) AlHeap.Free(cdPtr)
+		}
+		If (FnCtxGetStore == 0L Or FnD2iX509 == 0L Or FnX509StoreAdd == 0L Or FnX509Free == 0L Or FnCertOpen == 0L Or FnCertEnum == 0L Or FnCertClose == 0L) Return
+		Set store As Long = Call1(FnCtxGetStore, ctx)
+		If (store == 0L) Return
+		Set rootName As Long = AlRuntime.ToUtf8Heap("ROOT")
+		Set hStore As Long = Call2(FnCertOpen, 0L, rootName)
+		AlHeap.Free(rootName)
+		If (hStore == 0L) Return
+		Set ppIn As Long = AlHeap.AllocZero(8L)
+		Set pCtx As Long = Call2(FnCertEnum, hStore, 0L)
+		While (pCtx != 0L) {
+			Set encType As Long = Unsafe.Load32(pCtx)
+			If (Bits.And(encType, 1L) != 0L) {
+				Set pb As Long = Unsafe.Load64(pCtx + 8L)
+				Set cb As Long = Unsafe.Load32(pCtx + 16L)
+				If (pb != 0L And cb > 0L) {
+					Unsafe.Store64(ppIn, pb)
+					Set x509 As Long = Call3(FnD2iX509, 0L, ppIn, cb)
+					If (x509 != 0L) {
+						Set uAdd As Long = Call2(FnX509StoreAdd, store, x509)
+						Set uFr As Long = Call1(FnX509Free, x509)
+					}
+				}
+			}
+			pCtx = Call2(FnCertEnum, hStore, pCtx)
+		}
+		AlHeap.Free(ppIn)
+		Set uCl As Long = Call2(FnCertClose, hStore, 0L)
+	}
+
+	IsAvailable () {
+		Return EnsureInit()
+	} As Static Boolean
+
+	Connect (host As String, port As Integer, verifyCert As Boolean = True, timeoutMs As Integer = 10000) {
+		If (Not EnsureInit()) Throw Error.Create("TlsSocket: OpenSSL/LibreSSL shared library not found")
+		Set tcp As Socket = Socket.TcpConnect(host, port, False, timeoutMs)
+		If (timeoutMs > 0) {
+			Set uR As Boolean = tcp.SetRecvTimeout(timeoutMs)
+			Set uS As Boolean = tcp.SetSendTimeout(timeoutMs)
+		}
+		Set meth As Long = Call0(FnTlsClientMethod)
+		Set ctx As Long = Call1(FnCtxNew, meth)
+		If (ctx == 0L) {
+			tcp.Shutdown()
+			Throw Error.Create("TlsSocket: SSL_CTX_new failed")
+		}
+		If (verifyCert) {
+			If (FnCtxDefPaths != 0L) { Set up0 As Long = Call1(FnCtxDefPaths, ctx) }
+			If (System.OsName() == "Windows") LoadWindowsRoots(ctx)
+			If (FnCtxSetVerify != 0L) { Set uv0 As Long = Call3(FnCtxSetVerify, ctx, 1L, 0L) }
+		}
+		Set ssl As Long = Call1(FnSslNew, ctx)
+		If (ssl == 0L) {
+			If (FnCtxFree != 0L) { Set uf0 As Long = Call1(FnCtxFree, ctx) }
+			tcp.Shutdown()
+			Throw Error.Create("TlsSocket: SSL_new failed")
+		}
+		Set ufd As Long = Call2(FnSslSetFd, ssl, tcp.Handle)
+		Set hostC As Long = AlRuntime.ToUtf8Heap(host)
+		If (Not AlNetUtil.IsIpLiteral(host)) {
+			If (FnSslCtrl != 0L) { Set usni As Long = Call4(FnSslCtrl, ssl, 55L, 0L, hostC) }
+			If (verifyCert And FnSslSet1Host != 0L) { Set uvh As Long = Call2(FnSslSet1Host, ssl, hostC) }
+		}
+		AlHeap.Free(hostC)
+		Set rc As Long = Call1Safe(FnSslConnect, ssl)
+		If (rc != 1L) {
+			If (FnSslFree != 0L) { Set usf As Long = Call1(FnSslFree, ssl) }
+			If (FnCtxFree != 0L) { Set ucf As Long = Call1(FnCtxFree, ctx) }
+			tcp.Shutdown()
+			Throw Error.Create("TlsSocket: TLS handshake failed for " + host)
+		}
+		Set ts As TlsSocket
+		ts.Raw = tcp
+		ts.Ctx = ctx
+		ts.Ssl = ssl
+		Return ts
+	} As Static TlsSocket
+
+	WrapServer (sock As Link As Socket, certPemPath As String, keyPemPath As String) {
+		If (Not EnsureInit() Or FnTlsServerMethod == 0L) Throw Error.Create("TlsSocket: server TLS not available")
+		Set meth As Long = Call0(FnTlsServerMethod)
+		Set ctx As Long = Call1(FnCtxNew, meth)
+		If (ctx == 0L) Throw Error.Create("TlsSocket: SSL_CTX_new failed")
+		Set cPath As Long = AlRuntime.ToUtf8Heap(certPemPath)
+		Set kPath As Long = AlRuntime.ToUtf8Heap(keyPemPath)
+		Set rcC As Long = Call2(FnCtxUseCertFile, ctx, cPath)
+		Set rcK As Long = Call3(FnCtxUseKeyFile, ctx, kPath, 1L)
+		AlHeap.Free(cPath)
+		AlHeap.Free(kPath)
+		If (rcC != 1L Or rcK != 1L) {
+			If (FnCtxFree != 0L) { Set uf0 As Long = Call1(FnCtxFree, ctx) }
+			Throw Error.Create("TlsSocket: failed to load certificate or private key")
+		}
+		Set ssl As Long = Call1(FnSslNew, ctx)
+		If (ssl == 0L) {
+			If (FnCtxFree != 0L) { Set uf1 As Long = Call1(FnCtxFree, ctx) }
+			Throw Error.Create("TlsSocket: SSL_new failed")
+		}
+		Set ufd As Long = Call2(FnSslSetFd, ssl, sock.Handle)
+		If (Call1Safe(FnSslAccept, ssl) != 1L) {
+			If (FnSslFree != 0L) { Set usf As Long = Call1(FnSslFree, ssl) }
+			If (FnCtxFree != 0L) { Set ucf As Long = Call1(FnCtxFree, ctx) }
+			Throw Error.Create("TlsSocket: TLS server handshake failed")
+		}
+		Set ts As TlsSocket
+		ts.Raw = sock
+		ts.Ctx = ctx
+		ts.Ssl = ssl
+		Return ts
+	} As Static TlsSocket
+
+	EnsureBuf (maxBytes As Integer) {
+		If (maxBytes <= 0) Return 0L
+		If (RecvBuf == 0L Or maxBytes + 1 > RecvCap) {
+			Set cap As Integer = maxBytes + 1
+			If (cap < 4096) cap = 4096
+			If (RecvBuf != 0L) AlHeap.Free(RecvBuf)
+			RecvBuf = AlHeap.Alloc(cap As Long)
+			RecvCap = cap
+		}
+		Return RecvBuf
+	} As Private Long
+
+	SendPtr (buf As Long, len As Integer) {
+		If (Ssl == 0L) Return -1
+		Return Call3Safe(FnSslWrite, Ssl, buf, len As Long) As Integer
+	} As Integer
+
+	SendText (text As String) {
+		Set utf8 As Long = AlRuntime.ToUtf8Heap(text)
+		Set n As Integer = Text.Utf8Length(text)
+		Set sent As Integer = SendPtr(utf8, n)
+		AlHeap.Free(utf8)
+		Return sent
+	} As Integer
+
+	SendAllText (text As String) {
+		Set utf8 As Long = AlRuntime.ToUtf8Heap(text)
+		Set n As Integer = Text.Utf8Length(text)
+		Set sent As Integer = 0
+		While (sent < n) {
+			Set k As Integer = SendPtr(utf8 + (sent As Long), n - sent)
+			If (k <= 0) {
+				AlHeap.Free(utf8)
+				Return False
+			}
+			sent += k
+		}
+		AlHeap.Free(utf8)
+		Return True
+	} As Boolean
+
+	RecvPtr (buf As Long, maxLen As Integer) {
+		If (Ssl == 0L) Return -1
+		Return Call3Safe(FnSslRead, Ssl, buf, maxLen As Long) As Integer
+	} As Integer
+
+	RecvText (maxBytes As Integer = 4096) {
+		Set buf As Long = EnsureBuf(maxBytes)
+		If (buf == 0L) Return ""
+		Set n As Integer = RecvPtr(buf, maxBytes)
+		If (n <= 0) Return ""
+		Return AlRuntime.FromUtf8(buf, n As Long)
+	} As String
+
+	RecvLine (maxBytes As Integer = 65536) {
+		Set buf As Long = EnsureBuf(maxBytes)
+		If (buf == 0L) Return ""
+		Set got As Integer = 0
+		While (got < maxBytes) {
+			Set n As Integer = RecvPtr(buf + (got As Long), 1)
+			If (n <= 0) Break
+			If (Unsafe.Load8(buf + (got As Long)) == 10L) Break
+			got += 1
+		}
+		If (got > 0 And Unsafe.Load8(buf + (got - 1) As Long) == 13L) got -= 1
+		Return AlRuntime.FromUtf8(buf, got As Long)
+	} As String
+
+	Pending () {
+		If (Ssl == 0L Or FnSslPending == 0L) Return 0
+		Return Call1(FnSslPending, Ssl) As Integer
+	} As Integer
+
+	Shutdown () {
+		If (Ssl != 0L) {
+			If (FnSslShutdown != 0L) { Set us As Long = Call1(FnSslShutdown, Ssl) }
+			If (FnSslFree != 0L) { Set uf As Long = Call1(FnSslFree, Ssl) }
+			Ssl = 0L
+		}
+		If (Ctx != 0L) {
+			If (FnCtxFree != 0L) { Set ucf As Long = Call1(FnCtxFree, Ctx) }
+			Ctx = 0L
+		}
+		If (Raw IsNot Null) {
+			(Raw As NotMaybe).Shutdown()
+			Raw = Null
+		}
+		If (RecvBuf != 0L) {
+			AlHeap.Free(RecvBuf)
+			RecvBuf = 0L
+			RecvCap = 0
+		}
+	}
+} As Reference

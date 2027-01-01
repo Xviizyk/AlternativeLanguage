@@ -5,9 +5,11 @@ Class Json {
 	Set Kind As Public Integer = 0
 	Set BoolVal As Public Boolean = False
 	Set NumVal As Public Double = 0.0
+	Set IntVal As Public Long = 0L
+	Set IsInt As Public Boolean = False
 	Set StrVal As Public String = ""
-	Set Arr As Public List As Link As Json
-	Set Obj As Public Map As String And Link As Json
+	Set Arr As Public List As Json
+	Set Obj As Public Map As String And Json
 
 	MakeNull () {
 		Set n As Json
@@ -26,6 +28,16 @@ Class Json {
 		Set n As Json
 		n.Kind = 2
 		n.NumVal = v
+		n.IsInt = False
+		Return n
+	} As Static Json
+
+	MakeLong (v As Long) {
+		Set n As Json
+		n.Kind = 2
+		n.IntVal = v
+		n.NumVal = v As Double
+		n.IsInt = True
 		Return n
 	} As Static Json
 
@@ -55,47 +67,171 @@ Class Json {
 	IsArray () { Return Kind == 4 } As Boolean
 	IsObject () { Return Kind == 5 } As Boolean
 
+	DeepCopy () {
+		Set c As Json
+		c.Kind = Kind
+		c.BoolVal = BoolVal
+		c.NumVal = NumVal
+		c.IntVal = IntVal
+		c.IsInt = IsInt
+		c.StrVal = StrVal
+		If (Kind == 4) {
+			For (i As Integer In Range(Arr.Count())) {
+				Set item As Link As Json = Arr[i]
+				c.Arr.Add(item.DeepCopy())
+			}
+		} Else If (Kind == 5) {
+			For (k As String In Obj.Keys()) {
+				Set mv As Maybe Link As Json = Obj.Find(k)
+				If (mv IsNot Null) c.Obj.Put(k, (mv As NotMaybe).DeepCopy())
+			}
+		}
+		Return c
+	} As Json
+
 	Get (key As String) {
 		If (Kind != 5) Return Null
-		Return Obj.Find(key)
+		Set v As Maybe Link As Json = Obj.Find(key)
+		If (v Is Null) Return Null
+		Return (v As NotMaybe).DeepCopy()
 	} As Maybe Json
 
 	GetString (key As String, fallback As String = "") {
-		Set v As Maybe Json = Get(key)
+		If (Kind != 5) Return fallback
+		Set v As Maybe Link As Json = Obj.Find(key)
 		If (v Is Null) Return fallback
-		Set j As Json = v As NotMaybe
+		Set j As Link As Json = v As NotMaybe
 		If (j.Kind != 3) Return fallback
 		Return j.StrVal
 	} As String
 
 	GetNumber (key As String, fallback As Double = 0.0) {
-		Set v As Maybe Json = Get(key)
+		If (Kind != 5) Return fallback
+		Set v As Maybe Link As Json = Obj.Find(key)
 		If (v Is Null) Return fallback
-		Set j As Json = v As NotMaybe
+		Set j As Link As Json = v As NotMaybe
 		If (j.Kind != 2) Return fallback
 		Return j.NumVal
 	} As Double
 
+	GetLong (key As String, fallback As Long = 0L) {
+		If (Kind != 5) Return fallback
+		Set v As Maybe Link As Json = Obj.Find(key)
+		If (v Is Null) Return fallback
+		Set j As Link As Json = v As NotMaybe
+		If (j.Kind != 2) Return fallback
+		If (j.IsInt) Return j.IntVal
+		Return j.NumVal As Long
+	} As Long
+
 	GetInt (key As String, fallback As Integer = 0) {
-		Return GetNumber(key, fallback As Double) As Integer
+		Return GetLong(key, fallback As Long) As Integer
 	} As Integer
 
 	GetBool (key As String, fallback As Boolean = False) {
-		Set v As Maybe Json = Get(key)
+		If (Kind != 5) Return fallback
+		Set v As Maybe Link As Json = Obj.Find(key)
 		If (v Is Null) Return fallback
-		Set j As Json = v As NotMaybe
+		Set j As Link As Json = v As NotMaybe
 		If (j.Kind != 1) Return fallback
 		Return j.BoolVal
 	} As Boolean
 
-	Put (key As String, val As Link As Json) {
+	Put (key As String, val As Json) {
 		Kind = 5
 		Obj.Put(key, val)
 	}
 
-	Push (val As Link As Json) {
+	Push (val As Json) {
 		Kind = 4
 		Arr.Add(val)
+	}
+
+	SetString (key As String, val As String) As Link As Json {
+		Put(key, Json.MakeString(val))
+		Return This
+	}
+
+	SetInt (key As String, val As Integer) As Link As Json {
+		Put(key, Json.MakeLong(val As Long))
+		Return This
+	}
+
+	SetLong (key As String, val As Long) As Link As Json {
+		Put(key, Json.MakeLong(val))
+		Return This
+	}
+
+	SetDouble (key As String, val As Double) As Link As Json {
+		Put(key, Json.MakeNumber(val))
+		Return This
+	}
+
+	SetBool (key As String, val As Boolean) As Link As Json {
+		Put(key, Json.MakeBool(val))
+		Return This
+	}
+
+	SetNull (key As String) As Link As Json {
+		Put(key, Json.MakeNull())
+		Return This
+	}
+
+	SetObj (key As String, val As Json) As Link As Json {
+		Put(key, val)
+		Return This
+	}
+
+	Has (key As String) As Boolean {
+		If (Kind != 5) Return False
+		Return Obj.Has(key)
+	}
+
+	Count () As Integer {
+		If (Kind == 4) Return Arr.Count()
+		If (Kind == 5) Return Obj.Count()
+		Return 0
+	}
+
+	FromMap (map As Link As Map As String And String) As Static Json {
+		Set j As Json = Json.MakeObject()
+		For (k As String In map.Keys()) j.SetString(k, map.Get(k))
+		Return j
+	}
+
+	ToMap () As Map As String And String {
+		Set m As Map As String And String
+		If (Kind != 5) Return m
+		For (k As String In Obj.Keys()) {
+			Set v As Maybe Link As Json = Obj.Find(k)
+			If (v IsNot Null) {
+				Set j As Link As Json = v As NotMaybe
+				If (j.Kind == 3) {
+					m.Put(k, j.StrVal)
+				} Else If (j.Kind == 2) {
+					If (j.IsInt) { m.Put(k, j.IntVal As String) } Else { m.Put(k, j.NumVal As String) }
+				} Else If (j.Kind == 1) {
+					If (j.BoolVal) { m.Put(k, "true") } Else { m.Put(k, "false") }
+				}
+			}
+		}
+		Return m
+	}
+
+	FromList (items As Link As List As String) As Static Json {
+		Set arr As Json = Json.MakeArray()
+		For (it As String In items) arr.Push(Json.MakeString(it))
+		Return arr
+	}
+
+	ToList () As List As String {
+		Set l As List As String
+		If (Kind != 4) Return l
+		For (i As Integer In Range(Arr.Count())) {
+			Set item As Link As Json = Arr[i]
+			If (item.Kind == 3) l.Add(item.StrVal)
+		}
+		Return l
 	}
 
 	SkipWs (s As String, pos As Link As List As Integer) {
@@ -185,12 +321,15 @@ Class Json {
 		} Else {
 			Throw Error.Create("Json: invalid number at position " + i As String)
 		}
+		Set hasFracOrExp As Boolean = False
 		If (i < n And s.Code(i) == 46) {
+			hasFracOrExp = True
 			i += 1
 			If (i >= n Or s.Code(i) < 48 Or s.Code(i) > 57) Throw Error.Create("Json: invalid fraction")
 			While (i < n And s.Code(i) >= 48 And s.Code(i) <= 57) i += 1
 		}
 		If (i < n And (s.Code(i) == 101 Or s.Code(i) == 69)) {
+			hasFracOrExp = True
 			i += 1
 			If (i < n And (s.Code(i) == 43 Or s.Code(i) == 45)) i += 1
 			If (i >= n Or s.Code(i) < 48 Or s.Code(i) > 57) Throw Error.Create("Json: invalid exponent")
@@ -198,6 +337,13 @@ Class Json {
 		}
 		pos[0] = i
 		Set raw As String = s.Substring(start, i - start)
+		If (Not hasFracOrExp) {
+			Try {
+				Return MakeLong(raw As Long)
+			} Catch (e As Error) {
+				Return MakeNumber(raw As Double)
+			}
+		}
 		Return MakeNumber(raw As Double)
 	} As Static Json
 
@@ -314,7 +460,13 @@ Class Json {
 		} Else If (Kind == 1) {
 			If (BoolVal) { sb.Append("true") } Else { sb.Append("false") }
 		} Else If (Kind == 2) {
-			sb.Append(NumVal As String)
+			If (IsInt) {
+				sb.Append(IntVal As String)
+			} Else If (NumVal != NumVal Or NumVal == 1.0 / 0.0 Or NumVal == -1.0 / 0.0) {
+				sb.Append("null")
+			} Else {
+				sb.Append(NumVal As String)
+			}
 		} Else If (Kind == 3) {
 			WriteEscaped(sb, StrVal)
 		} Else If (Kind == 4) {

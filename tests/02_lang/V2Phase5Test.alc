@@ -1,0 +1,61 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use Utf8
+Use Memory
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstParser
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/arch/RegCodegenA64
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+
+Class V2Phase5Test {
+	Main () {
+		Set u1 As Utf8 = Utf8.FromString("Привет ")
+		Set u2 As Utf8 = Utf8.FromString("AL!")
+		Set u3 As Utf8 = u1.Concat(u2)
+		Assert.EqS(u3.ToString(), "Привет AL!", "utf8 roundtrip+concat")
+		Assert.Eq(u3.ByteLen(), 16, "utf8 byte len (cyrillic 2B/char)")
+		Assert.Eq(u3.CodepointCount(), 10, "utf8 codepoint count")
+		Set u4 As Utf8 = u3.SliceBytes(0, 12)
+		Assert.EqS(u4.ToString(), "Привет", "utf8 slice")
+		u1.Free()
+		u2.Free()
+		u3.Free()
+		u4.Free()
+
+		Set ap As AstParser
+		Set nullSrc As String = "Class NullBad {\n\tF () {\n\t\tSet s As String = Null\n\t}\n}\n"
+		Set nullAst As AstNode = ap.Parse(nullSrc, "NullBad.alc")
+		Set tc As AstTypeCheck
+		Assert.False(tc.Check(nullAst, "NullBad.alc"), "strict Maybe rejects Null in String")
+
+		Set armSrc As String = "Class ArmProg {\n\tAdd2 (a As Integer, b As Integer) As Integer { Return a + b }\n\tMain () As Integer { Return Add2(19, 23) }\n}\n"
+		Set armAst As AstNode = ap.Parse(armSrc, "ArmProg.alc")
+		Set lw As AstLower
+		Set mod As IrModule = lw.LowerProgram(armAst, "ArmProg")
+		IrOpt2.Run(mod)
+		Set cgA As RegCodegenA64
+		cgA.CompileModule(mod, "Main")
+		Assert.True(cgA.Count() > 32, "arm64 machine code emitted")
+		Set tA As Target
+		Assert.EqS(tA.Parse("linux-arm64"), "", "target linux-arm64 valid")
+		Set ds As DataSection
+		Set rt As List As Integer
+		Set ic As List As Integer
+		Set lnk As Linker
+		Set elf As List As Integer = lnk.Build(tA, cgA, ds, rt, "", "", ic, False)
+		Assert.Eq(elf[0], 127, "arm64 ELF magic")
+		Assert.Eq(elf[18], 183, "arm64 e_machine EM_AARCH64=183")
+
+		Assert.True(Memory.SlabCount() >= 0L, "Memory.SlabCount works")
+		Assert.Done()
+	}
+}

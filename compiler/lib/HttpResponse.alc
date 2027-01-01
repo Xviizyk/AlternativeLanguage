@@ -1,0 +1,27 @@
+Use Json
+
+Class HttpResponse {
+	Set Status As Public Integer = 0
+	Set Reason As Public String = ""
+	Set Headers As Public Map As String And String
+	Set Body As Public String = ""
+
+	Ok () As Boolean {
+		Return Status >= 200 And Status < 300
+	}
+
+	Header (name As String, fallback As String = "") As String {
+		Set k As String = name.ToLower()
+		If (Headers.Has(k)) Return Headers.Get(k)
+		Return fallback
+	}
+
+	Json () As Maybe Json {
+		If (Body == "") Return Null
+		Try {
+			Return Json.Parse(Body)
+		} Catch (e As Error) {
+			Return Null
+		}
+	}
+} As Reference

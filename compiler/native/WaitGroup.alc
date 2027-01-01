@@ -1,0 +1,52 @@
+Use Mutex
+Use CondVar
+
+Class WaitGroup {
+	Set Mu As Private Mutex
+	Set Cv As Private CondVar
+	Set Counter As Private Integer = 0
+
+	Add (delta As Integer) {
+		Mu.Lock()
+		Counter += delta
+		If (Counter < 0) Counter = 0
+		If (Counter == 0) Cv.Broadcast()
+		Mu.Unlock()
+	}
+
+	Done () {
+		Add(-1)
+	}
+
+	Count () {
+		Mu.Lock()
+		Set c As Integer = Counter
+		Mu.Unlock()
+		Return c
+	} As Integer
+
+	Wait () {
+		Mu.Lock()
+		While (Counter > 0) Cv.Wait(Mu, -1)
+		Mu.Unlock()
+	}
+
+	WaitMs (timeoutMs As Integer) {
+		If (timeoutMs < 0) {
+			Wait()
+			Return True
+		}
+		Set deadline As Long = System.UptimeMs() + (timeoutMs As Long)
+		Mu.Lock()
+		While (Counter > 0) {
+			Set rem As Long = deadline - System.UptimeMs()
+			If (rem <= 0L) {
+				Mu.Unlock()
+				Return False
+			}
+			Cv.Wait(Mu, rem As Integer)
+		}
+		Mu.Unlock()
+		Return True
+	} As Boolean
+} As Reference

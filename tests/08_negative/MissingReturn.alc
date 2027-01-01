@@ -1,0 +1,13 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains does not return a value #
+# @tags negative #
+
+Class MissingReturn {
+	Compute (flag As Boolean) {
+		If (flag) Return 1
+	} As Integer
+
+	Main () {
+	}
+}

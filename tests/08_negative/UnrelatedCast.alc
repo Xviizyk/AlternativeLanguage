@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains cannot convert #
+# @tags negative #
+Use Vec3F
+
+Class UnrelatedCast {
+	Main () {
+		Set e As Error = Error.Create("x")
+		Set v As Vec3F = e As Vec3F
+	}
+}

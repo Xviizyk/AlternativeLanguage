@@ -1,0 +1,363 @@
+Use Unsafe
+Use Bits
+Use Text
+Use AlHeap
+
+Class AlNetUtil {
+	IsIpv4Literal (s As String) {
+		Set parts As List As String = s.Split(".")
+		If (parts.Count() != 4) Return False
+		For (i As Integer In Range(4)) {
+			Set p As String = parts[i]
+			If (p.Length() == 0 Or p.Length() > 3 Or Not Text.IsDigits(p)) Return False
+			Set v As Integer = p As Integer
+			If (v < 0 Or v > 255) Return False
+		}
+		Return True
+	} As Boolean
+
+	ParseIpv4 (ip As String, out4 As Long) {
+		If (ip == "" Or ip == "0.0.0.0" Or ip == "*") {
+			Unsafe.Store32(out4, 0L)
+			Return True
+		}
+		Set parts As List As String = ip.Split(".")
+		If (parts.Count() != 4) Return False
+		For (i As Integer In Range(4)) {
+			Set p As String = parts[i].Trim()
+			If (p.Length() == 0 Or p.Length() > 3 Or Not Text.IsDigits(p)) Return False
+			Set oct As Integer = p As Integer
+			If (oct < 0 Or oct > 255) Return False
+			Unsafe.Store8(out4 + (i As Long), oct As Long)
+		}
+		Return True
+	} As Boolean
+
+	FormatIpv4 (p4 As Long) {
+		Return Unsafe.Load8(p4) As String + "." + Unsafe.Load8(p4 + 1L) As String + "." + Unsafe.Load8(p4 + 2L) As String + "." + Unsafe.Load8(p4 + 3L) As String
+	} As String
+
+	HexVal (c As Integer) {
+		If (c >= 48 And c <= 57) Return c - 48
+		If (c >= 97 And c <= 102) Return c - 87
+		If (c >= 65 And c <= 70) Return c - 55
+		Return -1
+	} As Integer
+
+	ParseHexGroup (s As String) {
+		If (s.Length() == 0 Or s.Length() > 4) Return -1
+		Set v As Integer = 0
+		For (i As Integer In Range(s.Length())) {
+			Set d As Integer = HexVal(s.Code(i))
+			If (d < 0) Return -1
+			v = v * 16 + d
+		}
+		Return v
+	} As Integer
+
+	ParseIpv6Groups (side As String, out As Link As List As Integer) {
+		out.Clear()
+		If (side == "") Return True
+		Set parts As List As String = side.Split(":")
+		For (i As Integer In Range(parts.Count())) {
+			Set part As String = parts[i]
+			If (part.Contains(".")) {
+				If (i != parts.Count() - 1) Return False
+				Set v4 As List As String = part.Split(".")
+				If (v4.Count() != 4) Return False
+				Set b0 As Integer = v4[0] As Integer
+				Set b1 As Integer = v4[1] As Integer
+				Set b2 As Integer = v4[2] As Integer
+				Set b3 As Integer = v4[3] As Integer
+				If (b0 < 0 Or b0 > 255 Or b1 < 0 Or b1 > 255 Or b2 < 0 Or b2 > 255 Or b3 < 0 Or b3 > 255) Return False
+				out.Add(b0 * 256 + b1)
+				out.Add(b2 * 256 + b3)
+			} Else {
+				Set g As Integer = ParseHexGroup(part)
+				If (g < 0) Return False
+				out.Add(g)
+			}
+		}
+		Return True
+	} As Boolean
+
+	ParseIpv6 (ip0 As String, out16 As Long) {
+		For (zi As Long In Range(16)) Unsafe.Store8(out16 + zi, 0L)
+		Set ip As String = ip0.Trim()
+		If (ip.StartsWith("[") And ip.EndsWith("]")) ip = ip.Substring(1, ip.Length() - 2)
+		If (ip == "" Or ip == "::" Or ip == "*") Return True
+		Set pct As Integer = ip.IndexOf("%", 0)
+		If (pct >= 0) ip = ip.Substring(0, pct)
+		Set dc As Integer = ip.IndexOf("::", 0)
+		Set groups As List As Integer
+		If (dc >= 0) {
+			If (ip.IndexOf("::", dc + 2) >= 0) Return False
+			Set leftS As String = ip.Substring(0, dc)
+			Set rightS As String = ip.Substring(dc + 2)
+			Set lg As List As Integer
+			Set rg As List As Integer
+			If (Not ParseIpv6Groups(leftS, lg)) Return False
+			If (Not ParseIpv6Groups(rightS, rg)) Return False
+			Set zeros As Integer = 8 - lg.Count() - rg.Count()
+			If (zeros < 1) Return False
+			For (x As Integer In lg) groups.Add(x)
+			For (z As Integer In Range(zeros)) groups.Add(0)
+			For (y As Integer In rg) groups.Add(y)
+		} Else {
+			If (Not ParseIpv6Groups(ip, groups)) Return False
+			If (groups.Count() != 8) Return False
+		}
+		For (gi As Integer In Range(8)) {
+			Set w As Integer = groups[gi]
+			Unsafe.Store8(out16 + (gi * 2) As Long, Bits.And(Bits.ShiftRight(w, 8), 255) As Long)
+			Unsafe.Store8(out16 + (gi * 2 + 1) As Long, Bits.And(w, 255) As Long)
+		}
+		Return True
+	} As Boolean
+
+	HexWord (w As Integer) {
+		If (w == 0) Return "0"
+		Set digits As String = "0123456789abcdef"
+		Set out As String = ""
+		Set started As Boolean = False
+		For (s As Integer In [12, 8, 4, 0]) {
+			Set nib As Integer = Bits.And(Bits.ShiftRight(w, s), 15)
+			If (nib != 0 Or started) {
+				out = out + digits.Get(nib)
+				started = True
+			}
+		}
+		Return out
+	} As String
+
+	FormatIpv6 (p16 As Long) {
+		Set words As List As Integer
+		For (i As Integer In Range(8)) {
+			Set hi As Integer = Unsafe.Load8(p16 + (i * 2) As Long) As Integer
+			Set lo As Integer = Unsafe.Load8(p16 + (i * 2 + 1) As Long) As Integer
+			words.Add(hi * 256 + lo)
+		}
+		Set bestStart As Integer = -1
+		Set bestLen As Integer = 0
+		Set curStart As Integer = -1
+		Set curLen As Integer = 0
+		For (i As Integer In Range(8)) {
+			If (words[i] == 0) {
+				If (curStart < 0) {
+					curStart = i
+					curLen = 1
+				} Else {
+					curLen += 1
+				}
+				If (curLen > bestLen) {
+					bestStart = curStart
+					bestLen = curLen
+				}
+			} Else {
+				curStart = -1
+				curLen = 0
+			}
+		}
+		If (bestLen < 2) bestStart = -1
+		Set out As String = ""
+		Set k As Integer = 0
+		While (k < 8) {
+			If (k == bestStart) {
+				out = out + "::"
+				k += bestLen
+				Continue
+			}
+			If (k > 0 And Not out.EndsWith(":")) out = out + ":"
+			out = out + HexWord(words[k])
+			k += 1
+		}
+		Return out
+	} As String
+
+	IsIpLiteral (host As String) {
+		If (IsIpv4Literal(host)) Return True
+		If (host.Contains(":")) {
+			Set tmp As Long = AlHeap.AllocZero(16L)
+			Set ok As Boolean = ParseIpv6(host, tmp)
+			AlHeap.Free(tmp)
+			Return ok
+		}
+		Return False
+	} As Boolean
+
+	FillSockaddr (buf32 As Long, ip As String, port As Integer, osKind As Integer, preferV6 As Boolean) {
+		For (i As Integer In Range(4)) Unsafe.Store64(buf32 + (i * 8) As Long, 0L)
+		Set useV6 As Boolean = preferV6 Or ip.Contains(":")
+		If (useV6) {
+			Set af6 As Long = 10L
+			If (osKind == 1) af6 = 23L
+			If (osKind == 2) af6 = 30L
+			If (osKind == 2) {
+				Unsafe.Store8(buf32, 28L)
+				Unsafe.Store8(buf32 + 1L, af6)
+			} Else {
+				Unsafe.Store16(buf32, af6)
+			}
+			Unsafe.Store8(buf32 + 2L, Bits.And(Bits.ShiftRight(port, 8), 255) As Long)
+			Unsafe.Store8(buf32 + 3L, Bits.And(port, 255) As Long)
+			If (Not ParseIpv6(ip, buf32 + 8L)) Return 0L
+			Return 28L
+		}
+		If (osKind == 2) {
+			Unsafe.Store8(buf32, 16L)
+			Unsafe.Store8(buf32 + 1L, 2L)
+		} Else {
+			Unsafe.Store16(buf32, 2L)
+		}
+		Unsafe.Store8(buf32 + 2L, Bits.And(Bits.ShiftRight(port, 8), 255) As Long)
+		Unsafe.Store8(buf32 + 3L, Bits.And(port, 255) As Long)
+		If (Not ParseIpv4(ip, buf32 + 4L)) Return 0L
+		Return 16L
+	} As Long
+
+	AddrFamily (addrBuf As Long, osKind As Integer) {
+		If (osKind == 2) Return Unsafe.Load8(addrBuf + 1L) As Integer
+		Return Unsafe.Load16(addrBuf) As Integer
+	} As Integer
+
+	ReadSockaddrIp (addrBuf As Long, osKind As Integer) {
+		Set fam As Integer = AddrFamily(addrBuf, osKind)
+		If (fam == 2) Return FormatIpv4(addrBuf + 4L)
+		If (fam == 10 Or fam == 23 Or fam == 30) Return FormatIpv6(addrBuf + 8L)
+		Return ""
+	} As String
+
+	ReadSockaddrPort (addrBuf As Long) {
+		Return (Unsafe.Load8(addrBuf + 2L) * 256L + Unsafe.Load8(addrBuf + 3L)) As Integer
+	} As Integer
+
+	ParseHostsFile (content As String, host As String, family As Integer, outIps As Link As List As String) {
+		Set target As String = host.Trim().ToLower()
+		For (rawLine As String In content.Replace("\r\n", "\n").Split("\n")) {
+			Set line As String = rawLine
+			Set hash As Integer = line.IndexOf("#", 0)
+			If (hash >= 0) line = line.Substring(0, hash)
+			line = line.Trim().Replace("\t", " ")
+			If (line == "") Continue
+			Set toks As List As String
+			For (part As String In line.Split(" ")) {
+				If (part != "") toks.Add(part)
+			}
+			If (toks.Count() < 2) Continue
+			Set ip As String = toks[0]
+			Set isV6 As Boolean = ip.Contains(":")
+			If (family == 4 And isV6) Continue
+			If (family == 6 And Not isV6) Continue
+			For (ti As Integer In Range(1, toks.Count())) {
+				If (toks[ti].ToLower() == target) {
+					If (Not outIps.Contains(ip)) outIps.Add(ip)
+					Break
+				}
+			}
+		}
+	}
+
+	ParseResolvConf (content As String) {
+		Set servers As List As String
+		For (rawLine As String In content.Replace("\r\n", "\n").Split("\n")) {
+			Set line As String = rawLine
+			Set hash As Integer = line.IndexOf("#", 0)
+			If (hash >= 0) line = line.Substring(0, hash)
+			line = line.Trim().Replace("\t", " ")
+			If (line.StartsWith("nameserver ")) {
+				Set rest As String = line.Substring(11).Trim()
+				Set sp As Integer = rest.IndexOf(" ", 0)
+				If (sp > 0) rest = rest.Substring(0, sp)
+				If (IsIpLiteral(rest) And Not servers.Contains(rest)) servers.Add(rest)
+			}
+		}
+		If (servers.Count() == 0) {
+			servers.Add("1.1.1.1")
+			servers.Add("8.8.8.8")
+		}
+		Return servers
+	} As List As String
+
+	BuildDnsQuery (txId As Integer, host As String, qtype As Integer, buf As Long) {
+		If (host.Length() == 0 Or host.Length() > 250) Return -1
+		For (hi As Long In Range(12)) Unsafe.Store8(buf + hi, 0L)
+		Unsafe.Store8(buf + 0L, Bits.And(Bits.ShiftRight(txId, 8), 255) As Long)
+		Unsafe.Store8(buf + 1L, Bits.And(txId, 255) As Long)
+		Unsafe.Store8(buf + 2L, 1L)
+		Unsafe.Store8(buf + 5L, 1L)
+		Set pos As Long = 12L
+		For (lbl As String In host.Split(".")) {
+			If (lbl == "") Continue
+			Set ln As Integer = lbl.Length()
+			If (ln > 63 Or pos + 1L + (ln As Long) + 5L > 512L) Return -1
+			Unsafe.Store8(buf + pos, ln As Long)
+			pos += 1L
+			For (ci As Integer In Range(ln)) {
+				Unsafe.Store8(buf + pos, lbl.Code(ci) As Long)
+				pos += 1L
+			}
+		}
+		Unsafe.Store8(buf + pos, 0L)
+		pos += 1L
+		Unsafe.Store8(buf + pos, 0L)
+		Unsafe.Store8(buf + pos + 1L, qtype As Long)
+		Unsafe.Store8(buf + pos + 2L, 0L)
+		Unsafe.Store8(buf + pos + 3L, 1L)
+		Return (pos + 4L) As Integer
+	} As Integer
+
+	SkipDnsName (pkt As Long, total As Integer, startOff As Integer) {
+		Set p As Integer = startOff
+		Set steps As Integer = 0
+		While (p < total And steps < 256) {
+			Set b As Integer = Unsafe.Load8(pkt + (p As Long)) As Integer
+			If (b == 0) Return p + 1
+			If (b >= 192) {
+				If (p + 2 > total) Return -1
+				Return p + 2
+			}
+			p += 1 + b
+			steps += 1
+		}
+		Return -1
+	} As Integer
+
+	ReadU16BE (pkt As Long, off As Integer) {
+		Return (Unsafe.Load8(pkt + (off As Long)) * 256L + Unsafe.Load8(pkt + (off + 1) As Long)) As Integer
+	} As Integer
+
+	ParseDnsResponse (pkt As Long, total As Integer, expectTxId As Integer, wantType As Integer, outIps As Link As List As String) {
+		If (total < 12) Return
+		Set rxId As Integer = ReadU16BE(pkt, 0)
+		If (rxId != expectTxId) Return
+		Set flags As Integer = ReadU16BE(pkt, 2)
+		If (Bits.And(flags, 32768) == 0 Or Bits.And(flags, 15) != 0) Return
+		Set qd As Integer = ReadU16BE(pkt, 4)
+		Set an As Integer = ReadU16BE(pkt, 6)
+		Set pos As Integer = 12
+		For (qi As Integer In Range(qd)) {
+			pos = SkipDnsName(pkt, total, pos)
+			If (pos < 0 Or pos + 4 > total) Return
+			pos += 4
+		}
+		For (ai As Integer In Range(an)) {
+			pos = SkipDnsName(pkt, total, pos)
+			If (pos < 0 Or pos + 10 > total) Return
+			Set rtype As Integer = ReadU16BE(pkt, pos)
+			Set rclass As Integer = ReadU16BE(pkt, pos + 2)
+			Set rdlen As Integer = ReadU16BE(pkt, pos + 8)
+			pos += 10
+			If (pos + rdlen > total) Return
+			If (rclass == 1 And rtype == wantType) {
+				If (wantType == 1 And rdlen == 4) {
+					Set ip4 As String = FormatIpv4(pkt + (pos As Long))
+					If (Not outIps.Contains(ip4)) outIps.Add(ip4)
+				} Else If (wantType == 28 And rdlen == 16) {
+					Set ip6 As String = FormatIpv6(pkt + (pos As Long))
+					If (Not outIps.Contains(ip6)) outIps.Add(ip6)
+				}
+			}
+			pos += rdlen
+		}
+	}
+} As Static

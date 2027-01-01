@@ -1,0 +1,11 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains has no method #
+# @tags negative,phase2 #
+
+Class UnknownMethod {
+	Main () {
+		Set s As String = "hi"
+		s.NoSuchMethod()
+	}
+}

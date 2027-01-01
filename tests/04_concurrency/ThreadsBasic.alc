@@ -1,5 +1,5 @@
 # @expect pass #
-# @modes gc #
+# @modes gc,own #
 # @flags default,--fast #
 # @tags regression,concurrency #
 Use Assert
@@ -37,13 +37,11 @@ Class ThreadsBasic {
 		Assert.EqL(counter.Get(), 4000L, "atomic counter")
 		Assert.Eq(shared, 4000, "mutex sum")
 
-		# Worker error propagation #
 		Set bad As Thread = Thread.Spawn(Lambda () { Throw Error.Create("boom") })
 		bad.Join()
 		Assert.True(bad.HasError(), "worker has error")
 		Assert.EqS(bad.ErrorMessage(), "boom", "worker error message")
 
-		# CondVar signal/wait #
 		Set cv As CondVar
 		Set ready As AtomicLong
 		Set cmu As Mutex
@@ -60,7 +58,6 @@ Class ThreadsBasic {
 		prod.Join()
 		Assert.EqL(ready.Get(), 1L, "condvar wake")
 
-		# Sequential spawns verify slot reuse & Handle release #
 		For (s As Integer In Range(50)) {
 			Set st As Thread = Thread.Spawn(Lambda () { Set u2 As Long = counter.Increment() })
 			st.Join()

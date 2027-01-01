@@ -1,0 +1,12 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains Arithmetic overflow #
+# @tags runtime_fail #
+
+Class IntNegOverflow {
+	Main () {
+		Set x As Integer = -2147483647 - 1
+		Set y As Integer = -x
+	}
+}

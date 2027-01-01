@@ -1,0 +1,13 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains has no field #
+# @tags negative,phase2 #
+
+Class UnknownField {
+	Set X As Public Integer = 0
+
+	Main () {
+		Set u As UnknownField
+		Set y As Integer = u.NoSuch
+	}
+}

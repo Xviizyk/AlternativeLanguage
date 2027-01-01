@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains duplicate class #
+# @tags negative,phase2 #
+Use A/DupCls
+Use B/DupCls
+
+Class Main {
+	Main () {}
+}

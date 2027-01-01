@@ -1,0 +1,13 @@
+# @expect runtime_err #
+# @modes gc,arena #
+# @flags default #
+# @err_contains Arithmetic overflow #
+# @tags runtime_fail,phase1 #
+
+Class LongDivOverflow {
+	Main () {
+		Set x As Long = -9223372036854775807L - 1L
+		Set d As Long = -1L
+		Set y As Long = x / d
+	}
+}

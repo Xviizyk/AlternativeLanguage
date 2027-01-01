@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains is protected #
+# @tags negative,phase2 #
+Use BaseP
+
+Class Main {
+	Main () {
+		Set b As BaseP
+		Set x As Integer = b.Hidden()
+	}
+}

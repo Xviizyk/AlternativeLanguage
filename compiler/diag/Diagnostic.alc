@@ -1,0 +1,34 @@
+Class Diagnostic {
+	Set Severity As Public Integer = 1
+	Set Code As Public String = ""
+	Set File As Public String = ""
+	Set Line As Public Integer = 0
+	Set Col As Public Integer = 0
+	Set Len As Public Integer = 1
+	Set Message As Public String = ""
+	Set Hint As Public String = ""
+
+	Make (severity As Integer, code As String, file As String, line As Integer, col As Integer, len As Integer, msg As String, hint As String = "") {
+		Set d As Diagnostic
+		d.Severity = severity
+		d.Code = code
+		d.File = file
+		d.Line = line
+		d.Col = col
+		If (len < 1) {
+			d.Len = 1
+		} Else {
+			d.Len = len
+		}
+		d.Message = msg
+		d.Hint = hint
+		Return d
+	} As Static Diagnostic
+
+	FormatText () {
+		If (File == "" Or File == "<builtin>") Return Message
+		If (Line <= 0) Return File + ": " + Message
+		If (Col <= 0) Return File + ":" + Line As String + ": " + Message
+		Return File + ":" + Line As String + ":" + Col As String + ": " + Message
+	} As String
+} As Reference

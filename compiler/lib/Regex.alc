@@ -12,6 +12,8 @@ Class Regex {
 	Set StartState As Private Integer = 0
 	Set Pattern As Private String = ""
 	Set Pos As Private Integer = 0
+	Set IgnoreCase As Private Boolean = False
+	Set GroupCount As Private Integer = 0
 
 	AddState (kind As Integer, ch As Integer, out1 As Integer, out2 As Integer) {
 		Set id As Integer = SType.Count()
@@ -43,6 +45,14 @@ Class Regex {
 	IsDigit (c As Integer) { Return c >= 48 And c <= 57 } As Private Boolean
 	IsWord (c As Integer) { Return (c >= 48 And c <= 57) Or (c >= 65 And c <= 90) Or (c >= 97 And c <= 122) Or c == 95 } As Private Boolean
 	IsSpace (c As Integer) { Return c == 32 Or c == 9 Or c == 10 Or c == 13 Or c == 11 Or c == 12 } As Private Boolean
+	FoldCase (c As Integer) As Private Integer {
+		If (IgnoreCase And c >= 65 And c <= 90) Return c + 32
+		Return c
+	}
+	IsWordAt (text As String, idx As Integer) As Private Boolean {
+		If (idx < 0 Or idx >= text.Length()) Return False
+		Return IsWord(text.Code(idx))
+	}
 
 	MatchBuiltin (kind As Integer, c As Integer) {
 		If (kind == 0) Return IsDigit(c)
@@ -150,10 +160,25 @@ Class Regex {
 		Set c As Integer = Pattern.Code(Pos)
 		Pos += 1
 		If (c == 40) {
-			Set inner As Integer = ParseAlt(outPatches)
+			If (Pos + 1 < Pattern.Length() And Pattern.Code(Pos) == 63 And Pattern.Code(Pos + 1) == 58) {
+				Pos += 2
+				Set ncInner As Integer = ParseAlt(outPatches)
+				If (Pos >= Pattern.Length() Or Pattern.Code(Pos) != 41) Throw Error.Create("Regex: unclosed '(?:'")
+				Pos += 1
+				Return ncInner
+			}
+			Set gid As Integer = GroupCount + 1
+			GroupCount = gid
+			Set gOpen As Integer = AddState(10, gid, -1, -1)
+			Set innerP As List As Integer
+			Set inner As Integer = ParseAlt(innerP)
 			If (Pos >= Pattern.Length() Or Pattern.Code(Pos) != 41) Throw Error.Create("Regex: unclosed '('")
 			Pos += 1
-			Return inner
+			Set gClose As Integer = AddState(11, gid, -1, -1)
+			SOut[gOpen] = inner
+			Patch(innerP, gClose)
+			outPatches.Add(gClose * 2)
+			Return gOpen
 		}
 		If (c == 91) {
 			Set cid As Integer = ParseClass()
@@ -186,6 +211,16 @@ Class Regex {
 			If (e == 87) bk = 3
 			If (e == 115) bk = 4
 			If (e == 83) bk = 5
+			If (e == 98) {
+				Set wb As Integer = AddState(8, 0, -1, -1)
+				outPatches.Add(wb * 2)
+				Return wb
+			}
+			If (e == 66) {
+				Set nwb As Integer = AddState(9, 0, -1, -1)
+				outPatches.Add(nwb * 2)
+				Return nwb
+			}
 			If (bk >= 0) {
 				Set off As Integer = CData.Count()
 				CData.Add(2)
@@ -208,7 +243,9 @@ Class Regex {
 
 	ParseRepeat (outPatches As Link As List As Integer) {
 		Set atomStart As Integer = Pos
+		Set gcBefore As Integer = GroupCount
 		Set start As Integer = ParseAtom(outPatches)
+		Set gcAfter As Integer = GroupCount
 		Set atomEnd As Integer = Pos
 		While (Pos < Pattern.Length()) {
 			Set q As Integer = Pattern.Code(Pos)
@@ -276,6 +313,7 @@ Class Regex {
 					rep = 1
 					While (rep < lo) {
 						Pos = atomStart
+						GroupCount = gcBefore
 						Set np As List As Integer
 						Set ns As Integer = ParseAtom(np)
 						Patch(curOut, ns)
@@ -286,6 +324,7 @@ Class Regex {
 				}
 				If (hi < 0) {
 					Pos = atomStart
+					GroupCount = gcBefore
 					Set lp As List As Integer
 					Set ls As Integer = ParseAtom(lp)
 					Set spL As Integer = AddState(3, 0, ls, -1)
@@ -297,6 +336,7 @@ Class Regex {
 					Set optCnt As Integer = hi - lo
 					For (oi As Integer In Range(optCnt)) {
 						Pos = atomStart
+						GroupCount = gcBefore
 						Set op As List As Integer
 						Set os As Integer = ParseAtom(op)
 						Set spO As Integer = AddState(3, 0, os, -1)
@@ -306,6 +346,7 @@ Class Regex {
 						curOut.Add(spO * 2 + 1)
 					}
 				}
+				GroupCount = gcAfter
 				Pos = afterQ
 				start = curStart
 				outPatches.Clear()
@@ -355,7 +396,9 @@ Class Regex {
 		Return left
 	} As Private Integer
 
-	Compile (pattern As String) {
+	CompileFlags (pattern As String, ignoreCase As Boolean) {
+		IgnoreCase = ignoreCase
+		GroupCount = 0
 		SType.Clear()
 		SChar.Clear()
 		SOut.Clear()
@@ -373,6 +416,10 @@ Class Regex {
 		Patch(patches, matchId)
 	}
 
+	Compile (pattern As String) {
+		CompileFlags(pattern, False)
+	}
+
 	AddEps (sid As Integer, text As String, idx As Integer, dst As Link As List As Integer, seen As Link As List As Integer, gen As Integer) {
 		If (sid < 0 Or seen[sid] == gen) Return
 		seen[sid] = gen
@@ -386,6 +433,12 @@ Class Regex {
 			If (idx == 0 Or text.Code(idx - 1) == 10) AddEps(SOut[sid], text, idx, dst, seen, gen)
 		} Else If (k == 7) {
 			If (idx == text.Length() Or text.Code(idx) == 10) AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else If (k == 8) {
+			If (IsWordAt(text, idx - 1) != IsWordAt(text, idx)) AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else If (k == 9) {
+			If (IsWordAt(text, idx - 1) == IsWordAt(text, idx)) AddEps(SOut[sid], text, idx, dst, seen, gen)
+		} Else If (k == 10 Or k == 11) {
+			AddEps(SOut[sid], text, idx, dst, seen, gen)
 		} Else {
 			dst.Add(sid)
 		}
@@ -395,15 +448,16 @@ Class Regex {
 		Set off As Integer = SClassOff[sid]
 		Set cnt As Integer = SClassLen[sid]
 		Set hit As Boolean = False
+		Set fch As Integer = FoldCase(ch)
 		For (i As Integer In Range(cnt)) {
 			Set k As Integer = CData[off + i * 3]
 			Set a As Integer = CData[off + i * 3 + 1]
 			Set b As Integer = CData[off + i * 3 + 2]
-			If (k == 0 And ch == a) {
+			If (k == 0 And fch == FoldCase(a)) {
 				hit = True
 				Break
 			}
-			If (k == 1 And ch >= a And ch <= b) {
+			If (k == 1 And ((ch >= a And ch <= b) Or (IgnoreCase And fch >= FoldCase(a) And fch <= FoldCase(b)))) {
 				hit = True
 				Break
 			}
@@ -438,7 +492,7 @@ Class Regex {
 			gen += 1
 			For (s2 As Integer In curr) {
 				Set k As Integer = SType[s2]
-				If (k == 0 And SChar[s2] == ch) {
+				If (k == 0 And FoldCase(SChar[s2]) == FoldCase(ch)) {
 					AddEps(SOut[s2], text, idx + 1, nxt, seen, gen)
 				} Else If (k == 1 And ch != 10) {
 					AddEps(SOut[s2], text, idx + 1, nxt, seen, gen)
@@ -485,6 +539,110 @@ Class Regex {
 		}
 		Return out
 	} As List As String
+
+	AddEpsCap (sid As Integer, text As String, idx As Integer, capSrc As Link As List As Integer, capOff As Integer, width As Integer, dstStates As Link As List As Integer, dstCaps As Link As List As Integer, seen As Link As List As Integer, gen As Integer) As Private {
+		If (sid < 0 Or seen[sid] == gen) Return
+		seen[sid] = gen
+		Set k As Integer = SType[sid]
+		If (k == 3) {
+			AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+			AddEpsCap(SOut2[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 4) {
+			AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 6) {
+			If (idx == 0 Or text.Code(idx - 1) == 10) AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 7) {
+			If (idx == text.Length() Or text.Code(idx) == 10) AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 8) {
+			If (IsWordAt(text, idx - 1) != IsWordAt(text, idx)) AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 9) {
+			If (IsWordAt(text, idx - 1) == IsWordAt(text, idx)) AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+		} Else If (k == 10 Or k == 11) {
+			Set gid As Integer = SChar[sid]
+			Set slotIdx As Integer = gid * 2
+			If (k == 11) slotIdx += 1
+			Set oldV As Integer = capSrc[capOff + slotIdx]
+			capSrc[capOff + slotIdx] = idx
+			AddEpsCap(SOut[sid], text, idx, capSrc, capOff, width, dstStates, dstCaps, seen, gen)
+			capSrc[capOff + slotIdx] = oldV
+		} Else {
+			dstStates.Add(sid)
+			For (wi As Integer In Range(width)) dstCaps.Add(capSrc[capOff + wi])
+		}
+	}
+
+	MatchGroupsFrom (text As String, startIdx As Integer) As Private List As String {
+		Set res As List As String
+		Set nStates As Integer = SType.Count()
+		If (nStates == 0) Return res
+		Set width As Integer = (GroupCount + 1) * 2
+		Set seen As List As Integer
+		For (si As Integer In Range(nStates)) seen.Add(0)
+		Set initCaps As List As Integer
+		For (wi As Integer In Range(width)) initCaps.Add(-1)
+		initCaps[0] = startIdx
+		Set currS As List As Integer
+		Set currC As List As Integer
+		Set gen As Integer = 1
+		AddEpsCap(StartState, text, startIdx, initCaps, 0, width, currS, currC, seen, gen)
+		Set bestCaps As List As Integer
+		Set idx As Integer = startIdx
+		Set n As Integer = text.Length()
+		While (True) {
+			For (ti As Integer In Range(currS.Count())) {
+				If (SType[currS[ti]] == 5) {
+					bestCaps.Clear()
+					Set bOff As Integer = ti * width
+					For (bi As Integer In Range(width)) bestCaps.Add(currC[bOff + bi])
+					bestCaps[1] = idx
+					Break
+				}
+			}
+			If (idx >= n Or currS.Count() == 0) Break
+			Set ch As Integer = text.Code(idx)
+			Set nxtS As List As Integer
+			Set nxtC As List As Integer
+			gen += 1
+			For (ti2 As Integer In Range(currS.Count())) {
+				Set s2 As Integer = currS[ti2]
+				Set k2 As Integer = SType[s2]
+				Set off2 As Integer = ti2 * width
+				If (k2 == 0 And FoldCase(SChar[s2]) == FoldCase(ch)) {
+					AddEpsCap(SOut[s2], text, idx + 1, currC, off2, width, nxtS, nxtC, seen, gen)
+				} Else If (k2 == 1 And ch != 10) {
+					AddEpsCap(SOut[s2], text, idx + 1, currC, off2, width, nxtS, nxtC, seen, gen)
+				} Else If (k2 == 2 And MatchClassState(s2, ch)) {
+					AddEpsCap(SOut[s2], text, idx + 1, currC, off2, width, nxtS, nxtC, seen, gen)
+				}
+			}
+			currS = nxtS
+			currC = nxtC
+			idx += 1
+		}
+		If (bestCaps.Count() == 0) Return res
+		For (g As Integer In Range(GroupCount + 1)) {
+			Set gs As Integer = bestCaps[g * 2]
+			Set ge As Integer = bestCaps[g * 2 + 1]
+			If (gs >= 0 And ge >= gs) {
+				res.Add(text.Substring(gs, ge - gs))
+			} Else {
+				res.Add("")
+			}
+		}
+		Return res
+	}
+
+	MatchGroups (text As String, fromPos As Integer = 0) As List As String {
+		Set i As Integer = fromPos
+		Set n As Integer = text.Length()
+		While (i <= n) {
+			Set g As List As String = MatchGroupsFrom(text, i)
+			If (g.Count() > 0) Return g
+			i += 1
+		}
+		Set empty As List As String
+		Return empty
+	}
 
 	Replace (text As String, replacement As String) {
 		Set sb As StringBuilder

@@ -31,6 +31,7 @@ Class Arch By Bytes {
 	Set Windows As Public Boolean
 	Set Darwin As Public Boolean = False
 	Set FastMode As Public Boolean = False
+	Set CrashHandlerLabel As Public String = ""
 	Set MulCheckedLabel As Public String = ""
 	Set DivCheckedLabel As Public String = ""
 	Set ModCheckedLabel As Public String = ""
@@ -49,6 +50,7 @@ Class Arch By Bytes {
 	Set GcNoScanInnerLabel As Public String = ""
 	Set OwnAllocInnerLabel As Public String = ""
 	Set OwnFreeInnerLabel As Public String = ""
+	Set ArenaAllocInnerLabel As Public String = ""
 
 	Apply (kind As Integer, pos As Integer, target As Integer, codeBase As Integer) As Abstract
 	BeginFunc (name As String, nparams As Integer, nlocals As Integer) As Abstract
@@ -166,52 +168,70 @@ Class Arch By Bytes {
 	} As String
 
 	Op (op As String, a As String, b As String) {
-		If (op == "const") {
-			PushConst(a As Long)
-		} Else If (op == "saveregs") {
-			SaveRegs(a)
-		} Else If (op == "dynsym") {
-			LoadDynSym()
-		} Else If (op == "ccall") {
-			CCall(a As Integer)
-		} Else If (op == "ccallfp") {
-			CCallFp(a As Integer)
-		} Else If (op == "wincallfp") {
-			WinCallFp(a As Integer)
-		} Else If (op == "wndprocaddr") {
-			PushAddr("al_wndproc")
-		} Else If (op == "wldispatchaddr") {
-			WlDispatchAddr()
-		} Else If (op == "callal") {
-			CallAl()
-		} Else If (op == "str" Or op == "descaddr" Or op == "faddr" Or op == "gaddr") {
-			PushAddr(a)
-		} Else If (op == "ldloc") {
+		If (op == "ldloc") {
 			LoadLocal(a As Integer)
+		} Else If (op == "const") {
+			PushConst(a As Long)
 		} Else If (op == "stloc") {
 			StoreLocal(a As Integer)
+		} Else If (op == "call") {
+			CallFunc(a, b As Integer)
+		} Else If (op == "ldf") {
+			LoadField(a As Integer)
+		} Else If (op == "stf") {
+			StoreField(a As Integer)
+		} Else If (op == "add32") {
+			Arith("add", 0)
+		} Else If (op == "add") {
+			Arith("add", 1)
+		} Else If (op == "sub32") {
+			Arith("sub", 0)
+		} Else If (op == "sub") {
+			Arith("sub", 1)
+		} Else If (op == "jz") {
+			JumpIfZero(Local(a))
+		} Else If (op == "jnz") {
+			JumpIfNotZero(Local(a))
+		} Else If (op == "jmp") {
+			Jump(Local(a))
+		} Else If (op == "label") {
+			PlaceLabel(Local(a))
+		} Else If (op == "drop") {
+			DropTop()
+		} Else If (op == "dup") {
+			DupTop()
+		} Else If (op == "eq" Or op == "ne" Or op == "lt" Or op == "le" Or op == "gt" Or op == "ge") {
+			Compare(op)
+		} Else If (op == "ret") {
+			EmitReturn()
+		} Else If (op == "callrt") {
+			CallRuntime(a, b As Integer)
+		} Else If (op == "str" Or op == "descaddr" Or op == "faddr" Or op == "gaddr") {
+			PushAddr(a)
+		} Else If (op == "mul32") {
+			Arith("mul", 0)
+		} Else If (op == "mul") {
+			Arith("mul", 1)
+		} Else If (op == "new") {
+			NewObject(a As Integer, b)
 		} Else If (op == "gload") {
 			LoadGlobal(a)
 		} Else If (op == "gstore") {
 			StoreGlobal(a)
-		} Else If (op == "dup") {
-			DupTop()
-		} Else If (op == "drop") {
-			DropTop()
-		} Else If (op == "swap") {
-			SwapTop()
-		} Else If (op == "add") {
-			Arith("add", 1)
-		} Else If (op == "sub") {
-			Arith("sub", 1)
-		} Else If (op == "mul") {
-			Arith("mul", 1)
-		} Else If (op == "add32") {
-			Arith("add", 0)
-		} Else If (op == "sub32") {
-			Arith("sub", 0)
-		} Else If (op == "mul32") {
-			Arith("mul", 0)
+		} Else If (op == "callv") {
+			CallVirtual(a As Integer, b As Integer)
+		} Else If (op == "not") {
+			LogicalNot()
+		} Else If (op == "safepoint") {
+			Safepoint()
+		} Else If (op == "loc") {
+			PushEnd = -1
+			CompareEnd = -1
+			FloatEnd = -1
+			PendClear()
+			LinePos.Add(Data.Count())
+			LineFile.Add(a As Integer)
+			LineNum.Add(b As Integer)
 		} Else If (op == "div") {
 			Divide(False, 1)
 		} Else If (op == "mod") {
@@ -224,10 +244,16 @@ Class Arch By Bytes {
 			Negate(1)
 		} Else If (op == "neg32") {
 			Negate(0)
-		} Else If (op == "eq" Or op == "ne" Or op == "lt" Or op == "le" Or op == "gt" Or op == "ge") {
-			Compare(op)
+		} Else If (op == "swap") {
+			SwapTop()
+		} Else If (op == "and" Or op == "or" Or op == "xor") {
+			Bitwise(op)
+		} Else If (op == "shl" Or op == "shr" Or op == "sar") {
+			Shift(op)
 		} Else If (op == "frame") {
 			PushFrame()
+		} Else If (op == "calli") {
+			CallIndirect(a As Integer)
 		} Else If (op == "fadd" Or op == "fsub" Or op == "fmul" Or op == "fdiv") {
 			FloatArith(op)
 		} Else If (op == "flt" Or op == "fle" Or op == "fgt" Or op == "fge" Or op == "feq" Or op == "fne") {
@@ -236,44 +262,6 @@ Class Arch By Bytes {
 			FloatSqrt()
 		} Else If (op == "i2d" Or op == "d2i" Or op == "f2f") {
 			Convert(op)
-		} Else If (op == "not") {
-			LogicalNot()
-		} Else If (op == "and" Or op == "or" Or op == "xor") {
-			Bitwise(op)
-		} Else If (op == "shl" Or op == "shr" Or op == "sar") {
-			Shift(op)
-		} Else If (op == "loc") {
-			PushEnd = -1
-			CompareEnd = -1
-			FloatEnd = -1
-			PendClear()
-			LinePos.Add(Data.Count())
-			LineFile.Add(a As Integer)
-			LineNum.Add(b As Integer)
-		} Else If (op == "label") {
-			PlaceLabel(Local(a))
-		} Else If (op == "jmp") {
-			Jump(Local(a))
-		} Else If (op == "jz") {
-			JumpIfZero(Local(a))
-		} Else If (op == "jnz") {
-			JumpIfNotZero(Local(a))
-		} Else If (op == "call") {
-			CallFunc(a, b As Integer)
-		} Else If (op == "callrt") {
-			CallRuntime(a, b As Integer)
-		} Else If (op == "calli") {
-			CallIndirect(a As Integer)
-		} Else If (op == "callv") {
-			CallVirtual(a As Integer, b As Integer)
-		} Else If (op == "ret") {
-			EmitReturn()
-		} Else If (op == "ldf") {
-			LoadField(a As Integer)
-		} Else If (op == "stf") {
-			StoreField(a As Integer)
-		} Else If (op == "new") {
-			NewObject(a As Integer, b)
 		} Else If (op == "ld8") {
 			LoadMem(1, False)
 		} Else If (op == "ld16") {
@@ -292,14 +280,6 @@ Class Arch By Bytes {
 			StoreMem(4)
 		} Else If (op == "st64") {
 			StoreField(0)
-		} Else If (op == "arch") {
-			PushConst(ArchId As Long)
-		} Else If (op == "import") {
-			ImportAddress()
-		} Else If (op == "wincall") {
-			WinCall(a As Integer)
-		} Else If (op == "sys") {
-			SysCall(a As Integer)
 		} Else If (op == "try") {
 			TryBlock(Local(a))
 		} Else If (op == "endtry") {
@@ -308,6 +288,40 @@ Class Arch By Bytes {
 			CatchValue()
 		} Else If (op == "throw") {
 			ThrowValue()
+		} Else If (op == "gcsafeenter") {
+			GcSafeEnter()
+		} Else If (op == "gcsafeexit") {
+			GcSafeExit()
+		} Else If (op == "cpupause") {
+			CpuPause()
+		} Else If (op == "memfence") {
+			MemFence()
+		} Else If (op == "cas64") {
+			AtomicCas64()
+		} Else If (op == "arch") {
+			PushConst(ArchId As Long)
+		} Else If (op == "saveregs") {
+			SaveRegs(a)
+		} Else If (op == "dynsym") {
+			LoadDynSym()
+		} Else If (op == "ccall") {
+			CCall(a As Integer)
+		} Else If (op == "ccallfp") {
+			CCallFp(a As Integer)
+		} Else If (op == "wincallfp") {
+			WinCallFp(a As Integer)
+		} Else If (op == "wndprocaddr") {
+			PushAddr("al_wndproc")
+		} Else If (op == "wldispatchaddr") {
+			WlDispatchAddr()
+		} Else If (op == "callal") {
+			CallAl()
+		} Else If (op == "import") {
+			ImportAddress()
+		} Else If (op == "wincall") {
+			WinCall(a As Integer)
+		} Else If (op == "sys") {
+			SysCall(a As Integer)
 		} Else If (op == "flushcode") {
 			FlushCode()
 		} Else If (op == "callc0") {
@@ -318,18 +332,10 @@ Class Arch By Bytes {
 			ThreadEntryAddr()
 		} Else If (op == "winthreadthunkaddr") {
 			WinThreadThunkAddr()
-		} Else If (op == "cas64") {
-			AtomicCas64()
-		} Else If (op == "cpupause") {
-			CpuPause()
-		} Else If (op == "memfence") {
-			MemFence()
-		} Else If (op == "safepoint") {
-			Safepoint()
-		} Else If (op == "gcsafeenter") {
-			GcSafeEnter()
-		} Else If (op == "gcsafeexit") {
-			GcSafeExit()
+		} Else If (op == "crashthunkaddr") {
+			CrashThunkAddr()
+		} Else If (op == "sigrestoreraddr") {
+			SigRestorerAddr()
 		} Else If (op == "simdcaps") {
 			SimdCaps()
 		} Else If (op == "simdbinf32") {
@@ -383,6 +389,14 @@ Class Arch By Bytes {
 	}
 
 	WinThreadThunkAddr () {
+		PushConst(0L)
+	}
+
+	CrashThunkAddr () {
+		PushConst(0L)
+	}
+
+	SigRestorerAddr () {
 		PushConst(0L)
 	}
 

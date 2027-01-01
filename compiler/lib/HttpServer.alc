@@ -1,0 +1,132 @@
+Use Socket
+Use Text
+Use StringBuilder
+Use ByteData
+Use Memory
+Use HttpRequest
+Use Json
+
+Class HttpServer {
+	Set Listener As Private Maybe Socket = Null
+
+	Listen (ip As String, port As Integer, backlog As Integer = 32) As Static HttpServer {
+		Set srv As HttpServer
+		srv.Listener = Socket.TcpListen(ip, port, backlog, True)
+		Return srv
+	}
+
+	AcceptOne (timeoutMs As Integer = 1000) As Maybe HttpRequest {
+		If (Listener Is Null) Return Null
+		Set ls As Link As Socket = Listener As NotMaybe
+		If (ls.Poll(True, False, timeoutMs) <= 0) Return Null
+		Set cm As Maybe Socket = ls.AcceptClient()
+		If (cm Is Null) Return Null
+		Set cli As Socket = cm As NotMaybe
+		Set uB As Boolean = cli.SetBlocking(True)
+		Set uT As Boolean = cli.SetRecvTimeout(5000)
+		Set reqLine As String = cli.RecvLine(8192)
+		If (reqLine == "") {
+			cli.Shutdown()
+			Return Null
+		}
+		Set parts As List As String = reqLine.Split(" ")
+		If (parts.Count() < 2) {
+			cli.Shutdown()
+			Return Null
+		}
+		Set req As HttpRequest
+		req.Method = parts[0].ToUpper()
+		Set target As String = parts[1]
+		Set qm As Integer = target.IndexOf("?", 0)
+		If (qm >= 0) {
+			req.Path = target.Substring(0, qm)
+			req.Query = target.Substring(qm + 1)
+		} Else {
+			req.Path = target
+		}
+		While (True) {
+			Set hl As String = cli.RecvLine(8192)
+			If (hl == "") Break
+			Set col As Integer = hl.IndexOf(":", 0)
+			If (col > 0) req.Headers.Put(hl.Substring(0, col).Trim().ToLower(), hl.Substring(col + 1).Trim())
+		}
+		Set clen As Integer = 0
+		If (req.Headers.Has("content-length")) {
+			Try { clen = req.Headers.Get("content-length") As Integer } Catch (e As Error) { clen = 0 }
+		}
+		If (clen > 0 And clen <= 16777216) {
+			Set bodyData As ByteData
+			bodyData.Init(clen)
+			bodyData.Clear()
+			Set tmpB As Long = Memory.HeapAlloc(8192L)
+			Try {
+				Set rem As Integer = clen
+				While (rem > 0) {
+					Set want As Integer = rem
+					If (want > 8192) want = 8192
+					Set nr As Integer = cli.RecvPtr(tmpB, want)
+					If (nr <= 0) Break
+					bodyData.AppendPtr(tmpB, nr)
+					rem -= nr
+				}
+				req.Body = bodyData.ToUtf8String()
+			} Finally {
+				Memory.HeapFree(tmpB)
+				bodyData.Free()
+			}
+		}
+		req.Client = cli
+		Return req
+	}
+
+	Respond (req As Link As HttpRequest, status As Integer, reason As String, contentType As String, body As String) {
+		If (req.Client Is Null) Return
+		Set cli As Link As Socket = req.Client As NotMaybe
+		Set sb As StringBuilder
+		sb.Append("HTTP/1.1 " + status As String + " " + reason + "\r\n")
+		sb.Append("Content-Type: " + contentType + "\r\n")
+		sb.Append("Content-Length: " + Text.Utf8Length(body) As String + "\r\n")
+		sb.Append("Connection: close\r\n\r\n")
+		sb.Append(body)
+		Set uOk As Boolean = cli.SendAllText(sb.ToText())
+		cli.Shutdown()
+		req.Client = Null
+	}
+
+	ReasonFor (status As Integer) As Static String {
+		If (status == 200) Return "OK"
+		If (status == 201) Return "Created"
+		If (status == 204) Return "No Content"
+		If (status == 301) Return "Moved Permanently"
+		If (status == 302) Return "Found"
+		If (status == 304) Return "Not Modified"
+		If (status == 400) Return "Bad Request"
+		If (status == 401) Return "Unauthorized"
+		If (status == 403) Return "Forbidden"
+		If (status == 404) Return "Not Found"
+		If (status == 405) Return "Method Not Allowed"
+		If (status == 409) Return "Conflict"
+		If (status == 500) Return "Internal Server Error"
+		If (status == 503) Return "Service Unavailable"
+		Return "OK"
+	}
+
+	RespondText (req As Link As HttpRequest, status As Integer, text As String) {
+		Respond(req, status, ReasonFor(status), "text/plain; charset=utf-8", text)
+	}
+
+	RespondJson (req As Link As HttpRequest, status As Integer, jsonBody As String) {
+		Respond(req, status, ReasonFor(status), "application/json; charset=utf-8", jsonBody)
+	}
+
+	RespondJsonObj (req As Link As HttpRequest, status As Integer, json As Link As Json) {
+		Respond(req, status, ReasonFor(status), "application/json; charset=utf-8", json.Stringify(False))
+	}
+
+	Close () {
+		If (Listener IsNot Null) {
+			(Listener As NotMaybe).Shutdown()
+			Listener = Null
+		}
+	}
+} As Reference

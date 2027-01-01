@@ -1,0 +1,117 @@
+# @expect pass #
+# @modes gc #
+# @flags default,--fast #
+# @tags regression #
+Use Assert
+Use ByteArray
+Use Unsafe
+Use ../../compiler/frontend/AstNode
+Use ../../compiler/frontend/AstLoader
+Use ../../compiler/frontend/AstLayout
+Use ../../compiler/frontend/AstTypeCheck
+Use ../../compiler/frontend/IrModule
+Use ../../compiler/frontend/AstLower
+Use ../../compiler/frontend/IrOpt2
+Use ../../compiler/frontend/Ir2Interp
+Use ../../compiler/arch/RegCodegenX64
+Use ../../compiler/arch/RegCodegenA64
+Use ../../compiler/backend/DataSection
+Use ../../compiler/backend/Target
+Use ../../compiler/linker/Linker
+
+Class V2FullPipelineTest {
+	Main () {
+		Set loader As AstLoader
+		loader.Overrides["Named.alc"] = "Interface Named {\n\tTag () As Integer\n}\n"
+		loader.Overrides["Animal.alc"] = "Class Animal {\n\tSet Age As Public Integer = 0\n\tSpeak () As Integer { Return 1 }\n\tBaseVal () As Integer { Return 10 }\n}\n"
+		loader.Overrides["Dog.alc"] = "Use Animal\nUse Named\n\nClass Dog By Animal Implements Named {\n\tSet Legs As Public Integer = 4\n\tSpeak () As Override Integer { Return 7 }\n\tTag () As Integer { Return 99 }\n}\n"
+		loader.Overrides["Box.alc"] = "Class Box Of T {\n\tSet Val As Public T\n\tGet () As T { Return Val }\n}\n"
+		loader.Overrides["Point.alc"] = "Struct Point {\n\tSet X As Public Float = 0.0F\n\tSet Y As Public Float = 0.0F\n}\n"
+		loader.Overrides["Main.alc"] = "Use Dog\nUse Box\nUse Point\n\nClass Main {\n\tFloatCalc () As Double {\n\t\tSet a As Double = 1.5\n\t\tSet b As Double = 2.5\n\t\tReturn a + b * 2.0\n\t}\n\tObjTest () As Integer {\n\t\tSet d As Dog\n\t\td.Age = 3\n\t\td.Legs = 4\n\t\tReturn d.Age + d.Legs + d.Speak() + d.BaseVal()\n\t}\n\tStrTest () As String {\n\t\tReturn \"hello-v2\"\n\t}\n\tTryTest () As Integer {\n\t\tSet r As Integer = 0\n\t\tTry {\n\t\t\tThrow 42\n\t\t} Catch (e As Integer) {\n\t\t\tr = e\n\t\t}\n\t\tReturn r\n\t}\n\tPickNull () As Integer {\n\t\tSet m As Maybe Integer = Null\n\t\tReturn m Otherwise 77\n\t}\n\tPickVal () As Integer {\n\t\tSet m As Maybe Integer = 55\n\t\tReturn m Otherwise 77\n\t}\n\tWhenAsTest () As Integer {\n\t\tSet d As Dog\n\t\td.Legs = 9\n\t\tSet a As Animal = d\n\t\tMatch (a) {\n\t\t\tWhen As Dog dg { Return dg.Legs }\n\t\t}\n\t\tReturn 0\n\t}\n\tOver (x As Integer) As Integer { Return x + 1 }\n\tOver (x As Integer, y As Integer) As Integer { Return x + y }\n\tOverTest () As Integer { Return Over(10) + Over(20, 30) }\n\tSum10 (a0 As Integer, a1 As Integer, a2 As Integer, a3 As Integer, a4 As Integer, a5 As Integer, a6 As Integer, a7 As Integer, a8 As Integer, a9 As Integer) As Integer {\n\t\tReturn a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9\n\t}\n\tCallSum10 () As Integer { Return Sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) }\n\tMain () As Integer {\n\t\tReturn ObjTest() + TryTest()\n\t}\n}\n"
+
+		Set emptyDirs As List As String
+		Set entryAst As AstNode = loader.LoadProgram("Main.alc", emptyDirs)
+		Set layout As AstLayout
+		layout.Build(loader)
+		Assert.EqS(layout.EnsureGeneric(loader, "Box", ["Integer"]), "Box_Integer", "generic class instantiated")
+		Assert.Eq(layout.SizeOf("Point"), 16, "packed Struct has no 8B header")
+		Assert.Eq(layout.FieldOffset("Dog", "Age"), 8, "inherited field offset")
+		Assert.Eq(layout.FieldOffset("Dog", "Legs"), 16, "subclass field offset")
+		Assert.Eq(layout.MethodSlot("Dog", "Speak"), layout.MethodSlot("Animal", "Speak"), "override reuses vtable slot")
+		Assert.True(layout.ImplementsIface("Dog", "Named"), "interface implemented")
+		Assert.True(layout.IfaceMark("Named") >= 0, "interface marker allocated")
+
+		Set tc As AstTypeCheck
+		Assert.True(tc.CheckProgram(loader, layout, "Main.alc"), "CheckProgram passed multi-file project")
+
+		Set lw As AstLower
+		lw.MemMode = "own"
+		Set mod As IrModule = lw.LowerWithLayout(loader, layout, "Main")
+		IrOpt2.Run(mod)
+		Assert.True(mod.Strings.Count() >= 1, "string interned")
+		Assert.True(mod.FloatConsts.Count() >= 1, "float interned")
+		Assert.True(mod.DescNames.Count() >= 2, "descriptors emitted")
+
+		Set interp As Ir2Interp
+		interp.ResetRuntime(mod)
+		Set fBits As Long = interp.CallFunc(mod, "Main_FloatCalc", [], 0)
+		Assert.Approx(Unsafe.AsDouble(fBits), 6.5, 0.0001, "v2 float expr 1.5 + 2.5 * 2.0")
+		Assert.EqL(interp.CallFunc(mod, "Main_ObjTest", [], 0), 24L, "v2 object fields + vtable + inherited method")
+		Assert.EqL(interp.CallFunc(mod, "Main_TryTest", [], 0), 42L, "v2 try/catch/throw")
+		Assert.EqL(interp.CallFunc(mod, "Main_PickNull", [], 0), 77L, "v2 OtherwiseExpr null branch")
+		Assert.EqL(interp.CallFunc(mod, "Main_PickVal", [], 0), 55L, "v2 OtherwiseExpr non-null branch")
+		Assert.EqL(interp.CallFunc(mod, "Main_WhenAsTest", [], 0), 9L, "v2 WhenAs variable binding")
+		Assert.EqL(interp.CallFunc(mod, "Main_OverTest", [], 0), 61L, "v2 overloaded methods")
+		Assert.EqL(interp.CallFunc(mod, "Main_CallSum10", [], 0), 55L, "v2 10-arg call")
+		Assert.EqL(interp.CallFunc(mod, "Main_Main", [], 0), 66L, "v2 Main executed end-to-end")
+		Assert.True(interp.FreedCount >= 1, "--mem own emitted FreeOwn executed")
+
+		Set cgX As RegCodegenX64
+		cgX.CompileModule(mod, "Main_Main")
+		Assert.True(cgX.HasExceptions, "x64 detected EH")
+		Assert.True(cgX.NeedsBumpAlloc, "x64 detected heap alloc")
+
+		Set dsX As DataSection
+		For (si As Integer In Range(mod.Strings.Count())) dsX.AddString("S_V2_" + si As String, mod.Strings[si])
+		For (fi As Integer In Range(mod.FloatConsts.Count())) {
+			dsX.Define(mod.FloatLabels[fi])
+			dsX.U64(Unsafe.DoubleBits(AlRuntime.f_parse(mod.FloatConsts[fi])))
+		}
+		For (di As Integer In Range(mod.DescNames.Count())) dsX.AddDesc(mod.DescNames[di], mod.DescWords[di].Split(" "))
+		dsX.AddGlobal("g_handlers")
+		dsX.AddGlobal("g_v2_hp")
+		dsX.AddGlobal("g_v2_end")
+		Set tX As Target
+		Assert.EqS(tX.Parse("linux-x64"), "", "linux-x64 ok")
+		Set rtX As List As Integer
+		Set icX As List As Integer
+		Set lnkX As Linker
+		Set elfX As List As Integer = lnkX.Build(tX, cgX, dsX, rtX, "", "", icX, False)
+		Assert.Eq(elfX[0], 127, "x64 ELF magic 0x7f")
+		Assert.Eq(elfX[18], 62, "x64 e_machine 62")
+
+		Set cgA As RegCodegenA64
+		cgA.Darwin = True
+		cgA.CompileModule(mod, "Main_Main")
+		Assert.True(cgA.HasExceptions, "a64 detected EH")
+		Assert.True(cgA.NeedsBumpAlloc, "a64 detected heap alloc")
+		Set dsA As DataSection
+		For (si2 As Integer In Range(mod.Strings.Count())) dsA.AddString("S_V2_" + si2 As String, mod.Strings[si2])
+		For (fi2 As Integer In Range(mod.FloatConsts.Count())) {
+			dsA.Define(mod.FloatLabels[fi2])
+			dsA.U64(Unsafe.DoubleBits(AlRuntime.f_parse(mod.FloatConsts[fi2])))
+		}
+		For (di2 As Integer In Range(mod.DescNames.Count())) dsA.AddDesc(mod.DescNames[di2], mod.DescWords[di2].Split(" "))
+		dsA.AddGlobal("g_handlers")
+		dsA.AddGlobal("g_v2_hp")
+		dsA.AddGlobal("g_v2_end")
+		Set tA As Target
+		Assert.EqS(tA.Parse("macos-arm64"), "", "macos-arm64 ok")
+		Set lnkA As Linker
+		Set mach As ByteArray = lnkA.BuildMachO(tA, cgA, dsA, "v2_full_mac")
+		Assert.Eq(mach.Get(0), 207, "Mach-O magic 0xCF")
+		mach.Free()
+
+		Assert.Done()
+	}
+}

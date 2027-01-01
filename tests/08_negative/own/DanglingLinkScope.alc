@@ -1,0 +1,14 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains cannot outlive #
+# @tags negative,memory,phase3 #
+
+Class DanglingLinkScope {
+	Main () {
+		Set r As Maybe Link As List As Integer = Null
+		If (True) {
+			Set inner As List As Integer = [1, 2]
+			r = inner
+		}
+	}
+}

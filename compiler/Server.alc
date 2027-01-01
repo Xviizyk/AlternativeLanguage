@@ -4,12 +4,21 @@ Use packaging/Library
 Use packaging/Project
 Use Text
 Use frontend/Lexer
-Use frontend/Frontend
+Use frontend/AstKind
+Use frontend/AstNode
+Use frontend/AstParser
+Use frontend/AstLoader
+Use frontend/AstLayout
+Use frontend/AstTypeCheck
+Use diag/Diagnostic
 Use StringBuilder
+Use ByteArray
+Use Memory
 Use Directory
 Use Unsafe
 Use AlLang
 Use AlFormat
+Use Json
 Use tooling/AlSymbols
 Use diag/Diag
 
@@ -19,6 +28,11 @@ Class Server {
 	Set Finished As Boolean = False
 	Set Proj As Project
 	Set HasProj As Boolean = False
+	Set AstCacheText As Private Map As String And String
+	Set AstCacheIdx As Private Map As String And Integer
+	Set AstCacheNodes As Private List As AstNode
+	Set FreeAstSlots As Private List As Integer
+	Set LastDiagMsg As Private Map As String And String
 
 	Hex (n As Integer) {
 		Set digits As String = "0123456789abcdef"
@@ -59,52 +73,6 @@ Class Server {
 		Return 0
 	} As Integer
 
-	Set EndPos As Integer = 0
-
-	ReadString (json As String, start As Integer) {
-		Set r As StringBuilder
-		Set i As Integer = start + 1
-		While (i < json.Length() And json.Get(i) != "\"") {
-			Set c As String = json.Get(i)
-			If (c == "\\" And i + 1 < json.Length()) {
-				i += 1
-				Set e As String = json.Get(i)
-				If (e == "n") {
-					r.Append("\n")
-				} Else If (e == "t") {
-					r.Append("\t")
-				} Else If (e == "r") {
-					r.Append("\r")
-				} Else If (e == "u" And i + 4 < json.Length()) {
-					Set code As Integer = HexValue(json.Get(i + 1)) * 4096 + HexValue(json.Get(i + 2)) * 256 + HexValue(json.Get(i + 3)) * 16 + HexValue(json.Get(i + 4))
-					r.Append(Text.FromCode(code))
-					i += 4
-				} Else {
-					r.Append(e)
-				}
-			} Else {
-				r.Append(c)
-			}
-			i += 1
-		}
-		EndPos = i + 1
-		Return r.ToText()
-	} As String
-
-	GetRaw (json As String, key As String) {
-		Set pos As Integer = FindKey(json, key, 0)
-		If (pos < 0) Return ""
-		While (pos < json.Length() And (json.Get(pos) == " " Or json.Get(pos) == "\t" Or json.Get(pos) == "\r" Or json.Get(pos) == "\n")) pos += 1
-		If (pos >= json.Length()) Return ""
-		If (json.Get(pos) == "\"") {
-			Set s As String = ReadString(json, pos)
-			Return json.Substring(pos, EndPos - pos)
-		}
-		Set e As Integer = pos
-		While (e < json.Length() And json.Get(e) != "," And json.Get(e) != "}" And json.Get(e) != "]") e += 1
-		Return json.Substring(pos, e - pos).Trim()
-	} As String
-
 	Send (body As String) {
 		Terminal.Out("Content-Length: " + Text.Utf8Length(body) As String + "\r\n\r\n" + body)
 	}
@@ -120,7 +88,7 @@ Class Server {
 			If (line Is Null) Return ""
 			Set l As String = line.Trim()
 			If (l.Length() == 0) Break
-			If (l.StartsWith("Content-Length:")) length = l.Substring(15).Trim() As Integer
+			If (l.ToLower().StartsWith("content-length:")) length = l.Substring(15).Trim() As Integer
 		}
 		If (length < 0) Return ""
 		Return Terminal.ReadBytes(length)
@@ -129,18 +97,31 @@ Class Server {
 	UriToPath (uri As String) {
 		Set p As String = uri
 		If (p.StartsWith("file://")) p = p.Substring(7)
-		Set r As StringBuilder
+		Set raw As ByteArray
 		Set i As Integer = 0
 		While (i < p.Length()) {
 			If (p.Get(i) == "%" And i + 2 < p.Length()) {
-				r.Append(Text.FromCode(HexValue(p.Get(i + 1)) * 16 + HexValue(p.Get(i + 2))))
+				raw.Add(HexValue(p.Get(i + 1)) * 16 + HexValue(p.Get(i + 2)))
 				i += 3
 			} Else {
-				r.Append(p.Get(i))
+				Set c As Integer = p.Code(i)
+				If (c < 128) {
+					raw.Add(c)
+				} Else {
+					Set utf As Long = AlRuntime.ToUtf8Heap(p.Get(i))
+					Set k As Long = 0L
+					While (Unsafe.Load8(utf + k) != 0L) {
+						raw.Add(Unsafe.Load8(utf + k) As Integer)
+						k += 1L
+					}
+					Memory.HeapFree(utf)
+				}
 				i += 1
 			}
 		}
-		Set res As String = r.ToText()
+		Set res As String = ""
+		If (raw.Count() > 0) res = AlRuntime.FromUtf8(raw.Ptr(), raw.Count() As Long)
+		raw.Free()
 		If (res.Length() >= 3 And res.Get(0) == "/" And res.Get(2) == ":") res = res.Substring(1)
 		Return res
 	} As String
@@ -155,54 +136,6 @@ Class Server {
 		Set s As Integer = path.LastIndexOf("/")
 		If (s < 0) Return "."
 		Return path.Substring(0, s)
-	} As String
-
-	FindKey (json As String, key As String, from As Integer) {
-		Set i As Integer = from
-		Set n As Integer = json.Length()
-		Set depth As Integer = 0
-		While (i < n) {
-			Set c As String = json.Get(i)
-			If (c == "\"") {
-				Set s As String = ReadString(json, i)
-				Set after As Integer = EndPos
-				If (depth == 1 And s == key) {
-					Set j As Integer = after
-					While (j < n And (json.Get(j) == " " Or json.Get(j) == "\n" Or json.Get(j) == "\r" Or json.Get(j) == "\t")) j += 1
-					If (j < n And json.Get(j) == ":") Return j + 1
-				}
-				i = after
-			} Else {
-				If (c == "{" Or c == "[") {
-					depth += 1
-				} Else If (c == "}" Or c == "]") {
-					depth -= 1
-					If (depth <= 0) Return -1
-				}
-				i += 1
-			}
-		}
-		Return -1
-	} As Integer
-
-	Get (json As String, path As String) {
-		Set pos As Integer = 0
-		Set n As Integer = json.Length()
-		For (key As String In path.Split(".")) {
-			While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
-			If (pos < n And json.Get(pos) == "[") {
-				pos += 1
-				While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
-			}
-			pos = FindKey(json, key, pos)
-			If (pos < 0) Return ""
-		}
-		While (pos < n And (json.Get(pos) == " " Or json.Get(pos) == "\n" Or json.Get(pos) == "\r" Or json.Get(pos) == "\t")) pos += 1
-		If (pos >= n) Return ""
-		If (json.Get(pos) == "\"") Return ReadString(json, pos)
-		Set e As Integer = pos
-		While (e < n And json.Get(e) != "," And json.Get(e) != "}" And json.Get(e) != "]") e += 1
-		Return json.Substring(pos, e - pos).Trim()
 	} As String
 
 	ReloadProject () {
@@ -235,48 +168,77 @@ Class Server {
 		Return libs
 	} As List As String
 
+	FormatDiagJson (path As String, file As String, line1 As Integer, col1 As Integer, len As Integer, sev As Integer, code As String, rawMsg As String, rawHint As String) As String {
+		Set line As Integer = line1 - 1
+		If (line < 0) line = 0
+		Set col As Integer = col1 - 1
+		If (col < 0) col = 0
+		Set effLen As Integer = len
+		If (effLen < 1) effLen = 1
+		Set endCol As Integer = col + effLen
+		Set relLn As Integer = line
+		Set text2 As String = rawMsg
+		Set relFile As String = file
+		If (relFile.ToLower() != path.ToLower() And relFile != "" And relFile != "<builtin>") {
+			Set rSlash As Integer = relFile.LastIndexOf("/")
+			Set shortF As String = relFile
+			If (rSlash >= 0) shortF = relFile.Substring(rSlash + 1)
+			text2 = "(in " + shortF + ":" + line1 As String + ") " + text2
+			line = 0
+			col = 0
+			endCol = 1000
+		}
+		Set dCode As String = code
+		If (dCode == "") dCode = Diag.CodeFor(rawMsg)
+		Set hint As String = rawHint
+		If (hint == "") hint = Diag.HintForCode(dCode, rawMsg)
+		Return "{\"range\":{\"start\":{\"line\":" + line As String + ",\"character\":" + col As String + "},\"end\":{\"line\":" + line As String + ",\"character\":" + endCol As String + "}},\"severity\":" + sev As String + ",\"code\":" + Quote(dCode) + ",\"source\":\"alc\",\"message\":" + Quote(text2) + ",\"hint\":" + Quote(hint) + ",\"relatedFile\":" + Quote(relFile) + ",\"relatedLine\":" + relLn As String + "}"
+	}
+
 	Diagnose (uri As String) {
 		Set path As String = UriToPath(uri)
 		Set msg As String = ""
+		Set diagItems As List As String
 		Diag.Clear()
 		Try {
-			Set fe As Frontend
-			fe.CheckOnly = True
-			If (HasProj) fe.MemMode = Proj.MemMode
+			Set activeMode As String = "gc"
+			If (HasProj) activeMode = Proj.MemMode.Split(",")[0].Trim()
+			If (activeMode == "" Or activeMode == "any" Or activeMode == "all" Or activeMode == "auto") activeMode = "gc"
+			Library.ActiveMemMode = activeMode
+			Set ld As AstLoader
+			ld.MemMode = activeMode
 			For (dUri As String In Docs.Keys()) {
-				fe.Overrides[UriToPath(dUri)] = Docs[dUri]
+				ld.Overrides[UriToPath(dUri)] = Docs[dUri]
 			}
-			Set text As String = fe.CompileProgram(path, Libs())
+			Set astD As AstNode = ld.LoadProgram(path, Libs())
+			Set lyD As AstLayout
+			lyD.Build(ld)
+			Set tcD As AstTypeCheck
+			tcD.MemMode = activeMode
+			If (Not tcD.CheckProgram(ld, lyD, path)) {
+				Set feD As Maybe Diagnostic = tcD.Diagnostics.FirstError()
+				If (feD IsNot Null) {
+					Set edFirst As Diagnostic = feD As NotMaybe
+					Diag.SetLocation(edFirst.File, edFirst.Line, edFirst.Col, edFirst.Len, edFirst.Message)
+					msg = edFirst.FormatText()
+				} Else If (tcD.Errors.Count() > 0) {
+					msg = tcD.Errors[0]
+				}
+				For (ed As Diagnostic In tcD.Diagnostics.Items) {
+					diagItems.Add(FormatDiagJson(path, ed.File, ed.Line, ed.Col, ed.Len, ed.Severity, ed.Code, ed.Message, ed.Hint))
+				}
+			}
 		} Catch (e As Error) {
 			msg = e.Message
 		}
-		Set items As String = ""
-		If (msg != "") {
-			Set line As Integer = 0
-			Set col As Integer = 0
-			Set endCol As Integer = 1000
-			Set text2 As String = msg
-			Set relFile As String = path
-			Set hint As String = ""
+		LastDiagMsg[uri] = msg
+		If (diagItems.Count() == 0 And msg != "") {
 			If (Diag.HasLoc And msg.EndsWith(Diag.ErrText)) {
-				line = Diag.ErrLine - 1
-				If (line < 0) line = 0
-				col = Diag.ErrCol - 1
-				If (col < 0) col = 0
-				endCol = col + Diag.ErrLen
-				text2 = Diag.ErrText
-				relFile = Diag.ErrFile
-				hint = Diag.HintFor(text2)
-				If (relFile.ToLower() != path.ToLower() And relFile != "") {
-					Set rSlash As Integer = relFile.LastIndexOf("/")
-					Set shortF As String = relFile
-					If (rSlash >= 0) shortF = relFile.Substring(rSlash + 1)
-					text2 = "(in " + shortF + ":" + Diag.ErrLine As String + ") " + text2
-					line = 0
-					col = 0
-					endCol = 1000
-				}
+				diagItems.Add(FormatDiagJson(path, Diag.ErrFile, Diag.ErrLine, Diag.ErrCol, Diag.ErrLen, 1, "", Diag.ErrText, ""))
 			} Else {
+				Set line1E As Integer = 1
+				Set text2E As String = msg
+				Set relFileE As String = path
 				Set scanFrom As Integer = 0
 				If (msg.Length() >= 2 And msg.Substring(1, 1) == ":") scanFrom = 2
 				Set colon As Integer = msg.IndexOf(":", scanFrom)
@@ -284,29 +246,16 @@ Class Server {
 					Set rest As String = msg.Substring(colon + 1)
 					Set second As Integer = rest.IndexOf(":", 0)
 					If (second > 0 And Text.IsDigits(rest.Substring(0, second))) {
-						Set file As String = msg.Substring(0, colon)
-						line = rest.Substring(0, second) As Integer - 1
-						text2 = rest.Substring(second + 1).Trim()
-						relFile = file
-						If (file.ToLower() != path.ToLower()) {
-							text2 = "(in " + file + ") " + text2
-							line = 0
-						}
+						relFileE = msg.Substring(0, colon)
+						line1E = rest.Substring(0, second) As Integer
+						text2E = rest.Substring(second + 1).Trim()
 					}
 				}
-				hint = Diag.HintFor(text2)
+				diagItems.Add(FormatDiagJson(path, relFileE, line1E, 1, 1000, 1, "", text2E, ""))
 			}
-			If (line < 0) line = 0
-			Set relLn As Integer = line
-			If (Diag.HasLoc And Diag.ErrLine > 0) relLn = Diag.ErrLine - 1
-			items = "{\"range\":{\"start\":{\"line\":" + line As String + ",\"character\":" + col As String + "},\"end\":{\"line\":" + line As String + ",\"character\":" + endCol As String + "}},\"severity\":1,\"source\":\"alc\",\"message\":" + Quote(text2) + ",\"hint\":" + Quote(hint) + ",\"relatedFile\":" + Quote(relFile) + ",\"relatedLine\":" + relLn As String + "}"
 		}
-		Send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Quote(uri) + ",\"diagnostics\":[" + items + "]}}")
+		Send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Quote(uri) + ",\"diagnostics\":[" + Text.Join(diagItems, ",") + "]}}")
 	}
-
-	BraceDelta (line As String) {
-		Return AlFormat.BraceDelta(line)
-	} As Integer
 
 	Format (text As String) {
 		Return AlFormat.Format(text)
@@ -323,12 +272,6 @@ Class Server {
 			SymKinds = syms.SymKinds
 			SymLines = syms.SymLines
 		}
-	}
-
-	AddSym (name As String, kind As Integer, line As Integer) {
-		SymNames.Add(name)
-		SymKinds.Add(kind)
-		SymLines.Add(line)
 	}
 
 	LineText (text As String, line As Integer) {
@@ -396,7 +339,7 @@ Class Server {
 		While (a > 0 And a <= l.Length() And IsWordChar(l.Get(a - 1))) a -= 1
 		If (a > 0 And l.Get(a - 1) == ".") {
 			Set recv As String = WordAt(text, line, a - 2)
-			Set targetType As String = InferVarType(text, line, recv)
+			Set targetType As String = InferVarType(text, line, recv, uri)
 			Set targetFile As String = FindClassFile(uri, targetType)
 			If (targetFile != "") {
 				Set fText As String = ReadDocOrDisk(targetFile)
@@ -430,12 +373,19 @@ Class Server {
 		While (a > 0 And a <= l.Length() And IsWordChar(l.Get(a - 1))) a -= 1
 		If (a > 0 And l.Get(a - 1) == ".") {
 			Set recv As String = WordAt(text, line, a - 2)
-			Set targetType As String = InferVarType(text, line, recv)
+			Set targetType As String = InferVarType(text, line, recv, uri)
 			Set targetFile As String = FindClassFile(uri, targetType)
 			If (targetFile != "") {
 				Set fText As String = ReadDocOrDisk(targetFile)
 				If (fText != "") {
 					Set syms As AlSymbols
+					Set fProgM As Maybe AstNode = CachedAst(PathToUri(targetFile), fText)
+					If (fProgM IsNot Null) {
+						Set apF As AstParser
+						Set fProg As AstNode = fProgM As NotMaybe
+						Set msig As String = apF.FindMethodSig(fProg, w)
+						If (msig != "") Return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Quote(targetType + "." + msig) + "}}"
+					}
 					If (syms.Scan(fText)) {
 						For (si As Integer In Range(syms.SymNames.Count())) {
 							If (syms.SymNames[si] == w) {
@@ -447,6 +397,13 @@ Class Server {
 					}
 				}
 			}
+		}
+		Set lProgM As Maybe AstNode = CachedAst(uri, text)
+		If (lProgM IsNot Null) {
+			Set apL As AstParser
+			Set lProg As AstNode = lProgM As NotMaybe
+			Set msigL As String = apL.FindMethodSig(lProg, w)
+			If (msigL != "") Return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Quote(msigL) + "}}"
 		}
 		Scan(text)
 		For (i As Integer In Range(SymNames.Count())) {
@@ -479,14 +436,33 @@ Class Server {
 	Occurrences (text As String, word As String) {
 		Set found As List As String
 		Set lines As List As String = text.Split("\n")
+		Set inMulti As Boolean = False
 		For (ln As Integer In Range(lines.Count())) {
 			Set l As String = lines[ln]
 			Set i As Integer = 0
 			Set inString As Boolean = False
 			While (i < l.Length()) {
 				Set c As String = l.Get(i)
+				If (inMulti) {
+					If (c == "\\") {
+						i += 2
+						Continue
+					}
+					If (i + 2 < l.Length() And l.Substring(i, 3) == "\"\"\"") {
+						inMulti = False
+						i += 3
+						Continue
+					}
+					i += 1
+					Continue
+				}
 				If (c == "\\" And inString) {
 					i += 2
+					Continue
+				}
+				If (Not inString And i + 2 < l.Length() And l.Substring(i, 3) == "\"\"\"") {
+					inMulti = True
+					i += 3
 					Continue
 				}
 				If (c == "\"") inString = Not inString
@@ -509,16 +485,128 @@ Class Server {
 		Return found
 	} As List As String
 
+	CachedAst (uri As String, text As String) As Maybe AstNode {
+		If (AstCacheIdx.Has(uri) And AstCacheText.Has(uri) And AstCacheText[uri] == text) {
+			Return AstCacheNodes[AstCacheIdx[uri]]
+		}
+		Try {
+			Set ap As AstParser
+			Set prog As AstNode = ap.Parse(text, UriToPath(uri))
+			AstCacheText[uri] = text
+			If (AstCacheIdx.Has(uri)) {
+				AstCacheNodes.Put(AstCacheIdx[uri], prog)
+			} Else If (FreeAstSlots.Count() > 0) {
+				Set reuseIdx As Integer = FreeAstSlots[FreeAstSlots.Count() - 1]
+				FreeAstSlots.RemoveAt(FreeAstSlots.Count() - 1)
+				AstCacheIdx[uri] = reuseIdx
+				AstCacheNodes.Put(reuseIdx, prog)
+			} Else {
+				AstCacheIdx[uri] = AstCacheNodes.Count()
+				AstCacheNodes.Add(prog)
+			}
+			Return prog
+		} Catch (e As Error) {
+			Return Null
+		}
+		Return Null
+	}
+
+	ScopedOccurrences (uri As String, text As String, line As Integer, word As String) As List As String {
+		Set all As List As String = Occurrences(text, word)
+		Set sr As List As Integer
+		Set progM As Maybe AstNode = CachedAst(uri, text)
+		If (progM IsNot Null) {
+			Set ap As AstParser
+			Set prog As AstNode = progM As NotMaybe
+			If (ap.FindEnclosingLocalScope(prog, line + 1, word, sr)) {
+				Set filtered As List As String
+				For (o As String In all) {
+					Set p As List As String = o.Split(":")
+					Set ln1 As Integer = (p[0] As Integer) + 1
+					If (ln1 >= sr[0] And ln1 <= sr[1]) filtered.Add(o)
+				}
+				Return filtered
+			}
+		}
+		Return all
+	}
+
+	SkipProjDir (name As String) As Boolean {
+		Return name == ".git" Or name == ".alcache" Or name == "bin" Or name == "build" Or name == "target" Or name == "node_modules" Or name == ".vscode" Or name == "_archive"
+	}
+
+	CollectProjAlc (dir As String, out As Link As List As String, depth As Integer) {
+		If (depth > 6 Or Not Directory.Exists(dir)) Return
+		Try {
+			For (f As String In Directory.Files(dir)) {
+				If (f.EndsWith(".alc")) {
+					Set fp As String = dir + "/" + f
+					If (dir == ".") fp = f
+					If (Not out.Contains(fp)) out.Add(fp)
+				}
+			}
+			For (sub As String In Directory.Folders(dir)) {
+				If (SkipProjDir(sub)) Continue
+				Set ch As String = dir + "/" + sub
+				If (dir == ".") ch = sub
+				CollectProjAlc(ch, out, depth + 1)
+			}
+		} Catch (e As Error) {
+		}
+	}
+
+	ProjectAlcFiles (curUri As String) As List As String {
+		Set out As List As String
+		Set curP As String = UriToPath(curUri)
+		If (curP != "") out.Add(curP)
+		For (dUri As String In Docs.Keys()) {
+			Set dp As String = UriToPath(dUri)
+			If (dp != "" And Not out.Contains(dp)) out.Add(dp)
+		}
+		If (HasProj) {
+			For (pf As String In Proj.Files) {
+				If (pf.EndsWith(".alc") And Not out.Contains(pf)) out.Add(pf)
+			}
+		}
+		CollectProjAlc(Root, out, 0)
+		Return out
+	}
+
+	IsLocalSymbol (uri As String, text As String, line As Integer, word As String, outRange As Link As List As Integer) As Boolean {
+		Set progM As Maybe AstNode = CachedAst(uri, text)
+		If (progM IsNot Null) {
+			Set ap As AstParser
+			Set prog As AstNode = progM As NotMaybe
+			Return ap.FindEnclosingLocalScope(prog, line + 1, word, outRange)
+		}
+		Return False
+	}
+
 	References (uri As String, line As Integer, ch As Integer) {
 		If (Not Docs.Has(uri)) Return "[]"
 		Set w As String = WordAt(Docs[uri], line, ch)
 		If (w == "") Return "[]"
 		Set items As List As String
-		For (o As String In Occurrences(Docs[uri], w)) {
-			Set parts As List As String = o.Split(":")
-			Set ln As Integer = parts[0] As Integer
-			Set col As Integer = parts[1] As Integer
-			items.Add("{\"uri\":" + Quote(uri) + ",\"range\":" + Range0(ln, col, col + w.Length()) + "}")
+		Set sr As List As Integer
+		If (IsLocalSymbol(uri, Docs[uri], line, w, sr)) {
+			For (o As String In ScopedOccurrences(uri, Docs[uri], line, w)) {
+				Set parts As List As String = o.Split(":")
+				Set ln As Integer = parts[0] As Integer
+				Set col As Integer = parts[1] As Integer
+				items.Add("{\"uri\":" + Quote(uri) + ",\"range\":" + Range0(ln, col, col + w.Length()) + "}")
+			}
+			Return "[" + Text.Join(items, ",") + "]"
+		}
+		For (fp As String In ProjectAlcFiles(uri)) {
+			Set fUri As String = PathToUri(fp)
+			Set fTxt As String = ReadDocOrDisk(fp)
+			If (fTxt == "") Continue
+			For (o2 As String In Occurrences(fTxt, w)) {
+				Set p2 As List As String = o2.Split(":")
+				Set ln2 As Integer = p2[0] As Integer
+				Set col2 As Integer = p2[1] As Integer
+				items.Add("{\"uri\":" + Quote(fUri) + ",\"range\":" + Range0(ln2, col2, col2 + w.Length()) + "}")
+			}
 		}
 		Return "[" + Text.Join(items, ",") + "]"
 	} As String
@@ -527,14 +615,32 @@ Class Server {
 		If (Not Docs.Has(uri)) Return "null"
 		Set w As String = WordAt(Docs[uri], line, ch)
 		If (w == "") Return "null"
-		Set edits As List As String
-		For (o As String In Occurrences(Docs[uri], w)) {
-			Set parts As List As String = o.Split(":")
-			Set ln As Integer = parts[0] As Integer
-			Set col As Integer = parts[1] As Integer
-			edits.Add("{\"range\":" + Range0(ln, col, col + w.Length()) + ",\"newText\":" + Quote(newName) + "}")
+		Set sr As List As Integer
+		If (IsLocalSymbol(uri, Docs[uri], line, w, sr)) {
+			Set edits As List As String
+			For (o As String In ScopedOccurrences(uri, Docs[uri], line, w)) {
+				Set parts As List As String = o.Split(":")
+				Set ln As Integer = parts[0] As Integer
+				Set col As Integer = parts[1] As Integer
+				edits.Add("{\"range\":" + Range0(ln, col, col + w.Length()) + ",\"newText\":" + Quote(newName) + "}")
+			}
+			Return "{\"changes\":{" + Quote(uri) + ":[" + Text.Join(edits, ",") + "]}}"
 		}
-		Return "{\"changes\":{" + Quote(uri) + ":[" + Text.Join(edits, ",") + "]}}"
+		Set fileChanges As List As String
+		For (fp As String In ProjectAlcFiles(uri)) {
+			Set fUri As String = PathToUri(fp)
+			Set fTxt As String = ReadDocOrDisk(fp)
+			If (fTxt == "") Continue
+			Set fEdits As List As String
+			For (o2 As String In Occurrences(fTxt, w)) {
+				Set p2 As List As String = o2.Split(":")
+				Set ln2 As Integer = p2[0] As Integer
+				Set col2 As Integer = p2[1] As Integer
+				fEdits.Add("{\"range\":" + Range0(ln2, col2, col2 + w.Length()) + ",\"newText\":" + Quote(newName) + "}")
+			}
+			If (fEdits.Count() > 0) fileChanges.Add(Quote(fUri) + ":[" + Text.Join(fEdits, ",") + "]")
+		}
+		Return "{\"changes\":{" + Text.Join(fileChanges, ",") + "}}"
 	} As String
 
 	Item (label As String, kind As Integer) {
@@ -552,7 +658,7 @@ Class Server {
 		Set afterDot As Boolean = dot >= 0 And Not before.Substring(dot + 1).Contains(" ")
 		If (afterDot) {
 			Set recv As String = WordAt(text, line, dot)
-			Set targetType As String = InferVarType(text, line, recv)
+			Set targetType As String = InferVarType(text, line, recv, uri)
 			Set csyms As AlSymbols
 			If (csyms.ScanMembersOf(targetType, ClassDirs(uri))) {
 				For (i As Integer In Range(csyms.SymNames.Count())) {
@@ -597,8 +703,115 @@ Class Server {
 		Return t.Substring(0, i)
 	} As String
 
-	InferVarType (text As String, line As Integer, varName As String) {
+	CleanTypeName (raw As String) {
+		Set t As String = raw.Trim()
+		While (True) {
+			If (t.StartsWith("Public ")) {
+				t = t.Substring(7).Trim()
+			} Else If (t.StartsWith("Private ")) {
+				t = t.Substring(8).Trim()
+			} Else If (t.StartsWith("Protected ")) {
+				t = t.Substring(10).Trim()
+			} Else If (t.StartsWith("Static ")) {
+				t = t.Substring(7).Trim()
+			} Else If (t.StartsWith("Maybe ")) {
+				t = t.Substring(6).Trim()
+			} Else If (t.StartsWith("Link As ")) {
+				t = t.Substring(8).Trim()
+			} Else If (t.StartsWith("Link ")) {
+				t = t.Substring(5).Trim()
+			} Else {
+				Break
+			}
+		}
+		Return FirstIdent(t)
+	} As String
+
+	FindVarTypeInBlock (node As Link As AstNode, line1 As Integer, varName As String) {
+		If (node.Line > line1) Return ""
+		Set found As String = ""
+		If (node.Kind == AstKind.SetStmt And node.Name == varName And node.Line <= line1) {
+			found = CleanTypeName(node.TypeName)
+		} Else If (node.Kind == AstKind.ForStmt And node.Name == varName And line1 >= node.Line And line1 <= node.EndLine) {
+			found = CleanTypeName(node.TypeName)
+		} Else If (node.Kind == AstKind.CatchArm And node.Name == varName And line1 >= node.Line And line1 <= node.EndLine) {
+			found = CleanTypeName(node.TypeName)
+		} Else If (node.Kind == AstKind.MatchArm And node.Name == "WhenAs" And node.SVal == varName And line1 >= node.Line And line1 <= node.EndLine) {
+			found = CleanTypeName(node.TypeName)
+		} Else If (node.Kind == AstKind.LambdaExpr And line1 >= node.Line And line1 <= node.EndLine) {
+			For (lp As AstNode In node.Params) {
+				If (lp.Name == varName) found = CleanTypeName(lp.TypeName)
+			}
+		}
+		If (node.Kind == AstKind.BlockStmt Or node.Kind == AstKind.IfStmt Or node.Kind == AstKind.WhileStmt Or node.Kind == AstKind.ForStmt Or node.Kind == AstKind.MatchStmt Or node.Kind == AstKind.MatchArm Or node.Kind == AstKind.TryStmt Or node.Kind == AstKind.CatchArm Or node.Kind == AstKind.LambdaExpr) {
+			If (node.Left IsNot Null) {
+				Set lNode As AstNode = node.Left As NotMaybe
+				If (node.Kind == AstKind.BlockStmt Or (line1 >= lNode.Line And line1 <= lNode.EndLine)) {
+					Set subL As String = FindVarTypeInBlock(lNode, line1, varName)
+					If (subL != "") found = subL
+				}
+			}
+			If (node.Right IsNot Null) {
+				Set rNode As AstNode = node.Right As NotMaybe
+				If (line1 >= rNode.Line And line1 <= rNode.EndLine) {
+					Set subR As String = FindVarTypeInBlock(rNode, line1, varName)
+					If (subR != "") found = subR
+				}
+			}
+			For (ch As AstNode In node.Children) {
+				If (ch.Kind == AstKind.CatchArm Or ch.Kind == AstKind.MatchArm) {
+					If (line1 >= ch.Line And line1 <= ch.EndLine) {
+						Set subC As String = FindVarTypeInBlock(ch, line1, varName)
+						If (subC != "") found = subC
+					}
+				} Else If (ch.Line <= line1) {
+					Set subC2 As String = FindVarTypeInBlock(ch, line1, varName)
+					If (subC2 != "") found = subC2
+				}
+			}
+		}
+		If (node.Kind == AstKind.SetStmt And node.InitExpr IsNot Null) {
+			Set ie As AstNode = node.InitExpr As NotMaybe
+			If (ie.Kind == AstKind.LambdaExpr And line1 >= ie.Line And line1 <= ie.EndLine) {
+				Set subI As String = FindVarTypeInBlock(ie, line1, varName)
+				If (subI != "") found = subI
+			}
+		}
+		Return found
+	} As String
+
+	FindVarTypeInAst (text As String, line1 As Integer, varName As String, uri As String = "<lsp>") {
+		Set progM As Maybe AstNode = CachedAst(uri, text)
+		If (progM IsNot Null) {
+			Set prog As AstNode = progM As NotMaybe
+			For (c As AstNode In prog.Children) {
+				If (c.Kind == AstKind.ClassDecl) {
+					For (m As AstNode In c.Children) {
+						If (m.Kind == AstKind.MethodDecl And line1 >= m.Line And line1 <= m.EndLine) {
+							Set best As String = ""
+							For (p As AstNode In m.Params) {
+								If (p.Name == varName) best = CleanTypeName(p.TypeName)
+							}
+							If (m.Left IsNot Null) {
+								Set inBody As String = FindVarTypeInBlock(m.Left As NotMaybe, line1, varName)
+								If (inBody != "") best = inBody
+							}
+							If (best != "") Return best
+						}
+					}
+					For (f As AstNode In c.Children) {
+						If (f.Kind == AstKind.FieldDecl And f.Name == varName) Return CleanTypeName(f.TypeName)
+					}
+				}
+			}
+		}
+		Return ""
+	} As String
+
+	InferVarType (text As String, line As Integer, varName As String, uri As String = "<lsp>") {
 		If (varName == "") Return ""
+		Set astTy As String = FindVarTypeInAst(text, line + 1, varName, uri)
+		If (astTy != "") Return astTy
 		Set lines As List As String = text.Split("\n")
 		Set pat1 As String = "Set " + varName + " As "
 		Set pat2 As String = varName + " As "
@@ -642,36 +855,259 @@ Class Server {
 		Return names
 	} As List As String
 	
+	CodeActions (uri As String, msg As String) As String {
+		If (Not Docs.Has(uri) Or msg == "") Return "[]"
+		Set text As String = Docs[uri]
+		Set lines As List As String = text.Split("\n")
+		Set actions As List As String
+		Set pDid As Integer = msg.IndexOf("did you mean 'Use ", 0)
+		If (pDid >= 0) {
+			Set insertLn As Integer = 0
+			For (li As Integer In Range(lines.Count())) {
+				Set lt As String = lines[li].Trim()
+				If (lt.StartsWith("Use ") Or lt.StartsWith("Embed ")) {
+					insertLn = li + 1
+				} Else If (lt != "" And Not lt.StartsWith("#")) {
+					Break
+				}
+			}
+			Set scan As Integer = pDid
+			While (True) {
+				Set uPos As Integer = msg.IndexOf("'Use ", scan)
+				If (uPos < 0) Break
+				Set qEnd As Integer = msg.IndexOf("'", uPos + 5)
+				If (qEnd < 0) Break
+				Set modName As String = msg.Substring(uPos + 5, qEnd - (uPos + 5))
+				Set newTx As String = "Use " + modName + "\n"
+				actions.Add("{\"title\":" + Quote("Add 'Use " + modName + "'") + ",\"kind\":\"quickfix\",\"edit\":{\"changes\":{" + Quote(uri) + ":[{\"range\":" + Range0(insertLn, 0, 0) + ",\"newText\":" + Quote(newTx) + "}]}}}")
+				scan = qEnd + 1
+			}
+		}
+		Set pKw As Integer = msg.IndexOf("keywords in AL are PascalCase: use '", 0)
+		If (pKw >= 0) {
+			Set kStart As Integer = pKw + 36
+			Set kEnd As Integer = msg.IndexOf("'", kStart)
+			Set instOf As Integer = msg.IndexOf("instead of '", kEnd)
+			If (kEnd > kStart And instOf >= 0) {
+				Set goodKw As String = msg.Substring(kStart, kEnd - kStart)
+				Set oStart As Integer = instOf + 12
+				Set oEnd As Integer = msg.IndexOf("'", oStart)
+				If (oEnd > oStart) {
+					Set badKw As String = msg.Substring(oStart, oEnd - oStart)
+					Set errLn As Integer = -1
+					Set docPathL As String = UriToPath(uri).ToLower()
+					If (Diag.HasLoc And Diag.ErrLine > 0 And (Diag.ErrFile == "" Or Diag.ErrFile.ToLower() == docPathL)) errLn = Diag.ErrLine - 1
+					If (errLn >= 0 And errLn < lines.Count()) {
+						Set colKw As Integer = lines[errLn].IndexOf(badKw, 0)
+						If (colKw >= 0) {
+							actions.Add("{\"title\":" + Quote("Replace '" + badKw + "' with '" + goodKw + "'") + ",\"kind\":\"quickfix\",\"edit\":{\"changes\":{" + Quote(uri) + ":[{\"range\":" + Range0(errLn, colKw, colKw + badKw.Length()) + ",\"newText\":" + Quote(goodKw) + "}]}}}")
+						}
+					}
+				}
+			}
+		}
+		Return "[" + Text.Join(actions, ",") + "]"
+	}
+
+	PosToOffset (text As String, line As Integer, ch As Integer) As Integer {
+		Set ln As Integer = 0
+		Set off As Integer = 0
+		Set n As Integer = text.Length()
+		While (off < n And ln < line) {
+			If (text.Code(off) == 10) ln += 1
+			off += 1
+		}
+		Set col As Integer = 0
+		While (off < n And col < ch And text.Code(off) != 10) {
+			off += 1
+			col += 1
+		}
+		Return off
+	}
+
+	ApplyEdit (text As String, sLine As Integer, sCh As Integer, eLine As Integer, eCh As Integer, replacement As String) As String {
+		Set a As Integer = PosToOffset(text, sLine, sCh)
+		Set b As Integer = PosToOffset(text, eLine, eCh)
+		If (b < a) b = a
+		Return text.Substring(0, a) + replacement + text.Substring(b)
+	}
+
+	SignatureHelp (uri As String, line As Integer, ch As Integer) As String {
+		If (Not Docs.Has(uri)) Return "null"
+		Set text As String = Docs[uri]
+		Set l As String = LineText(text, line)
+		If (ch > l.Length()) ch = l.Length()
+		Set i As Integer = ch - 1
+		Set depth As Integer = 0
+		Set commas As Integer = 0
+		Set openPos As Integer = -1
+		While (i >= 0) {
+			Set c As String = l.Get(i)
+			If (c == ")") {
+				depth += 1
+			} Else If (c == "(") {
+				If (depth == 0) {
+					openPos = i
+					Break
+				}
+				depth -= 1
+			} Else If (c == "," And depth == 0) {
+				commas += 1
+			}
+			i -= 1
+		}
+		If (openPos <= 0) Return "null"
+		Set fnName As String = WordAt(text, line, openPos)
+		If (fnName == "") Return "null"
+		Set sig As String = ""
+		Set nameStart As Integer = openPos
+		While (nameStart > 0 And IsWordChar(l.Get(nameStart - 1))) nameStart -= 1
+		If (nameStart > 0 And l.Get(nameStart - 1) == ".") {
+			Set recv As String = WordAt(text, line, nameStart - 2)
+			Set targetType As String = InferVarType(text, line, recv, uri)
+			Set targetFile As String = FindClassFile(uri, targetType)
+			If (targetFile != "") {
+				Set fText As String = ReadDocOrDisk(targetFile)
+				If (fText != "") {
+					Set fProgM As Maybe AstNode = CachedAst(PathToUri(targetFile), fText)
+					If (fProgM IsNot Null) {
+						Set apS As AstParser
+						sig = apS.FindMethodSig(fProgM As NotMaybe, fnName)
+					}
+				}
+			}
+		}
+		If (sig == "") {
+			Set lProgM As Maybe AstNode = CachedAst(uri, text)
+			If (lProgM IsNot Null) {
+				Set apL As AstParser
+				sig = apL.FindMethodSig(lProgM As NotMaybe, fnName)
+			}
+		}
+		If (sig == "") {
+			For (slS As String In text.Split("\n")) {
+				Set trS As String = slS.Trim()
+				If (trS.StartsWith(fnName + " (") Or trS.StartsWith(fnName + "(")) {
+					If (trS.EndsWith("{")) trS = trS.Substring(0, trS.Length() - 1).Trim()
+					sig = trS
+					Break
+				}
+			}
+		}
+		If (sig == "") Return "null"
+		Return "{\"signatures\":[{\"label\":" + Quote(sig) + "}],\"activeSignature\":0,\"activeParameter\":" + commas As String + "}"
+	}
+
+	WorkspaceSymbols (query As String) As String {
+		Set qLow As String = query.ToLower()
+		Set items As List As String
+		Set files As List As String = ProjectAlcFiles("")
+		Set scanned As Integer = 0
+		For (fp As String In files) {
+			If (scanned >= 64) Break
+			scanned += 1
+			Set fTxt As String = ReadDocOrDisk(fp)
+			If (fTxt == "") Continue
+			Set syms As AlSymbols
+			If (syms.Scan(fTxt)) {
+				Set fUri As String = PathToUri(fp)
+				For (si As Integer In Range(syms.SymNames.Count())) {
+					Set sn As String = syms.SymNames[si]
+					If (qLow == "" Or sn.ToLower().Contains(qLow)) {
+						Set sl As String = LineText(fTxt, syms.SymLines[si])
+						items.Add("{\"name\":" + Quote(sn) + ",\"kind\":" + syms.SymKinds[si] As String + ",\"location\":{\"uri\":" + Quote(fUri) + ",\"range\":" + Range0(syms.SymLines[si], 0, sl.Length()) + "}}")
+					}
+				}
+			}
+		}
+		Return "[" + Text.Join(items, ",") + "]"
+	}
+
 	Handle (msg As String) {
-		Set method As String = Get(msg, "method")
-		Set id As String = GetRaw(msg, "id")
-		Set uri As String = Get(msg, "params.textDocument.uri")
+		Set root As Json = Json.Parse(msg)
+		Set method As String = root.GetString("method")
+		Set id As String = ""
+		Set idVal As Maybe Json = root.Get("id")
+		If (idVal IsNot Null) {
+			Set idJ As Json = idVal As NotMaybe
+			If (idJ.Kind == 3) {
+				id = Quote(idJ.StrVal)
+			} Else If (idJ.Kind == 2) {
+				If (idJ.IsInt) {
+					id = idJ.IntVal As String
+				} Else {
+					id = (idJ.NumVal As Long) As String
+				}
+			}
+		}
+		Set uri As String = ""
 		Set line As Integer = 0
 		Set ch As Integer = 0
-		If (Get(msg, "params.position.line") != "") {
-			line = Get(msg, "params.position.line") As Integer
-			ch = Get(msg, "params.position.character") As Integer
+		Set paramsVal As Maybe Json = root.Get("params")
+		Set hasParams As Boolean = paramsVal IsNot Null
+		If (hasParams) {
+			Set paramsJ As Json = paramsVal As NotMaybe
+			Set tdVal As Maybe Json = paramsJ.Get("textDocument")
+			If (tdVal IsNot Null) uri = (tdVal As NotMaybe).GetString("uri")
+			Set posVal As Maybe Json = paramsJ.Get("position")
+			If (posVal IsNot Null) {
+				Set posJ As Json = posVal As NotMaybe
+				line = posJ.GetInt("line")
+				ch = posJ.GetInt("character")
+			}
 		}
 		If (method == "initialize") {
-			Set rUri As String = Get(msg, "params.rootUri")
-			If (rUri != "") Root = UriToPath(rUri)
+			If (hasParams) {
+				Set rUri As String = (paramsVal As NotMaybe).GetString("rootUri")
+				If (rUri != "") Root = UriToPath(rUri)
+			}
 			ReloadProject()
 			If (Not Library.Loaded.Has("<builtin>.all")) {
 				Set embI As String = Unsafe.Embedded()
-				If (embI != "") Library.LoadText("<builtin>.all", embI)
+				If (embI != "") Library.LoadEmbedded(embI)
 			}
-			Respond(id, "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,\"referencesProvider\":true,\"renameProvider\":true},\"serverInfo\":{\"name\":\"al-lsp\"}}")
+			Respond(id, "{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"documentFormattingProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"codeActionProvider\":true},\"serverInfo\":{\"name\":\"al-lsp\"}}")
 		} Else If (method == "shutdown") {
 			Respond(id, "null")
 		} Else If (method == "exit") {
 			Finished = True
 		} Else If (method == "textDocument/didOpen") {
-			Docs[uri] = Get(msg, "params.textDocument.text")
-			Diagnose(uri)
+			If (hasParams And uri != "") {
+				Set tdOpen As Maybe Json = (paramsVal As NotMaybe).Get("textDocument")
+				If (tdOpen IsNot Null) {
+					Docs[uri] = (tdOpen As NotMaybe).GetString("text")
+					Diagnose(uri)
+				}
+			}
 		} Else If (method == "textDocument/didChange") {
-			If (uri != "" And msg.Contains("\"contentChanges\"")) {
-				Docs[uri] = Get(msg, "params.contentChanges.text")
-				Diagnose(uri)
+			If (hasParams And uri != "") {
+				Set ccVal As Maybe Json = (paramsVal As NotMaybe).Get("contentChanges")
+				If (ccVal IsNot Null) {
+					Set ccJ As Json = ccVal As NotMaybe
+					If (ccJ.Kind == 4 And ccJ.Arr.Count() > 0) {
+						Set curTxt As String = ""
+						If (Docs.Has(uri)) curTxt = Docs[uri]
+						For (ciCh As Integer In Range(ccJ.Arr.Count())) {
+							Set chObj As Json = ccJ.Arr[ciCh]
+							Set rngM As Maybe Json = chObj.Get("range")
+							Set repTxt As String = chObj.GetString("text")
+							If (rngM IsNot Null) {
+								Set rngJ As Json = rngM As NotMaybe
+								Set stM As Maybe Json = rngJ.Get("start")
+								Set enM As Maybe Json = rngJ.Get("end")
+								If (stM IsNot Null And enM IsNot Null) {
+									Set stJ As Json = stM As NotMaybe
+									Set enJ As Json = enM As NotMaybe
+									curTxt = ApplyEdit(curTxt, stJ.GetInt("line"), stJ.GetInt("character"), enJ.GetInt("line"), enJ.GetInt("character"), repTxt)
+									Continue
+								}
+							}
+							curTxt = repTxt
+						}
+						Docs[uri] = curTxt
+						Diagnose(uri)
+					}
+				}
 			}
 		} Else If (method == "textDocument/didSave") {
 			Set sp As String = UriToPath(uri)
@@ -681,9 +1117,25 @@ Class Server {
 			If (Docs.Has(uri)) {
 				Set uRm As Boolean = Docs.Remove(uri)
 			}
+			If (AstCacheText.Has(uri)) {
+				Set uRmA As Boolean = AstCacheText.Remove(uri)
+			}
+			If (AstCacheIdx.Has(uri)) {
+				Set oldAstSlot As Integer = AstCacheIdx[uri]
+				Set uRmAi As Boolean = AstCacheIdx.Remove(uri)
+				AstCacheNodes.Put(oldAstSlot, AstNode.Make(AstKind.Program, 0, 0))
+				FreeAstSlots.Add(oldAstSlot)
+			}
+			If (LastDiagMsg.Has(uri)) {
+				Set uRmD As Boolean = LastDiagMsg.Remove(uri)
+			}
 			Send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Quote(uri) + ",\"diagnostics\":[]}}")
 		} Else If (id != "") {
-			If (Not Docs.Has(uri)) {
+			If (method == "workspace/symbol") {
+				Set wq As String = ""
+				If (hasParams) wq = (paramsVal As NotMaybe).GetString("query")
+				Respond(id, WorkspaceSymbols(wq))
+			} Else If (Not Docs.Has(uri)) {
 				Respond(id, "null")
 			} Else If (method == "textDocument/completion") {
 				Respond(id, Completion(uri, line, ch))
@@ -695,8 +1147,16 @@ Class Server {
 				Respond(id, Symbols(uri))
 			} Else If (method == "textDocument/references") {
 				Respond(id, References(uri, line, ch))
+			} Else If (method == "textDocument/signatureHelp") {
+				Respond(id, SignatureHelp(uri, line, ch))
+			} Else If (method == "textDocument/codeAction") {
+				Set diagM As String = ""
+				If (LastDiagMsg.Has(uri)) diagM = LastDiagMsg[uri]
+				Respond(id, CodeActions(uri, diagM))
 			} Else If (method == "textDocument/rename") {
-				Respond(id, Rename(uri, line, ch, Get(msg, "params.newName")))
+				Set newName As String = ""
+				If (hasParams) newName = (paramsVal As NotMaybe).GetString("newName")
+				Respond(id, Rename(uri, line, ch, newName))
 			} Else If (method == "textDocument/formatting") {
 				Set text As String = Docs[uri]
 				Set lines As List As String = text.Split("\n")
@@ -716,7 +1176,7 @@ Class Server {
 		If (args.Count() > 0) Root = args[0]
 		ReloadProject()
 		Set emb As String = Unsafe.Embedded()
-		If (emb != "") Library.LoadText("<builtin>.all", emb)
+		If (emb != "") Library.LoadEmbedded(emb)
 		While (Not Finished) {
 			Set msg As String = ReadMessage()
 			If (msg == "") Break

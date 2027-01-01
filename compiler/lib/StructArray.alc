@@ -82,6 +82,7 @@ Class StructArray {
 	} As Vec3F
 
 	PushVec3 (v As Vec3F) {
+		If (Stride < 12) Throw Error.Create("StructArray: stride too small for Vec3F")
 		Set addr As Long = AllocSlot()
 		Unsafe.Store32(addr + 0L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.X As Double)))
 		Unsafe.Store32(addr + 4L, AlRuntime.Float64To32(Unsafe.DoubleBits(v.Y As Double)))
@@ -94,6 +95,7 @@ Class StructArray {
 	}
 
 	PushMat4 (m As Mat4F) {
+		If (Stride < 64) Throw Error.Create("StructArray: stride too small for Mat4F")
 		m.WriteToPtr(AllocSlot())
 	}
 

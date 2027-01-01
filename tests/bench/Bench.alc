@@ -1,0 +1,74 @@
+Use Terminal
+Use System
+Use Vec3F
+Use StringBuilder
+
+Class Bench {
+	Fib (n As Integer) As Static Integer {
+		If (n <= 1) Return n
+		Return Fib(n - 1) + Fib(n - 2)
+	}
+
+	LoopSum (n As Integer) As Static Long {
+		Set s As Long = 0L
+		For (i As Integer In Range(n)) {
+			s += (i As Long)
+		}
+		Return s
+	}
+
+	ListMapBench (n As Integer) As Static Long {
+		Set xs As List As Integer
+		Set m As Map As Integer And Integer
+		For (i As Integer In Range(n)) {
+			xs.Add(i)
+			m.Put(i, i * 3)
+		}
+		Set acc As Long = 0L
+		For (j As Integer In Range(n)) {
+			acc += (xs[j] + m.Get(j)) As Long
+		}
+		Return acc
+	}
+
+	VecBench (n As Integer) As Static Float {
+		Set a As Vec3F = Vec3F.Make(1.0F, 2.0F, 3.0F)
+		Set b As Vec3F = Vec3F.Make(0.5F, -1.0F, 2.0F)
+		Set acc As Float = 0.0F
+		For (i As Integer In Range(n)) {
+			Set c As Vec3F = a + b
+			acc += c.Dot(a)
+			a.X += 0.0001F
+		}
+		Return acc
+	}
+
+	StrBench (n As Integer) As Static Integer {
+		Set sb As StringBuilder
+		For (i As Integer In Range(n)) {
+			Set u As Link As StringBuilder = sb.Append("abc").Append(i As String)
+		}
+		Return sb.ToText().Length()
+	}
+
+	Main () {
+		Set t0 As Long = System.UptimeMs()
+		Set f As Integer = Fib(34)
+		Set t1 As Long = System.UptimeMs()
+		Set ls As Long = LoopSum(10000000)
+		Set t2 As Long = System.UptimeMs()
+		Set lm As Long = ListMapBench(50000)
+		Set t3 As Long = System.UptimeMs()
+		Set vb As Float = VecBench(500000)
+		Set t4 As Long = System.UptimeMs()
+		Set sb As Integer = StrBench(50000)
+		Set t5 As Long = System.UptimeMs()
+
+		Terminal.OutLine("fib(34)         = " + f As String + "  (" + (t1 - t0) As String + " ms)")
+		Terminal.OutLine("loop_sum(10M)   = " + ls As String + "  (" + (t2 - t1) As String + " ms)")
+		Terminal.OutLine("list+map(50k)   = " + lm As String + "  (" + (t3 - t2) As String + " ms)")
+		Terminal.OutLine("vec3(500k)      = " + vb As String + "  (" + (t4 - t3) As String + " ms)")
+		Terminal.OutLine("str_build(50k)  = " + sb As String + "  (" + (t5 - t4) As String + " ms)")
+		Terminal.OutLine("total           = " + (t5 - t0) As String + " ms")
+	}
+}

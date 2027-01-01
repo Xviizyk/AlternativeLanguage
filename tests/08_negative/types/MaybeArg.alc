@@ -1,0 +1,13 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains needs Otherwise or As NotMaybe #
+# @tags negative,phase2 #
+
+Class MaybeArg {
+	Foo (a As Integer) {}
+
+	Main () {
+		Set m As Maybe Integer = Null
+		Foo(m)
+	}
+}

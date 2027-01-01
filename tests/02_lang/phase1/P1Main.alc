@@ -1,0 +1,118 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression,phase1 #
+Use Assert
+Use P1Animal
+Use P1Dog
+Use P1Cat
+Use P1Counter
+Use P1Holder
+
+Class P1Main {
+	Set ArrCalls As Static Integer = 0
+	Set IdxCalls As Static Integer = 0
+	Set HCalls As Static Integer = 0
+	Set SharedArr As Static List As Integer
+	Set SharedH As Static P1Holder
+
+	GetArr () As Static Link As List As Integer {
+		ArrCalls += 1
+		Return SharedArr
+	}
+
+	NextIdx () As Static Integer {
+		IdxCalls += 1
+		Return 0
+	}
+
+	GetHolder () As Static Link As P1Holder {
+		HCalls += 1
+		Return SharedH
+	}
+
+	DynMod (a As Long, b As Long) As Static Long {
+		Return a % b
+	}
+
+	Main () {
+		# 1. Maybe narrowing symmetry + boxed 0 re-check #
+		Set m0 As Maybe Integer = 0
+		If (Null != m0) {
+			Assert.Eq(m0 + 1, 1, "Null != m0 unboxes 0")
+			Assert.True(m0 != Null, "m0 != Null stays True for boxed 0")
+			Assert.True(Null != m0, "Null != m0 stays True for boxed 0")
+			Assert.False(m0 == Null, "m0 == Null stays False for boxed 0")
+			Assert.True(m0 IsNot Null, "m0 IsNot Null stays True for boxed 0")
+		} Else {
+			Assert.Fail("m0 should not be null")
+		}
+		Set scOk As Boolean = (Null != m0) And (m0 + 5 == 5)
+		Assert.True(scOk, "Null != m0 && narrows m0")
+
+		# 2. Maybe String comparisons with Null #
+		Set s1 As Maybe String = Null
+		Set s2 As Maybe String = Null
+		Assert.True(s1 == s2, "null == null str")
+		Assert.False(s1 == "x", "null == str")
+		Assert.True(s1 != "x", "null != str")
+		Assert.False("x" == s1, "str == null")
+		Assert.True(s1 < "a", "null < str")
+		Assert.True("a" > s1, "str > null")
+
+		# 3. Failed downcast throws real Error #
+		Set d As P1Dog
+		Set a As P1Animal = d
+		Set castErr As Boolean = False
+		Try {
+			Set c As P1Cat = a As P1Cat
+		} Catch (e As Error) {
+			castErr = e.Message.Contains("Invalid cast")
+		}
+		Assert.True(castErr, "failed downcast throws Error(Invalid cast)")
+
+		# 4. Long/Double -> Integer truncation & sign-extension #
+		Set bigL As Long = 1L << 32
+		Assert.Eq(bigL As Integer, 0, "1L<<32 truncates to 0")
+		Set negL As Long = 4294967295L
+		Assert.Eq(negL As Integer, -1, "0xFFFFFFFFL sign-extends to -1")
+		Set minI As Long = 2147483648L
+		Assert.Eq(minI As Integer, -2147483648, "0x80000000L sign-extends to MIN_INT")
+		Assert.Eq((4294967296.0) As Integer, 0, "4294967296.0 truncates to 0")
+
+		# 5. MIN_LONG % -1L == 0L parity #
+		Set minLong As Long = -9223372036854775807L - 1L
+		Assert.EqL(minLong % -1L, 0L, "MIN_LONG % -1L == 0L")
+		Assert.EqL(DynMod(minLong, -1L), 0L, "dynamic MIN_LONG % -1L == 0L")
+
+		# 6. MapLit ExpectType propagation #
+		Set ml As Map As String And List As Integer = ["a": []]
+		ml.Get("a").Add(42)
+		Assert.Eq(ml.Get("a")[0], 42, "MapLit propagates ExpectType to empty list")
+		Set mm As Map As String And Map As String And List As Integer = ["k": ["in": []]]
+		mm.Get("k").Get("in").Add(7)
+		Assert.Eq(mm.Get("k").Get("in")[0], 7, "nested MapLit propagates ExpectType")
+
+		# 7. Generic class static fields #
+		Set cInt As P1Counter As Integer
+		Assert.Eq(cInt.Inc(), 1, "generic static int 1")
+		Assert.Eq(cInt.Inc(), 2, "generic static int 2")
+		Set cStr As P1Counter As String
+		Assert.Eq(cStr.Inc(), 1, "generic static str isolated")
+
+		# 8. Compound assignment evaluates lhs once #
+		Set tmpArr As List As Integer = [10, 20]
+		SharedArr = tmpArr
+		GetArr()[NextIdx()] += 10
+		Assert.Eq(ArrCalls, 1, "GetArr called once")
+		Assert.Eq(IdxCalls, 1, "NextIdx called once")
+		Assert.Eq(SharedArr[0], 20, "index compound assign result")
+		Set tmpH As P1Holder
+		SharedH = tmpH
+		GetHolder().Val += 5
+		Assert.Eq(HCalls, 1, "GetHolder called once")
+		Assert.Eq(SharedH.Val, 5, "member compound assign result")
+
+		Assert.Done()
+	}
+}

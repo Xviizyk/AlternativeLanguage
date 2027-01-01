@@ -1,0 +1,3 @@
+Interface Swimmer {
+	Swim () As Void
+}

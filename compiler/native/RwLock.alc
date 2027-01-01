@@ -1,0 +1,62 @@
+Use Mutex
+Use CondVar
+
+Class RwLock {
+	Set Mu As Private Mutex
+	Set Cv As Private CondVar
+	Set Readers As Private Integer = 0
+	Set Writer As Private Boolean = False
+	Set WaitingWriters As Private Integer = 0
+
+	ReadLock () {
+		Mu.Lock()
+		While (Writer Or WaitingWriters > 0) Cv.Wait(Mu, -1)
+		Readers += 1
+		Mu.Unlock()
+	}
+
+	TryReadLock () {
+		Mu.Lock()
+		If (Writer Or WaitingWriters > 0) {
+			Mu.Unlock()
+			Return False
+		}
+		Readers += 1
+		Mu.Unlock()
+		Return True
+	} As Boolean
+
+	ReadUnlock () {
+		Mu.Lock()
+		If (Readers > 0) Readers -= 1
+		If (Readers == 0) Cv.Broadcast()
+		Mu.Unlock()
+	}
+
+	WriteLock () {
+		Mu.Lock()
+		WaitingWriters += 1
+		While (Writer Or Readers > 0) Cv.Wait(Mu, -1)
+		WaitingWriters -= 1
+		Writer = True
+		Mu.Unlock()
+	}
+
+	TryWriteLock () {
+		Mu.Lock()
+		If (Writer Or Readers > 0) {
+			Mu.Unlock()
+			Return False
+		}
+		Writer = True
+		Mu.Unlock()
+		Return True
+	} As Boolean
+
+	WriteUnlock () {
+		Mu.Lock()
+		Writer = False
+		Cv.Broadcast()
+		Mu.Unlock()
+	}
+} As Reference

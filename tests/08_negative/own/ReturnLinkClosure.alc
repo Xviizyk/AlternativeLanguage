@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains captures a Link #
+# @tags negative,memory,phase3 #
+
+Class ReturnLinkClosure {
+	Bad (xs As Link As List As Integer) As Func To Integer {
+		Return Lambda () As Integer { Return xs.Count() }
+	}
+
+	Main () {}
+}

@@ -1,0 +1,10 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains Boolean #
+# @tags negative,phase2 #
+
+Class TypeMismatchCond {
+	Main () {
+		If (42) { Return }
+	}
+}

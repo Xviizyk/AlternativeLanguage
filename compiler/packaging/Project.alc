@@ -1,6 +1,7 @@
 Use File
 Use Directory
 Use Text
+Use Library
 
 Class Project {
 	Set FilePath As Public String = ""
@@ -11,6 +12,7 @@ Class Project {
 	Set Entry As Public String = ""
 	Set Output As Public String = ""
 	Set MemMode As Public String = "gc"
+	Set HasMem As Public Boolean = False
 	Set TargetName As Public String = "host"
 	Set Fast As Public Boolean = False
 	Set UseCache As Public Boolean = True
@@ -18,6 +20,7 @@ Class Project {
 	Set Header As Public String = ""
 	Set Icon As Public String = ""
 	Set Files As Public List As String
+	Set FileModes As Public List As String
 	Set EmbedKeys As Public List As String
 	Set EmbedPaths As Public List As String
 	Set Libs As Public List As String
@@ -98,6 +101,7 @@ Class Project {
 		Entry = ""
 		Output = ""
 		MemMode = "gc"
+		HasMem = False
 		TargetName = "host"
 		Fast = False
 		UseCache = True
@@ -105,6 +109,7 @@ Class Project {
 		Header = ""
 		Icon = ""
 		Files.Clear()
+		FileModes.Clear()
 		EmbedKeys.Clear()
 		EmbedPaths.Clear()
 		Libs.Clear()
@@ -131,6 +136,7 @@ Class Project {
 				Output = Resolve(BaseDir, v)
 			} Else If (k == "mem") {
 				MemMode = v.ToLower()
+				HasMem = True
 			} Else If (k == "target") {
 				TargetName = v
 			} Else If (k == "fast") {
@@ -145,6 +151,12 @@ Class Project {
 				Icon = Resolve(BaseDir, v)
 			} Else If (k == "file") {
 				Files.Add(Resolve(BaseDir, v))
+				FileModes.Add("all")
+			} Else If (k.StartsWith("file:")) {
+				Set mSpec As String = k.Substring(5).Trim()
+				Set normM As String = Library.NormalizeModes(mSpec)
+				Files.Add(Resolve(BaseDir, v))
+				FileModes.Add(normM)
 			} Else If (k == "lib" Or k == "dep") {
 				Libs.Add(Resolve(BaseDir, v))
 			} Else If (k == "ondemand") {
@@ -181,7 +193,13 @@ Class Project {
 		If (Type != "binary" And Type != "library" And Type != "shared") {
 			Throw Error.Create("bad project type '" + Type + "' (expected binary, library or shared)")
 		}
-		If (MemMode != "gc" And MemMode != "own" And MemMode != "arena") {
+		If (Type == "library") {
+			If (HasMem) {
+				MemMode = Library.NormalizeModes(MemMode)
+			} Else {
+				MemMode = "auto"
+			}
+		} Else If (MemMode != "gc" And MemMode != "own" And MemMode != "arena") {
 			Throw Error.Create("bad project mem mode '" + MemMode + "' (expected gc, own or arena)")
 		}
 		If (Type == "binary" And Entry == "") {

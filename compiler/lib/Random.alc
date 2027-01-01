@@ -1,8 +1,18 @@
 Use Bits
+Use AlPlatform
 
 Class Random {
 	Set SeedSeq As Static Long = 0L
 	Set State As Long = 0L
+
+	Seed (seed As Long) {
+		State = seed
+		If (State == 0L) State = 88172645463325252L
+	}
+
+	OsEntropy () {
+		Return AlPlatform.RandomSeed()
+	} As Private Long
 
 	Lshr (v As Long, n As Integer) {
 		If (n <= 0) Return v
@@ -13,7 +23,7 @@ Class Random {
 	Step () {
 		If (State == 0L) {
 			SeedSeq = (SeedSeq + 1L) % 1000000000L
-			State = Bits.Xor(System.NowMs(), SeedSeq * 1000003L) + 88172645463325252L
+			State = Bits.Xor(OsEntropy(), Bits.Xor(System.NowMs(), SeedSeq * 1000003L)) + 88172645463325252L
 			If (State == 0L) State = 88172645463325252L
 		}
 		State = Bits.Xor(State, Bits.ShiftLeft(State, 13))
@@ -43,4 +53,10 @@ Class Random {
 	NextBool () {
 		Return NextInt(2) == 1
 	} As Boolean
+
+	NextBytes (count As Integer) {
+		Set out As List As Integer
+		For (i As Integer In Range(count)) out.Add(NextInt(256))
+		Return out
+	} As List As Integer
 } As Reference

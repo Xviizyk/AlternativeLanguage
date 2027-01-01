@@ -1,0 +1,29 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression,memory #
+Use Assert
+
+Class NestedMapTest {
+	Main () {
+		Set mapOfLists As Map As String And List As Integer
+		mapOfLists.Put("evens", [2, 4, 6])
+		mapOfLists.Put("odds", [1, 3, 5])
+		Assert.Eq(mapOfLists.Count(), 2, "mapOfLists count 2")
+		Assert.Eq(mapOfLists.Get("evens").Count(), 3, "evens count 3")
+		Assert.Eq(mapOfLists.Get("odds")[1], 3, "odds second element")
+
+		Set clonedMap As Map As String And List As Integer = mapOfLists.Clone()
+		clonedMap.Get("evens").Add(8)
+		Assert.Eq(clonedMap.Get("evens").Count(), 4, "cloned evens mutated to 4")
+		Assert.Eq(mapOfLists.Get("evens").Count(), 3, "original evens isolated at 3")
+
+		Set nested As Map As String And Map As String And String
+		Set inner As Map As String And String
+		inner.Put("city", "Stockholm")
+		nested.Put("sweden", inner)
+		Assert.EqS(nested.Get("sweden").Get("city"), "Stockholm", "nested map read")
+
+		Assert.Done()
+	}
+}

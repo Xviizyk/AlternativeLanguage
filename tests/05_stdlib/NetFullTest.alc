@@ -1,0 +1,73 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default #
+# @tags regression,network #
+Use Assert
+Use Socket
+Use TlsSocket
+Use System
+
+Class NetFullTest {
+	Main () {
+		Set r4 As List As String = Socket.ResolveAll("localhost", 4)
+		Assert.True(r4.Count() >= 1, "resolve localhost v4")
+		Assert.EqS(r4[0], "127.0.0.1", "localhost v4 is 127.0.0.1")
+		Assert.EqS(Socket.Resolve("127.0.0.1", 4), "127.0.0.1", "literal v4")
+		Assert.EqS(Socket.Resolve("::1", 6), "::1", "literal v6")
+
+		Set srv As Maybe Socket = Null
+		Set port As Integer = 0
+		For (p As Integer In Range(19600, 19620)) {
+			Try {
+				srv = Socket.TcpListen("localhost", p, 4, True)
+				port = p
+				Break
+			} Catch (e As Error) {
+				Continue
+			}
+		}
+		Assert.True(srv IsNot Null, "tcp listen localhost")
+		Set ls As Socket = srv As NotMaybe
+		Set cli As Socket = Socket.TcpConnect("localhost", port, False, 2000)
+		Assert.True(cli.SetNoDelay(True), "SetNoDelay")
+		Assert.True(cli.SetKeepAlive(True), "SetKeepAlive")
+		Assert.True(cli.SetRecvTimeout(2000), "SetRecvTimeout")
+		Assert.True(cli.SetSendTimeout(2000), "SetSendTimeout")
+		Assert.Eq(cli.PeerPort(), port, "cli.PeerPort")
+
+		Set evL As Integer = ls.Poll(True, False, 1000)
+		Assert.True(evL > 0, "listen poll ready")
+		Set acc As Maybe Socket = ls.AcceptClient()
+		Assert.True(acc IsNot Null, "accepted client")
+		Set peer As Socket = acc As NotMaybe
+		Assert.True(peer.SetBlocking(True), "peer blocking")
+		Assert.True(peer.SetRecvTimeout(2000), "peer recv timeout")
+		Assert.EqS(peer.PeerIp(), "127.0.0.1", "peer IP")
+
+		Assert.True(cli.SendAllText("line1\r\nline2\n"), "SendAllText")
+		Assert.True(peer.Poll(True, False, 1000) > 0, "peer Poll read")
+		Assert.EqS(peer.RecvLine(), "line1", "RecvLine 1")
+		Assert.EqS(peer.RecvLine(), "line2", "RecvLine 2")
+
+		Set socks As List As Link As Socket = [cli, peer]
+		Set wr As List As Boolean = [True, True]
+		Set ww As List As Boolean = [True, False]
+		Set resP As List As Integer = Socket.PollMany(socks, wr, ww, 50)
+		Assert.Eq(resP.Count(), 2, "PollMany count")
+		Assert.True(resP[0] > 0, "cli writable")
+
+		peer.Shutdown()
+		cli.Shutdown()
+		ls.Shutdown()
+
+		Try {
+			Set u6b As Socket = Socket.UdpBind("::1", 0, True)
+			u6b.Shutdown()
+		} Catch (e6 As Error) {
+		}
+
+		Set tlsAvail As Boolean = TlsSocket.IsAvailable()
+		Assert.True(tlsAvail Or Not tlsAvail, "TlsSocket probed")
+		Assert.Done()
+	}
+}

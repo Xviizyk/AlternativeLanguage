@@ -1,0 +1,14 @@
+# @expect compile_err #
+# @modes own #
+# @err_contains use of moved value #
+# @tags negative,memory,phase3 #
+
+Class MoveViaStatic {
+	Consume (xs As List As Integer) As Static Void {}
+
+	Main () {
+		Set a As List As Integer = [1, 2]
+		MoveViaStatic.Consume(a)
+		Set n As Integer = a.Count()
+	}
+}

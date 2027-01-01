@@ -5,6 +5,8 @@ Use ../packaging/Library
 Use Text
 Use StringBuilder
 Use AlSyntax
+Use Diagnostic
+Use DiagnosticBag
 
 Class Diag {
 	Set UseColor As Public Boolean = True
@@ -113,6 +115,47 @@ Class Diag {
 		Return line
 	} As String
 
+	CodeFor (msg As String) {
+		If (msg.Contains("unterminated string") Or msg.Contains("unterminated multiline")) Return "E1001"
+		If (msg.Contains("missing }") Or msg.Contains("missing '}'")) Return "E1002"
+		If (msg.Contains("too large for an Integer")) Return "E1003"
+		If (msg.Contains("keywords in AL are PascalCase")) Return "E1004"
+		If (msg.Contains("cannot find the class")) Return "E2001"
+		If (msg.Contains("unknown type '")) Return "E2002"
+		If (msg.Contains("unknown variable '") Or msg.Contains("unknown name '")) Return "E2003"
+		If (msg.Contains("needs Otherwise or As NotMaybe") Or msg.Contains("cannot assign") Or msg.Contains("cannot return Maybe")) Return "E2004"
+		If (msg.Contains("does not return a value")) Return "E2005"
+		If (msg.Contains("no method ") And msg.Contains(" accepts ")) Return "E2006"
+		If (msg.Contains("is not a static method")) Return "E2007"
+		If (msg.Contains("is private") Or msg.Contains("is protected")) Return "E2008"
+		If (msg.Contains("use of moved value")) Return "E3001"
+		If (msg.Contains("while it is borrowed")) Return "E3002"
+		If (msg.Contains("cannot return a Link")) Return "E3003"
+		If (msg.Contains("Cannot open file:")) Return "E4001"
+		If (msg.Contains("was built for memory mode") Or msg.Contains("variant for '")) Return "E4002"
+		If (msg.Contains("undefined symbol:")) Return "E5001"
+		Return "E0001"
+	} As String
+
+	HintForCode (code As String, msg As String) {
+		If (code == "E1001") Return "close the string literal with '\"' on the same line"
+		If (code == "E1002") Return "check that every '{' has a matching '}'"
+		If (code == "E1003") Return "add the 'L' suffix to make it a 64-bit Long literal"
+		If (code == "E2001") Return "check the class name (case-sensitive) or add 'Use Name'"
+		If (code == "E2002") Return "add 'Use <Type>' at the top of the file or check the spelling"
+		If (code == "E2003") Return "declare it first with 'Set <name> As <Type>'"
+		If (code == "E2004") Return "unwrap the Maybe value first, e.g. 'x Otherwise fallback' or 'x As NotMaybe'"
+		If (code == "E2006") Return "check argument count, types, and whether a 'Link' parameter is expected"
+		If (code == "E2007") Return "create an instance with 'Set x As <Class>' and call 'x.<Method>(...)'"
+		If (code == "E3001") Return "borrow with 'Link As T' or copy explicitly with '.Clone()'"
+		If (code == "E3002") Return "let the borrowing Link go out of scope before moving or reassigning"
+		If (code == "E3003") Return "return the owned value instead of a Link"
+		If (code == "E4001") Return "verify the file path exists and is readable"
+		If (code == "E4002") Return "rebuild the .all library with '--mem gc,own,arena' (or mode-specific files), or compile with a matching '--mem' mode"
+		If (code == "E5001") Return "a runtime or native symbol is missing for the selected target"
+		Return HintFor(msg)
+	} As String
+
 	HintFor (msg As String) {
 		If (msg.Contains("cannot find the class")) Return "check the class name (case-sensitive) or add 'Use Name'"
 		If (msg.Contains("unknown type '")) Return "add 'Use <Type>' at the top of the file or check the spelling"
@@ -125,6 +168,7 @@ Class Diag {
 		If (msg.Contains("unterminated string")) Return "close the string literal with '\"' on the same line"
 		If (msg.Contains("too large for an Integer")) Return "add the 'L' suffix to make it a 64-bit Long literal"
 		If (msg.Contains("Cannot open file:")) Return "verify the file path exists and is readable"
+		If (msg.Contains("was built for memory mode") Or msg.Contains("variant for '")) Return "rebuild the .all library with '--mem gc,own,arena' (or mode-specific files), or compile with a matching '--mem' mode"
 		If (msg.Contains("undefined symbol:")) Return "a runtime or native symbol is missing for the selected target"
 		If (msg.Contains("use of moved value")) Return "borrow with 'Link As T' or copy explicitly with '.Clone()'"
 		If (msg.Contains("while it is borrowed")) Return "let the borrowing Link go out of scope before moving or reassigning"
@@ -244,8 +288,9 @@ Class Diag {
 				jLen = ErrLen
 				jMsg = ErrText
 			}
-			Set jHint As String = HintFor(jMsg)
-			Terminal.ErrLine("{\"severity\":\"error\",\"file\":\"" + JsonEscape(jFile) + "\",\"line\":" + jLine As String + ",\"col\":" + jCol As String + ",\"len\":" + jLen As String + ",\"message\":\"" + JsonEscape(jMsg) + "\",\"hint\":\"" + JsonEscape(jHint) + "\"}")
+			Set jCode As String = CodeFor(jMsg)
+			Set jHint As String = HintForCode(jCode, jMsg)
+			Terminal.ErrLine("{\"severity\":\"error\",\"code\":\"" + JsonEscape(jCode) + "\",\"file\":\"" + JsonEscape(jFile) + "\",\"line\":" + jLine As String + ",\"col\":" + jCol As String + ",\"len\":" + jLen As String + ",\"message\":\"" + JsonEscape(jMsg) + "\",\"hint\":\"" + JsonEscape(jHint) + "\"}")
 			Return
 		}
 		If (HasLoc And msg.EndsWith(ErrText)) {
@@ -261,6 +306,33 @@ Class Diag {
 		Terminal.ErrLine(Red("error") + Bold(": " + msg))
 		Set hint2 As String = HintFor(msg)
 		If (hint2 != "") Terminal.ErrLine(" " + Cyan("=") + " " + Bold("hint") + ": " + hint2)
+	}
+
+	PrintDiagnostic (d As Link As Diagnostic) {
+		Set sevStr As String = "error"
+		If (d.Severity == 2) sevStr = "warning"
+		If (d.Severity == 3) sevStr = "info"
+		Set h As String = d.Hint
+		If (h == "") h = HintForCode(d.Code, d.Message)
+		If (JsonMode) {
+			Terminal.ErrLine("{\"severity\":\"" + sevStr + "\",\"code\":\"" + JsonEscape(d.Code) + "\",\"file\":\"" + JsonEscape(ShortPath(d.File)) + "\",\"line\":" + d.Line As String + ",\"col\":" + d.Col As String + ",\"len\":" + d.Len As String + ",\"message\":\"" + JsonEscape(d.Message) + "\",\"hint\":\"" + JsonEscape(h) + "\"}")
+			Return
+		}
+		Set hdr As String = Red(sevStr)
+		If (d.Severity == 2) hdr = Yellow(sevStr)
+		If (d.Code != "") hdr = hdr + Dim("[" + d.Code + "]")
+		Terminal.ErrLine(hdr + Bold(": " + d.Message))
+		If (d.File != "" And d.File != "<builtin>" And d.Line > 0) {
+			Set locD As String = ShortPath(d.File) + ":" + d.Line As String
+			If (d.Col > 0) locD = locD + ":" + d.Col As String
+			Terminal.ErrLine(" " + Blue("-->") + " " + locD)
+			PrintSnippet(d.File, d.Line, d.Col, d.Len)
+		}
+		If (h != "") Terminal.ErrLine(" " + Cyan("=") + " " + Bold("hint") + ": " + h)
+	}
+
+	PrintBag (bag As Link As DiagnosticBag) {
+		For (d As Diagnostic In bag.Items) PrintDiagnostic(d)
 	}
 
 	Warn (msg As String) {
@@ -302,30 +374,37 @@ Class Diag {
 		Terminal.OutLine("  alc --project <file.alp> [opts]    build specified project")
 		Terminal.OutLine("  alc --project-info <file.alp>      print project configuration")
 		Terminal.OutLine("  alc --init [name] [dir]            create starter .alp project")
-		Terminal.OutLine("  alc --shared <out.als> <Class.alc...> [--header <out.h>] [--target <t>]")
-		Terminal.OutLine("  alc --lib <out.all> <Class.alc...> [--name <n>] [--version <v>]")
+		Terminal.OutLine("  alc --lib <out.all> <Class.alc...> [--mem <gc|own|arena|any>] [--name <n>] [--version <v>]")
+		Terminal.OutLine("  alc --lib-merge <out.all> <in1.all> <in2.all...> [--name <n>] [--version <v>]")
 		Terminal.OutLine("  alc --lib-info <lib.all>")
 		Terminal.OutLine("  alc --spirv <Kernel.alc> <out.spv> [--local-size <N|XxYxZ>]")
 		Terminal.OutLine("  alc --fmt [-w] <file.alc>          format source file")
 		Terminal.OutLine("  alc --ide [dir|file] [--gpu]       open built-in ALIDE")
 		Terminal.OutLine("  alc --lsp [root]                   start Language Server (JSON-RPC stdio)")
+		Terminal.OutLine("  alc --test [dir|file] [--filter s] run native test suite")
+		Terminal.OutLine("  alc --ast|--ir2 <file.alc>         dump v2 AST or IR2")
+		Terminal.OutLine("  alc --check-v2 <file.alc> [--mem m] AST type/borrow check")
 		Terminal.OutLine("")
 		Terminal.OutLine(Bold("Options:"))
 		Terminal.OutLine("  --target <os-arch>   target platform (default: host)")
-		Terminal.OutLine("  --mem <mode>         memory mode: gc (default), own (Rust-like), arena")
+		Terminal.OutLine("  --mem <mode>         memory mode: gc (default), own (ownership+borrow), arena (slab bump)")
 		Terminal.OutLine("  --check              type-check only, do not emit a binary")
-		Terminal.OutLine("  -g, --debug          emit DWARF (Linux) or CodeView/PDB (Windows) debug info")
-		Terminal.OutLine("  --no-cache           disable incremental .alcache rebuild cache")
-		Terminal.OutLine("  --ir <file>          write generated IR to a file")
-		Terminal.OutLine("  --ir-func <C.M>      print generated IR for a single method")
+		Terminal.OutLine("  -g, --debug          emit DWARF (Linux x64/arm64) or CodeView/PDB (Windows x64) debug info")
+		Terminal.OutLine("  --fast, -O2          disable overflow checks and enable extra optimizations")
+		Terminal.OutLine("  -L, --lib-dir <dir>  add library search directory")
+		Terminal.OutLine("  --ir <file>          write generated IR2 to a file")
+		Terminal.OutLine("  --ir-func <C.M>      print generated IR2 for a single method")
 		Terminal.OutLine("  --diag <text|json>   diagnostic output format (default: text)")
 		Terminal.OutLine("  --embed <p|k=p>      embed a file or folder into the binary (read via Assets)")
 		Terminal.OutLine("  -v, --verbose        print phase timings and loaded files")
 		Terminal.OutLine("  -q, --quiet          suppress non-error output")
 		Terminal.OutLine("  --color              always use ANSI colors")
 		Terminal.OutLine("  --no-color           disable ANSI colors (also respects NO_COLOR, TERM=dumb)")
+		Terminal.OutLine("  -V, --version        print compiler version")
 		Terminal.OutLine("  -h, --help           show this help message")
 		Terminal.OutLine("  --icon <file.ico>    embed Windows executable/window icon (.ico)")
 		Terminal.OutLine("  --gui                build Windows GUI subsystem binary (no console)")
+		Terminal.OutLine("")
+		Terminal.OutLine(Dim("Targets: linux-x64, windows-x64, linux-arm64, macos-arm64 (native v2 backend)"))
 	}
 } As Static

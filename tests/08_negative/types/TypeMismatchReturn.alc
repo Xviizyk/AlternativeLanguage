@@ -1,0 +1,12 @@
+# @expect compile_err #
+# @modes gc #
+# @err_contains cannot return #
+# @tags negative,phase2 #
+
+Class TypeMismatchReturn {
+	Foo () As Integer {
+		Return "hello"
+	}
+
+	Main () {}
+}

@@ -1,0 +1,2241 @@
+# Phase 2 strict type checker #
+Use AstKind
+Use AstNode
+Use AstLoader
+Use AstLayout
+Use AstGen
+Use Text
+Use ../diag/Diag
+Use ../diag/Diagnostic
+Use ../diag/DiagnosticBag
+Use ../packaging/Library
+
+Class AstTypeCheck {
+	Set CurLoader As Private Maybe AstLoader = Null
+	Set CurLayout As Private Maybe AstLayout = Null
+	Set CurClassName As Private String = ""
+	Set CurModuleKey As Private String = ""
+	Set Errors As Public List As String
+	Set Diagnostics As Public DiagnosticBag
+	Set MemMode As Public String = "gc"
+	Set FilePath As Private String = "<input>"
+	Set FieldTypes As Private Map As String And String
+	Set MethodRets As Private Map As String And String
+	Set RefClassNames As Private Map As String And Boolean
+	Set MethodParams As Private List As List As String
+	Set MethodParamIdx As Private Map As String And Integer
+	Set MethodCounts As Private Map As String And Integer
+	Set UsedNames As Private Map As String And Boolean
+	Set VarNames As Private List As String
+	Set VarTypes As Private List As String
+	Set VarState As Private List As Integer
+	Set VarBorrowCnt As Private List As Integer
+	Set VarBorrowOf As Private List As Integer
+	Set VarLoopDepth As Private List As Integer
+	Set VarScopeDepth As Private List As Integer
+	Set VarCaptured As Private List As Boolean
+	Set VarHasLinkCap As Private List As Boolean
+	Set LoopDepth As Private Integer = 0
+	Set LambdaBaseVarIdx As Private Integer = 0
+	Set LambdaUsesLink As Private Boolean = False
+	Set LastLambdaCapturedLink As Private Boolean = False
+	Set CurParamCount As Private Integer = 0
+	Set ScopeMarks As Private List As Integer
+	Set Narrowed As Private List As String
+	Set NarrowMarks As Private List As Integer
+	Set CurRet As Private String = "Void"
+	Set ExpectType As Private String = ""
+	Set CurMethodTypeArgs As Private List As String
+	Set GcModules As Public Map As String And Boolean
+	Set GcClasses As Public Map As String And Boolean
+	Set SawGcOnly As Private Boolean = False
+
+	ResTy (t As String) As String {
+		If (CurLoader IsNot Null And CurModuleKey != "") Return (CurLoader As NotMaybe).ResolveType(CurModuleKey, t)
+		Return t
+	}
+
+	ResName (n As String) As String {
+		If (CurLoader IsNot Null And CurModuleKey != "") Return (CurLoader As NotMaybe).ResolveAliasName(CurModuleKey, n)
+		Return n
+	}
+
+	SpanLen (node As Link As AstNode) As Integer {
+		If (node.Name != "") Return node.Name.Length()
+		If (node.Kind == AstKind.LiteralExpr And node.SVal != "") Return node.SVal.Length()
+		If ((node.Kind == AstKind.IsAExpr Or node.Kind == AstKind.CastExpr) And node.TypeName != "") Return node.TypeName.Length()
+		If (node.Op != "") Return node.Op.Length()
+		Return 1
+	}
+
+	AddErr (node As Link As AstNode, msg As String) {
+		Set code As String = Diag.CodeFor(msg)
+		Set hint As String = Diag.HintForCode(code, msg)
+		Set slen As Integer = SpanLen(node)
+		Diagnostics.AddError(code, FilePath, node.Line, node.Col, slen, msg, hint)
+		Diag.SetLocation(FilePath, node.Line, node.Col, slen, msg)
+		Errors.Add(FilePath + ":" + node.Line As String + ":" + node.Col As String + ": " + msg)
+	}
+
+	AddRawErr (file As String, msg As String) {
+		Set code As String = Diag.CodeFor(msg)
+		Set hint As String = Diag.HintForCode(code, msg)
+		Diagnostics.AddError(code, file, 1, 1, 1, msg, hint)
+		Diag.SetLocation(file, 1, 1, 1, msg)
+		Errors.Add(file + ":1:1: " + msg)
+	}
+
+	IsMaybe (t As String) As Boolean { Return t.StartsWith("Maybe ") }
+	StripMaybe (t As String) As String {
+		If (t.StartsWith("Maybe ")) Return t.Substring(6)
+		Return t
+	}
+	StripPrefix (t As String) As String {
+		Set r As String = t
+		While (r.StartsWith("Maybe ") Or r.StartsWith("Link ")) {
+			If (r.StartsWith("Maybe ")) { r = r.Substring(6) } Else { r = r.Substring(5) }
+		}
+		Return r
+	}
+	IsLink (t As String) As Boolean {
+		Return t.StartsWith("Link ") Or t.StartsWith("Maybe Link ")
+	}
+	IsTypeParam (t As String) As Boolean {
+		Set b As String = StripPrefix(t)
+		For (tp As String In CurMethodTypeArgs) {
+			If (tp == b) Return True
+		}
+		Return False
+	}
+	IsUnknownLike (t As String) As Boolean {
+		Set b As String = StripPrefix(t)
+		Return b == "" Or b == "Unknown" Or b == "var" Or b == "ret" Or b == "field" Or b == "elem" Or b == "val" Or IsTypeParam(b)
+	}
+	IsStrType (t As String) As Boolean {
+		Return StripPrefix(t) == "String"
+	}
+	IsIntLike (t As String) As Boolean {
+		Set b As String = StripPrefix(t)
+		Return b == "Integer" Or b == "Long"
+	}
+	IsNumeric (t As String) As Boolean {
+		Set b As String = StripPrefix(t)
+		Return b == "Integer" Or b == "Long" Or b == "Float" Or b == "Double"
+	}
+	IsOwnDropType (t As String) As Boolean {
+		If (IsLink(t)) Return False
+		Set b As String = StripMaybe(t)
+		If (b.StartsWith("Func")) Return False
+		If (b == "List" Or b.StartsWith("List As ") Or b == "Map" Or b.StartsWith("Map As ")) Return True
+		Return RefClassNames.Has(b)
+	}
+
+	RootIdentOf (n As AstNode) As String {
+		Set cur As AstNode = n
+		While (True) {
+			If (cur.Kind == AstKind.IdentExpr) Return cur.Name
+			If ((cur.Kind == AstKind.MemberExpr Or cur.Kind == AstKind.IndexExpr Or (cur.Kind == AstKind.CastExpr And cur.TypeName == "NotMaybe")) And cur.Left IsNot Null) {
+				cur = cur.Left As NotMaybe
+				Continue
+			}
+			Return ""
+		}
+		Return ""
+	}
+
+	CheckCallMoves (callNode As Link As AstNode, pStr As String, targetCls As String) {
+		If (MemMode != "own" Or pStr == "") Return
+		If (targetCls != "" And GcClasses.Has(CanonType(targetCls))) Return
+		Set pts As List As String = pStr.Split("|")
+		For (ai As Integer In Range(callNode.Children.Count())) {
+			If (ai >= pts.Count()) Break
+			If (Not IsLink(pts[ai]) And IsOwnDropType(pts[ai])) {
+				Set mvNm As String = MovedIdent(callNode.Children[ai])
+				If (mvNm != "") {
+					Set avi As Integer = FindVarIdx(mvNm)
+					If (avi >= 0) MoveVar(callNode.Children[ai], avi, False)
+				}
+			}
+		}
+	}
+
+	IsEscapingLinkClosure (n As AstNode) As Boolean {
+		If (n.Kind == AstKind.LambdaExpr) Return LastLambdaCapturedLink
+		If (n.Kind == AstKind.IdentExpr) {
+			Set vi As Integer = FindVarIdx(n.Name)
+			If (vi >= 0 And vi < VarHasLinkCap.Count()) Return VarHasLinkCap[vi]
+		}
+		Return False
+	}
+	IsOwnErrorMsg (msg As String) As Boolean {
+		Return msg.Contains("use of moved value") Or msg.Contains("while it is borrowed") Or msg.Contains("cannot move ") Or msg.Contains("cannot reassign ") Or msg.Contains("cannot return a Link")
+	}
+	IsBuiltinClassName (n As String) As Boolean {
+		Return n == "Terminal" Or n == "System" Or n == "Error" Or n == "Unsafe" Or n == "Memory" Or n == "Bits" Or n == "Math" Or n == "Text" Or n == "File" Or n == "Directory" Or n == "Process" Or n == "Assert"
+	}
+	IsBuiltinGlobal (n As String) As Boolean {
+		Return n == "Range" Or n == "This" Or n == "Base" Or IsBuiltinClassName(n) Or UsedNames.Has(n)
+	}
+
+	CanonType (t As String) As String {
+		If (t == "") Return ""
+		Set b As String = StripPrefix(t)
+		If (b.StartsWith("List As ")) Return "List As " + CanonType(b.Substring(8))
+		If (AstGen.IsMapType(b)) Return "Map As " + CanonType(AstGen.MapKeyOf(b)) + " And " + CanonType(AstGen.MapValOf(b))
+		If (b.StartsWith("Func")) {
+			Set fps As List As String
+			Set fret As String = AstGen.NormFuncParts(b, fps)
+			Set cps As List As String
+			For (fp As String In fps) cps.Add(CanonType(fp))
+			Set res As String = "Func"
+			If (cps.Count() > 0) res = res + " As " + Text.Join(cps, " And ")
+			Set cRet As String = CanonType(fret)
+			If (cRet != "Void") res = res + " To " + cRet
+			Return res
+		}
+		If (CurLayout IsNot Null) Return (CurLayout As NotMaybe).Canonical(b)
+		Return b
+	}
+
+	IsAssignable (fromTy As String, toTy As String) As Boolean {
+		If (IsUnknownLike(fromTy) Or IsUnknownLike(toTy)) Return True
+		If (fromTy == "Null") Return IsMaybe(toTy)
+		If (IsMaybe(fromTy) And Not IsMaybe(toTy)) Return False
+		Set f As String = CanonType(fromTy)
+		Set t As String = CanonType(toTy)
+		If (f == t) Return True
+		If (t == "Long" And f == "Integer") Return True
+		If (t == "Float" And (f == "Integer" Or f == "Long")) Return True
+		If (t == "Double" And (f == "Integer" Or f == "Long" Or f == "Float")) Return True
+		If (f == "List" And t.StartsWith("List As ")) Return True
+		If (f == "Map" And t.StartsWith("Map As ")) Return True
+		If (f.StartsWith("List As ") And t.StartsWith("List As ")) {
+			Set fEl As String = StripPrefix(fromTy).Substring(8)
+			Set tEl As String = StripPrefix(toTy).Substring(8)
+			If (IsMaybe(fEl) != IsMaybe(tEl)) Return False
+			Return CanonType(fEl) == CanonType(tEl)
+		}
+		If (AstGen.IsMapType(f) And AstGen.IsMapType(t)) {
+			Set fK As String = AstGen.MapKeyOf(StripPrefix(fromTy))
+			Set tK As String = AstGen.MapKeyOf(StripPrefix(toTy))
+			Set fV As String = AstGen.MapValOf(StripPrefix(fromTy))
+			Set tV As String = AstGen.MapValOf(StripPrefix(toTy))
+			If (IsMaybe(fK) != IsMaybe(tK) Or IsMaybe(fV) != IsMaybe(tV)) Return False
+			Return CanonType(fK) == CanonType(tK) And CanonType(fV) == CanonType(tV)
+		}
+		If (f.StartsWith("Func") And t.StartsWith("Func")) {
+			Return AstGen.FuncTypesCompatible(f, t)
+		}
+		If (CurLayout IsNot Null) {
+			Set ly As AstLayout = CurLayout As NotMaybe
+			If (ly.HasClass(f) And ly.HasClass(t)) {
+				If (ly.IsInChain(f, t)) Return True
+				If (ly.IsInterface(t) And ly.ImplementsIface(f, t)) Return True
+			}
+		}
+		Return False
+	}
+
+	IsCompatEq (lt As String, rt As String) As Boolean {
+		If (IsUnknownLike(lt) Or IsUnknownLike(rt)) Return True
+		If (lt == "Null" Or rt == "Null") {
+			If (lt == "Null" And rt == "Null") Return True
+			Set other As String = lt
+			If (lt == "Null") other = rt
+			Return IsMaybe(other) Or Not (IsNumeric(other) Or StripPrefix(other) == "Boolean")
+		}
+		Set l As String = CanonType(lt)
+		Set r As String = CanonType(rt)
+		If (l == r) Return True
+		If (IsNumeric(l) And IsNumeric(r)) Return True
+		If (l.StartsWith("List") And r.StartsWith("List")) Return True
+		If (l.StartsWith("Map") And r.StartsWith("Map")) Return True
+		If (l.StartsWith("Func") And r.StartsWith("Func")) Return True
+		If (CurLayout IsNot Null) {
+			Set ly As AstLayout = CurLayout As NotMaybe
+			If (ly.HasClass(l) And ly.HasClass(r)) {
+				If (ly.IsInChain(l, r) Or ly.IsInChain(r, l)) Return True
+				If (ly.IsInterface(l) Or ly.IsInterface(r)) Return True
+			}
+		}
+		Return False
+	}
+
+	IsCastAllowed (fromTy As String, toTy As String) As Boolean {
+		If (IsUnknownLike(fromTy) Or IsUnknownLike(toTy)) Return True
+		If (IsMaybe(fromTy) And Not IsMaybe(toTy)) Return False
+		If (fromTy == "Null") Return IsMaybe(toTy)
+		Set f As String = CanonType(fromTy)
+		Set t As String = CanonType(toTy)
+		If (f == t) Return True
+		If (IsNumeric(f) And IsNumeric(t)) Return True
+		If (t == "String") {
+			If (IsNumeric(f) Or f == "Boolean" Or f == "String") Return True
+			If (CurLayout IsNot Null And (CurLayout As NotMaybe).HasEnum(f)) Return True
+			Return False
+		}
+		If (f == "String") {
+			If (IsNumeric(t) Or t == "Boolean" Or t == "String") Return True
+			If (CurLayout IsNot Null And (CurLayout As NotMaybe).HasEnum(t)) Return True
+			Return False
+		}
+		If (CurLayout IsNot Null) {
+			Set ly As AstLayout = CurLayout As NotMaybe
+			If (ly.HasEnum(f) And IsIntLike(t)) Return True
+			If (IsIntLike(f) And ly.HasEnum(t)) Return True
+			If (ly.HasClass(f) And ly.HasClass(t)) {
+				If (ly.IsInterface(f) Or ly.IsInterface(t)) Return True
+				Return ly.IsInChain(f, t) Or ly.IsInChain(t, f)
+			}
+		}
+		Return False
+	}
+
+	OpMethodName (op As String) As String {
+		If (op == "+") Return "OpAdd"
+		If (op == "-") Return "OpSub"
+		If (op == "*") Return "OpMul"
+		If (op == "/") Return "OpDiv"
+		If (op == "%") Return "OpMod"
+		If (op == "==") Return "OpEq"
+		If (op == "!=") Return "OpNe"
+		If (op == "<") Return "OpLt"
+		If (op == "<=") Return "OpLe"
+		If (op == ">") Return "OpGt"
+		If (op == ">=") Return "OpGe"
+		If (op == "&") Return "OpBitAnd"
+		If (op == "|") Return "OpBitOr"
+		If (op == "^") Return "OpBitXor"
+		If (op == "<<") Return "OpShl"
+		If (op == ">>") Return "OpShr"
+		Return ""
+	}
+
+	PromoteNumeric (a As String, b As String) As String {
+		Set la As String = StripPrefix(a)
+		Set rb As String = StripPrefix(b)
+		If (la == "Double" Or rb == "Double") Return "Double"
+		If (la == "Float" Or rb == "Float") Return "Float"
+		If (la == "Long" Or rb == "Long") Return "Long"
+		Return "Integer"
+	}
+
+	CheckMethodVis (node As Link As AstNode, vis As Integer, declCls As String, mName As String) {
+		If (vis == 2 And declCls != CurClassName) {
+			AddErr(node, "method " + mName + " is private in " + declCls)
+		} Else If (vis == 1 And CurLayout IsNot Null And Not (CurLayout As NotMaybe).IsInChain(CurClassName, declCls)) {
+			AddErr(node, "method " + mName + " is protected in " + declCls)
+		}
+	}
+
+	CheckFieldVis (node As Link As AstNode, clsName As String, fName As String) {
+		If (CurLayout Is Null) Return
+		Set ly As AstLayout = CurLayout As NotMaybe
+		Set vis As Integer = ly.FieldVis(clsName, fName)
+		If (vis == 0) Return
+		Set declCls As String = ly.FieldDeclClass(clsName, fName)
+		If (vis == 2 And declCls != CurClassName) {
+			AddErr(node, "field '" + fName + "' is private in " + declCls)
+		} Else If (vis == 1 And Not ly.IsInChain(CurClassName, declCls)) {
+			AddErr(node, "field '" + fName + "' is protected in " + declCls)
+		}
+	}
+
+	CheckCallArgs (node As Link As AstNode, label As String, pStr As String, argTypes As Link As List As String) {
+		If (pStr == "") Return
+		Set pts As List As String = pStr.Split("|")
+		For (i As Integer In Range(argTypes.Count())) {
+			If (i >= pts.Count()) Break
+			If (Not IsAssignable(argTypes[i], pts[i])) {
+				If ((IsMaybe(argTypes[i]) Or argTypes[i] == "Null") And Not IsMaybe(pts[i])) {
+					AddErr(node, "argument " + (i + 1) As String + " of " + label + ": cannot pass " + argTypes[i] + " where " + pts[i] + " is expected (needs Otherwise or As NotMaybe)")
+				} Else {
+					AddErr(node, "argument " + (i + 1) As String + " of " + label + ": cannot pass " + argTypes[i] + " where " + pts[i] + " is expected")
+				}
+			}
+		}
+	}
+
+	CheckGenericCall (node As Link As AstNode, gmNd As AstNode, argTypes As Link As List As String) As String {
+		Set gp As List As String = gmNd.TypeArgs
+		Set bound As List As String
+		For (bi As Integer In Range(gp.Count())) bound.Add("")
+		For (pi As Integer In Range(argTypes.Count())) {
+			Set pTyG As String = ResTy(gmNd.Params[pi].TypeName)
+			If (Not AstGen.UnifyType(pTyG, argTypes[pi], gp, bound)) {
+				AddErr(node, "argument " + (pi + 1) As String + " of " + gmNd.Name + ": type mismatch (got " + argTypes[pi] + ", expected " + pTyG + ")")
+				Return "Unknown"
+			}
+		}
+		For (bi2 As Integer In Range(gp.Count())) {
+			If (bound[bi2] == "") bound.Put(bi2, "Unknown")
+		}
+		For (pi2 As Integer In Range(argTypes.Count())) {
+			Set expP As String = AstGen.SubstType(ResTy(gmNd.Params[pi2].TypeName), gp, bound)
+			If (MemMode == "own" And Not IsLink(gmNd.Params[pi2].TypeName) And IsOwnDropType(expP) And pi2 < node.Children.Count()) {
+				Set mvG As String = MovedIdent(node.Children[pi2])
+				If (mvG != "") {
+					Set gvi As Integer = FindVarIdx(mvG)
+					If (gvi >= 0) MoveVar(node.Children[pi2], gvi, False)
+				}
+			}
+			If (Not IsAssignable(argTypes[pi2], expP)) {
+				If ((IsMaybe(argTypes[pi2]) Or argTypes[pi2] == "Null") And Not IsMaybe(expP)) {
+					AddErr(node, "argument " + (pi2 + 1) As String + " of " + gmNd.Name + ": cannot pass " + argTypes[pi2] + " where " + expP + " is expected (needs Otherwise or As NotMaybe)")
+				} Else {
+					AddErr(node, "argument " + (pi2 + 1) As String + " of " + gmNd.Name + ": cannot pass " + argTypes[pi2] + " where " + expP + " is expected")
+				}
+			}
+		}
+		Return AstGen.SubstType(ResTy(gmNd.TypeName), gp, bound)
+	}
+
+	CheckFuncCall (node As Link As AstNode, fTy As String, argTypes As Link As List As String) As String {
+		Set fps As List As String
+		Set fRet As String = AstGen.NormFuncParts(fTy, fps)
+		If (argTypes.Count() != fps.Count()) {
+			AddErr(node, "function expects " + fps.Count() As String + " arguments, got " + argTypes.Count() As String)
+			Return fRet
+		}
+		For (i As Integer In Range(fps.Count())) {
+			If (Not IsAssignable(argTypes[i], fps[i])) {
+				If ((IsMaybe(argTypes[i]) Or argTypes[i] == "Null") And Not IsMaybe(fps[i])) {
+					AddErr(node, "argument " + (i + 1) As String + ": cannot pass " + argTypes[i] + " where " + fps[i] + " is expected (needs Otherwise or As NotMaybe)")
+				} Else {
+					AddErr(node, "argument " + (i + 1) As String + ": cannot pass " + argTypes[i] + " where " + fps[i] + " is expected")
+				}
+			}
+		}
+		Return fRet
+	}
+
+	CheckBuiltinStaticCall (node As Link As AstNode, cls As String, mName As String, argTypes As Link As List As String) As String {
+		If (cls == "Terminal") {
+			If (mName == "Out" Or mName == "OutLine" Or mName == "Err" Or mName == "ErrLine") {
+				If (argTypes.Count() != 1) { AddErr(node, "no method Terminal." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+				Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of Terminal." + mName + ": cannot pass " + argTypes[0] + " where String is expected") }
+				Return "Void"
+			}
+			If (mName == "ReadLine") {
+				If (argTypes.Count() != 0) AddErr(node, "no method Terminal.ReadLine accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "Maybe String"
+			}
+			If (mName == "ReadAll") {
+				If (argTypes.Count() != 0) AddErr(node, "no method Terminal.ReadAll accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "String"
+			}
+			If (mName == "ReadBytes") {
+				If (argTypes.Count() != 1) { AddErr(node, "no method Terminal.ReadBytes accepts (" + Text.Join(argTypes, ", ") + ")") }
+				Else If (Not IsAssignable(argTypes[0], "Long")) { AddErr(node, "argument 1 of Terminal.ReadBytes: cannot pass " + argTypes[0] + " where Integer is expected") }
+				Return "String"
+			}
+			AddErr(node, "class 'Terminal' has no method '" + mName + "'")
+			Return "Unknown"
+		}
+		If (cls == "System") {
+			If (mName == "Exit") {
+				If (argTypes.Count() != 1) { AddErr(node, "no method System.Exit accepts (" + Text.Join(argTypes, ", ") + ")") }
+				Else If (Not IsAssignable(argTypes[0], "Long")) { AddErr(node, "argument 1 of System.Exit: cannot pass " + argTypes[0] + " where Integer is expected") }
+				Return "Void"
+			}
+			If (mName == "Sleep") {
+				If (argTypes.Count() != 1) { AddErr(node, "no method System.Sleep accepts (" + Text.Join(argTypes, ", ") + ")") }
+				Else If (Not IsAssignable(argTypes[0], "Long")) { AddErr(node, "argument 1 of System.Sleep: cannot pass " + argTypes[0] + " where Long is expected") }
+				Return "Void"
+			}
+			If (mName == "NowMs" Or mName == "UptimeMs") {
+				If (argTypes.Count() != 0) AddErr(node, "no method System." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "Long"
+			}
+			If (mName == "CpuCount") {
+				If (argTypes.Count() != 0) AddErr(node, "no method System.CpuCount accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "Integer"
+			}
+			If (mName == "OsName" Or mName == "NewLine" Or mName == "CurrentDirectory" Or mName == "Architecture" Or mName == "Target" Or mName == "ExecutablePath" Or mName == "TempDir") {
+				If (argTypes.Count() != 0) AddErr(node, "no method System." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "String"
+			}
+			If (mName == "Env" Or mName == "GetEnv") {
+				If (argTypes.Count() != 1) { AddErr(node, "no method System." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+				Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of System." + mName + ": cannot pass " + argTypes[0] + " where String is expected") }
+				Return "Maybe String"
+			}
+			If (mName == "Args") {
+				If (argTypes.Count() != 0) AddErr(node, "no method System.Args accepts (" + Text.Join(argTypes, ", ") + ")")
+				Return "List As String"
+			}
+			AddErr(node, "class 'System' has no method '" + mName + "'")
+			Return "Unknown"
+		}
+		If (cls == "Error" And mName == "Create") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method Error.Create accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of Error.Create: cannot pass " + argTypes[0] + " where String is expected") }
+			Return "Error"
+		}
+		Return ""
+	}
+
+	BuiltinStaticFallback (cls As String, mName As String, argTypes As Link As List As String) As String {
+		If (cls == "Unsafe") {
+			If (mName == "AsString" Or mName == "Embedded") Return "String"
+			If (mName == "AsDouble" Or mName == "Sqrt") Return "Double"
+			If (mName == "Store8" Or mName == "Store16" Or mName == "Store32" Or mName == "Store64" Or mName == "FlushCode" Or mName == "Call0" Or mName == "GcSafeEnter" Or mName == "GcSafeExit" Or mName == "CpuPause" Or mName == "MemFence" Or mName.StartsWith("SimdBin") Or mName.StartsWith("SimdScale") Or mName.StartsWith("SimdFma") Or mName.StartsWith("SimdMat4")) Return "Void"
+			Return "Long"
+		}
+		If (cls == "Memory") {
+			If (mName == "Mode") Return "String"
+			If (mName == "Free" Or mName == "HeapFree" Or mName == "PageFree" Or mName == "Collect" Or mName == "Trim" Or mName == "SetGcThreshold") Return "Void"
+			Return "Long"
+		}
+		If (cls == "Bits") {
+			If (mName == "Count") Return "Integer"
+			For (at As String In argTypes) { If (StripPrefix(at) == "Long") Return "Long" }
+			Return "Integer"
+		}
+		If (cls == "Math") {
+			If (mName == "Sign" Or mName.EndsWith("I")) Return "Integer"
+			If (mName == "Pi" Or mName.EndsWith("F")) Return "Float"
+			If ((mName == "Abs" Or mName == "Min" Or mName == "Max" Or mName == "Clamp") And argTypes.Count() > 0) Return argTypes[0]
+			Return "Double"
+		}
+		If (cls == "Text") {
+			If (mName == "Utf8Length") Return "Integer"
+			If (mName.StartsWith("Is")) Return "Boolean"
+			Return "String"
+		}
+		If (cls == "File") {
+			If (mName == "Exists") Return "Boolean"
+			If (mName == "ReadText") Return "String"
+			If (mName == "ReadBytes") Return "List As Integer"
+			If (mName == "ReadLines") Return "List As String"
+			If (mName == "ReadPtr" Or mName == "Size") Return "Long"
+			Return "Void"
+		}
+		If (cls == "Directory") {
+			If (mName == "Exists") Return "Boolean"
+			If (mName == "Current") Return "String"
+			If (mName == "Files" Or mName == "Folders") Return "List As String"
+			Return "Void"
+		}
+		If (cls == "Process") {
+			If (mName == "RunShell") Return "Boolean"
+			If (mName == "LastExit" Or mName == "Exec") Return "Integer"
+			Return "String"
+		}
+		If (cls == "Assert") Return "Void"
+		Return "Unknown"
+	}
+
+	CheckStringMethod (node As Link As AstNode, mName As String, argTypes As Link As List As String) As String {
+		If (mName == "Length") {
+			If (argTypes.Count() != 0) AddErr(node, "no method String.Length accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Integer"
+		}
+		If (mName == "IsEmpty") {
+			If (argTypes.Count() != 0) AddErr(node, "no method String.IsEmpty accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Boolean"
+		}
+		If (mName == "Trim" Or mName == "ToUpper" Or mName == "ToLower") {
+			If (argTypes.Count() != 0) AddErr(node, "no method String." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "String"
+		}
+		If (mName == "Get" Or mName == "Code") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method String." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "Integer")) { AddErr(node, "argument 1 of String." + mName + ": cannot pass " + argTypes[0] + " where Integer is expected") }
+			If (mName == "Code") Return "Integer"
+			Return "String"
+		}
+		If (mName == "Repeat" Or mName == "PadLeft" Or mName == "PadRight") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method String." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "Integer")) { AddErr(node, "argument 1 of String." + mName + ": cannot pass " + argTypes[0] + " where Integer is expected") }
+			Return "String"
+		}
+		If (mName == "Substring") {
+			If (argTypes.Count() < 1 Or argTypes.Count() > 2) { AddErr(node, "no method String.Substring accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else {
+				For (si As Integer In Range(argTypes.Count())) {
+					If (Not IsAssignable(argTypes[si], "Integer")) AddErr(node, "argument " + (si + 1) As String + " of String.Substring: cannot pass " + argTypes[si] + " where Integer is expected")
+				}
+			}
+			Return "String"
+		}
+		If (mName == "IndexOf") {
+			If (argTypes.Count() < 1 Or argTypes.Count() > 2) { AddErr(node, "no method String.IndexOf accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else {
+				If (Not IsAssignable(argTypes[0], "String")) AddErr(node, "argument 1 of String.IndexOf: cannot pass " + argTypes[0] + " where String is expected")
+				If (argTypes.Count() == 2 And Not IsAssignable(argTypes[1], "Integer")) AddErr(node, "argument 2 of String.IndexOf: cannot pass " + argTypes[1] + " where Integer is expected")
+			}
+			Return "Integer"
+		}
+		If (mName == "LastIndexOf") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method String.LastIndexOf accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of String.LastIndexOf: cannot pass " + argTypes[0] + " where String is expected") }
+			Return "Integer"
+		}
+		If (mName == "Contains" Or mName == "StartsWith" Or mName == "EndsWith") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method String." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of String." + mName + ": cannot pass " + argTypes[0] + " where String is expected") }
+			Return "Boolean"
+		}
+		If (mName == "Replace") {
+			If (argTypes.Count() != 2) { AddErr(node, "no method String.Replace accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else {
+				If (Not IsAssignable(argTypes[0], "String")) AddErr(node, "argument 1 of String.Replace: cannot pass " + argTypes[0] + " where String is expected")
+				If (Not IsAssignable(argTypes[1], "String")) AddErr(node, "argument 2 of String.Replace: cannot pass " + argTypes[1] + " where String is expected")
+			}
+			Return "String"
+		}
+		If (mName == "Split") {
+			If (argTypes.Count() != 1) { AddErr(node, "no method String.Split accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "String")) { AddErr(node, "argument 1 of String.Split: cannot pass " + argTypes[0] + " where String is expected") }
+			Return "List As String"
+		}
+		AddErr(node, "type 'String' has no method '" + mName + "'")
+		Return "Unknown"
+	}
+
+	CheckListMethod (callNode As Link As AstNode, calleeNode As Link As AstNode, rbC As String, mName As String, argTypes As Link As List As String) As String {
+		Set lElC As String = "Unknown"
+		If (rbC.StartsWith("List As ")) lElC = rbC.Substring(8)
+		If (MemMode == "own" And IsOwnDropType(lElC)) {
+			If (mName == "Add" And callNode.Children.Count() == 1) {
+				Set mvL0 As String = MovedIdent(callNode.Children[0])
+				If (mvL0 != "") { Set lvi0 As Integer = FindVarIdx(mvL0)
+				If (lvi0 >= 0) MoveVar(callNode.Children[0], lvi0, False) }
+			} Else If ((mName == "Put" Or mName == "Insert") And callNode.Children.Count() == 2) {
+				Set mvL1 As String = MovedIdent(callNode.Children[1])
+				If (mvL1 != "") { Set lvi1 As Integer = FindVarIdx(mvL1)
+				If (lvi1 >= 0) MoveVar(callNode.Children[1], lvi1, False) }
+			}
+		}
+		If (mName == "Count") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method List.Count accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Integer"
+		}
+		If (mName == "Clear") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method List.Clear accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Void"
+		}
+		If (mName == "Clone") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method List.Clone accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return rbC
+		}
+		If (mName == "Get") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method List.Get accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "Integer")) { AddErr(calleeNode, "argument 1 of List.Get: cannot pass " + argTypes[0] + " where Integer is expected") }
+			Return lElC
+		}
+		If (mName == "RemoveAt") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method List.RemoveAt accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], "Integer")) { AddErr(calleeNode, "argument 1 of List.RemoveAt: cannot pass " + argTypes[0] + " where Integer is expected") }
+			Return "Void"
+		}
+		If (mName == "Add") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method List.Add accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], lElC)) {
+				If ((IsMaybe(argTypes[0]) Or argTypes[0] == "Null") And Not IsMaybe(lElC)) {
+					AddErr(calleeNode, "argument 1 of List.Add: cannot pass " + argTypes[0] + " where " + lElC + " is expected (needs Otherwise or As NotMaybe)")
+				} Else {
+					AddErr(calleeNode, "argument 1 of List.Add: cannot pass " + argTypes[0] + " where " + lElC + " is expected")
+				}
+			}
+			Return "Void"
+		}
+		If (mName == "Contains") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method List.Contains accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], lElC)) { AddErr(calleeNode, "argument 1 of List.Contains: cannot pass " + argTypes[0] + " where " + lElC + " is expected") }
+			Return "Boolean"
+		}
+		If (mName == "Put" Or mName == "Insert") {
+			If (argTypes.Count() != 2) { AddErr(calleeNode, "no method List." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else {
+				If (Not IsAssignable(argTypes[0], "Integer")) AddErr(calleeNode, "argument 1 of List." + mName + ": cannot pass " + argTypes[0] + " where Integer is expected")
+				If (Not IsAssignable(argTypes[1], lElC)) {
+					If ((IsMaybe(argTypes[1]) Or argTypes[1] == "Null") And Not IsMaybe(lElC)) {
+						AddErr(calleeNode, "argument 2 of List." + mName + ": cannot pass " + argTypes[1] + " where " + lElC + " is expected (needs Otherwise or As NotMaybe)")
+					} Else {
+						AddErr(calleeNode, "argument 2 of List." + mName + ": cannot pass " + argTypes[1] + " where " + lElC + " is expected")
+					}
+				}
+			}
+			Return "Void"
+		}
+		AddErr(calleeNode, "type 'List' has no method '" + mName + "'")
+		Return "Unknown"
+	}
+
+	CheckMapMethod (callNode As Link As AstNode, calleeNode As Link As AstNode, rbC As String, mName As String, argTypes As Link As List As String) As String {
+		Set mkT As String = AstGen.MapKeyOf(rbC)
+		Set mvT As String = AstGen.MapValOf(rbC)
+		If (mkT == "") mkT = "Unknown"
+		If (mvT == "") mvT = "Unknown"
+		If (MemMode == "own" And IsOwnDropType(mvT) And mName == "Put" And callNode.Children.Count() == 2) {
+			Set mvM1 As String = MovedIdent(callNode.Children[1])
+			If (mvM1 != "") { Set mvi1 As Integer = FindVarIdx(mvM1)
+			If (mvi1 >= 0) MoveVar(callNode.Children[1], mvi1, False) }
+		}
+		If (mName == "Count") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method Map.Count accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Integer"
+		}
+		If (mName == "Clear") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method Map.Clear accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "Void"
+		}
+		If (mName == "Keys") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method Map.Keys accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return "List As " + mkT
+		}
+		If (mName == "Clone") {
+			If (argTypes.Count() != 0) AddErr(calleeNode, "no method Map.Clone accepts (" + Text.Join(argTypes, ", ") + ")")
+			Return rbC
+		}
+		If (mName == "Has" Or mName == "Remove") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method Map." + mName + " accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], mkT)) { AddErr(calleeNode, "argument 1 of Map." + mName + ": cannot pass " + argTypes[0] + " where " + mkT + " is expected") }
+			Return "Boolean"
+		}
+		If (mName == "Get") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method Map.Get accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], mkT)) { AddErr(calleeNode, "argument 1 of Map.Get: cannot pass " + argTypes[0] + " where " + mkT + " is expected") }
+			Return mvT
+		}
+		If (mName == "Find") {
+			If (argTypes.Count() != 1) { AddErr(calleeNode, "no method Map.Find accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else If (Not IsAssignable(argTypes[0], mkT)) { AddErr(calleeNode, "argument 1 of Map.Find: cannot pass " + argTypes[0] + " where " + mkT + " is expected") }
+			If (IsMaybe(mvT)) Return mvT
+			Return "Maybe " + mvT
+		}
+		If (mName == "Put") {
+			If (argTypes.Count() != 2) { AddErr(calleeNode, "no method Map.Put accepts (" + Text.Join(argTypes, ", ") + ")") }
+			Else {
+				If (Not IsAssignable(argTypes[0], mkT)) AddErr(calleeNode, "argument 1 of Map.Put: cannot pass " + argTypes[0] + " where " + mkT + " is expected")
+				If (Not IsAssignable(argTypes[1], mvT)) {
+					If ((IsMaybe(argTypes[1]) Or argTypes[1] == "Null") And Not IsMaybe(mvT)) {
+						AddErr(calleeNode, "argument 2 of Map.Put: cannot pass " + argTypes[1] + " where " + mvT + " is expected (needs Otherwise or As NotMaybe)")
+					} Else {
+						AddErr(calleeNode, "argument 2 of Map.Put: cannot pass " + argTypes[1] + " where " + mvT + " is expected")
+					}
+				}
+			}
+			Return "Void"
+		}
+		AddErr(calleeNode, "type 'Map' has no method '" + mName + "'")
+		Return "Unknown"
+	}
+
+	CheckBinOp (node As Link As AstNode, op As String, lt As String, rt As String) As String {
+		If (op == "==" Or op == "!=") {
+			If (CurLayout IsNot Null And Not IsMaybe(lt) And Not IsMaybe(rt) And Not IsUnknownLike(lt) And Not IsUnknownLike(rt)) {
+				Set lyEq As AstLayout = CurLayout As NotMaybe
+				Set eqNm As String = OpMethodName(op)
+				If (eqNm != "" And lyEq.HasClass(lt)) {
+					Set miEq1 As Integer = lyEq.FindMethodSig(lt, eqNm, [rt])
+					If (miEq1 >= 0 And Not lyEq.MethStaticList[miEq1]) Return lyEq.MethRetList[miEq1]
+					Set miEq2 As Integer = lyEq.FindMethodSig(lt, eqNm, [lt, rt])
+					If (miEq2 >= 0 And lyEq.MethStaticList[miEq2]) Return lyEq.MethRetList[miEq2]
+				}
+			}
+			If (Not IsCompatEq(lt, rt)) AddErr(node, "cannot compare " + lt + " and " + rt + " with '" + op + "'")
+			Return "Boolean"
+		}
+		If (op == "&&" Or op == "||") {
+			If (Not IsUnknownLike(lt) And (IsMaybe(lt) Or StripPrefix(lt) != "Boolean")) AddErr(node, "operator '" + op + "' expects Boolean operand (got " + lt + ")")
+			If (Not IsUnknownLike(rt) And (IsMaybe(rt) Or StripPrefix(rt) != "Boolean")) AddErr(node, "operator '" + op + "' expects Boolean operand (got " + rt + ")")
+			Return "Boolean"
+		}
+		If (op == "<" Or op == "<=" Or op == ">" Or op == ">=") {
+			If (IsStrType(lt) And IsStrType(rt)) Return "Boolean"
+			If (IsMaybe(lt) Or IsMaybe(rt)) {
+				AddErr(node, "Maybe operand needs Otherwise or As NotMaybe before '" + op + "'")
+				Return "Boolean"
+			}
+			If (IsUnknownLike(lt) Or IsUnknownLike(rt)) Return "Boolean"
+			If (CurLayout IsNot Null) {
+				Set lyCmp As AstLayout = CurLayout As NotMaybe
+				Set cmpNm As String = OpMethodName(op)
+				If (cmpNm != "" And lyCmp.HasClass(lt)) {
+					Set miCmp1 As Integer = lyCmp.FindMethodSig(lt, cmpNm, [rt])
+					If (miCmp1 >= 0 And Not lyCmp.MethStaticList[miCmp1]) Return lyCmp.MethRetList[miCmp1]
+					Set miCmp2 As Integer = lyCmp.FindMethodSig(lt, cmpNm, [lt, rt])
+					If (miCmp2 >= 0 And lyCmp.MethStaticList[miCmp2]) Return lyCmp.MethRetList[miCmp2]
+				}
+				If (lyCmp.HasEnum(lt) And lyCmp.HasEnum(rt) And CanonType(lt) == CanonType(rt)) Return "Boolean"
+			}
+			If (IsNumeric(lt) And IsNumeric(rt)) Return "Boolean"
+			AddErr(node, "cannot apply '" + op + "' to " + lt + " and " + rt)
+			Return "Boolean"
+		}
+		If (IsMaybe(lt) Or IsMaybe(rt)) {
+			AddErr(node, "Maybe operand needs Otherwise or As NotMaybe before '" + op + "'")
+			Return "Unknown"
+		}
+		If (CurLayout IsNot Null) {
+			Set lyOv As AstLayout = CurLayout As NotMaybe
+			Set ovNm As String = OpMethodName(op)
+			If (ovNm != "") {
+				If (lyOv.HasClass(lt)) {
+					Set miO1 As Integer = lyOv.FindMethodSig(lt, ovNm, [rt])
+					If (miO1 >= 0 And Not lyOv.MethStaticList[miO1]) Return lyOv.MethRetList[miO1]
+					Set miO2 As Integer = lyOv.FindMethodSig(lt, ovNm, [lt, rt])
+					If (miO2 >= 0 And lyOv.MethStaticList[miO2]) Return lyOv.MethRetList[miO2]
+				}
+				If (lyOv.HasClass(rt)) {
+					Set miO3 As Integer = lyOv.FindMethodSig(rt, ovNm, [lt, rt])
+					If (miO3 >= 0 And lyOv.MethStaticList[miO3]) Return lyOv.MethRetList[miO3]
+				}
+			}
+		}
+		If (op == "+" And Not IsUnknownLike(lt) And Not IsUnknownLike(rt) And StripPrefix(lt) == "String" And StripPrefix(rt) == "String") Return "String"
+		If (op == "&" Or op == "|" Or op == "^") {
+			If (IsUnknownLike(lt) Or IsUnknownLike(rt)) Return "Long"
+			If (IsIntLike(lt) And IsIntLike(rt)) {
+				If (StripPrefix(lt) == "Long" Or StripPrefix(rt) == "Long") Return "Long"
+				Return "Integer"
+			}
+			AddErr(node, "cannot apply '" + op + "' to " + lt + " and " + rt)
+			Return "Unknown"
+		}
+		If (op == "<<" Or op == ">>") {
+			If (IsUnknownLike(lt) Or IsUnknownLike(rt)) Return StripPrefix(lt)
+			If (IsIntLike(lt) And IsIntLike(rt)) Return StripPrefix(lt)
+			AddErr(node, "cannot apply '" + op + "' to " + lt + " and " + rt)
+			Return "Unknown"
+		}
+		If (IsUnknownLike(lt) Or IsUnknownLike(rt)) {
+			If (op == "+" And (StripPrefix(lt) == "String" Or StripPrefix(rt) == "String")) Return "String"
+			Return PromoteNumeric(lt, rt)
+		}
+		If (IsNumeric(lt) And IsNumeric(rt)) Return PromoteNumeric(lt, rt)
+		AddErr(node, "cannot apply '" + op + "' to " + lt + " and " + rt)
+		Return "Unknown"
+	}
+
+	MovedIdent (n As AstNode) As String {
+		If (n.Kind == AstKind.IdentExpr) Return n.Name
+		If (n.Kind == AstKind.CastExpr And n.TypeName == "NotMaybe" And n.Left IsNot Null) {
+			Set inner As AstNode = n.Left As NotMaybe
+			If (inner.Kind == AstKind.IdentExpr) Return inner.Name
+		}
+		Return ""
+	}
+
+	CheckUse (node As Link As AstNode, vi As Integer) {
+		If (MemMode != "own" Or vi < 0 Or vi >= VarState.Count()) Return
+		If (VarState[vi] == 1 Or VarState[vi] == 3) {
+			AddErr(node, "use of moved value '" + VarNames[vi] + "' (use 'Link' to borrow or '.Clone()' to copy)")
+		}
+	}
+
+	MoveVar (node As Link As AstNode, vi As Integer, checkUse As Boolean = True, allowInLoop As Boolean = False) {
+		If (MemMode != "own" Or vi < 0 Or vi >= VarTypes.Count()) Return
+		If (Not IsOwnDropType(VarTypes[vi])) Return
+		If (checkUse) {
+			CheckUse(node, vi)
+		} Else If (VarState[vi] == 1 Or VarState[vi] == 3) {
+			Return
+		}
+		If (LambdaBaseVarIdx > 0 And vi < LambdaBaseVarIdx) {
+			AddErr(node, "cannot move captured variable '" + VarNames[vi] + "' inside a Lambda (borrow with 'Link' or call '.Clone()')")
+			Return
+		}
+		If (vi < VarCaptured.Count() And VarCaptured[vi]) {
+			AddErr(node, "cannot move '" + VarNames[vi] + "' while it is captured by a Lambda")
+			Return
+		}
+		If (VarBorrowCnt[vi] > 0) {
+			AddErr(node, "cannot move '" + VarNames[vi] + "' while it is borrowed by a Link")
+			Return
+		}
+		If (Not allowInLoop And VarLoopDepth[vi] < LoopDepth) {
+			AddErr(node, "cannot move '" + VarNames[vi] + "' inside a loop (borrow with 'Link' or call '.Clone()')")
+			Return
+		}
+		VarState[vi] = 1
+	}
+
+	BorrowRootOf (vi As Integer) As Integer {
+		If (vi < 0 Or vi >= VarTypes.Count()) Return -1
+		If (IsOwnDropType(VarTypes[vi])) Return vi
+		If (IsLink(VarTypes[vi]) And VarBorrowOf[vi] >= 0) Return VarBorrowOf[vi]
+		Return -1
+	}
+
+	AttachBorrow (linkIdx As Integer, srcIdx As Integer, node As Link As AstNode) {
+		If (MemMode != "own" Or linkIdx < 0 Or srcIdx < 0) Return
+		Set root As Integer = BorrowRootOf(srcIdx)
+		If (root >= 0 And root < VarBorrowCnt.Count()) {
+			If (linkIdx < VarScopeDepth.Count() And root < VarScopeDepth.Count() And VarScopeDepth[linkIdx] < VarScopeDepth[root]) {
+				AddErr(node, "Link '" + VarNames[linkIdx] + "' cannot outlive borrowed local '" + VarNames[root] + "'")
+				Return
+			}
+			VarBorrowOf[linkIdx] = root
+			VarBorrowCnt[root] = VarBorrowCnt[root] + 1
+		}
+	}
+
+	DetachBorrow (linkIdx As Integer) {
+		If (MemMode != "own" Or linkIdx < 0 Or linkIdx >= VarBorrowOf.Count()) Return
+		Set oldRoot As Integer = VarBorrowOf[linkIdx]
+		If (oldRoot >= 0 And oldRoot < VarBorrowCnt.Count() And VarBorrowCnt[oldRoot] > 0) {
+			VarBorrowCnt[oldRoot] = VarBorrowCnt[oldRoot] - 1
+		}
+		VarBorrowOf[linkIdx] = -1
+	}
+
+	PushScope () {
+		ScopeMarks.Add(VarNames.Count())
+		NarrowMarks.Add(Narrowed.Count())
+	}
+
+	PopScope () {
+		Set sm As Integer = ScopeMarks[ScopeMarks.Count() - 1]
+		ScopeMarks.RemoveAt(ScopeMarks.Count() - 1)
+		While (VarNames.Count() > sm) {
+			Set last As Integer = VarNames.Count() - 1
+			DetachBorrow(last)
+			VarNames.RemoveAt(last)
+			VarTypes.RemoveAt(last)
+			VarState.RemoveAt(last)
+			VarBorrowCnt.RemoveAt(last)
+			VarBorrowOf.RemoveAt(last)
+			VarLoopDepth.RemoveAt(last)
+			VarScopeDepth.RemoveAt(last)
+			VarCaptured.RemoveAt(last)
+			VarHasLinkCap.RemoveAt(last)
+		}
+		Set nm As Integer = NarrowMarks[NarrowMarks.Count() - 1]
+		NarrowMarks.RemoveAt(NarrowMarks.Count() - 1)
+		While (Narrowed.Count() > nm) Narrowed.RemoveAt(Narrowed.Count() - 1)
+	}
+
+	FindVarIdx (name As String) As Integer {
+		Set i As Integer = VarNames.Count() - 1
+		While (i >= 0) {
+			If (VarNames[i] == name) Return i
+			i -= 1
+		}
+		Return -1
+	}
+
+	DeclareInCurScope (node As Link As AstNode, name As String, ty As String) {
+		Set start As Integer = 0
+		If (ScopeMarks.Count() > 0) start = ScopeMarks[ScopeMarks.Count() - 1]
+		For (i As Integer In Range(start, VarNames.Count())) {
+			If (VarNames[i] == name) {
+				AddErr(node, "duplicate variable '" + name + "' in the same scope")
+				Return
+			}
+		}
+		VarNames.Add(name)
+		VarTypes.Add(ty)
+		VarState.Add(0)
+		VarBorrowCnt.Add(0)
+		VarBorrowOf.Add(-1)
+		VarLoopDepth.Add(LoopDepth)
+		VarScopeDepth.Add(ScopeMarks.Count())
+		VarCaptured.Add(False)
+		VarHasLinkCap.Add(False)
+	}
+
+	IsNarrowed (name As String) As Boolean {
+		For (n As String In Narrowed) {
+			If (n == name) Return True
+		}
+		Return False
+	}
+
+	ResetVarState () {
+		VarNames.Clear()
+		VarTypes.Clear()
+		VarState.Clear()
+		VarBorrowCnt.Clear()
+		VarBorrowOf.Clear()
+		VarLoopDepth.Clear()
+		VarScopeDepth.Clear()
+		VarCaptured.Clear()
+		VarHasLinkCap.Clear()
+		LambdaBaseVarIdx = 0
+		LambdaUsesLink = False
+		LastLambdaCapturedLink = False
+		LoopDepth = 0
+		ScopeMarks.Clear()
+		Narrowed.Clear()
+		NarrowMarks.Clear()
+		ExpectType = ""
+	}
+
+	CheckClassAst (ch As AstNode) {
+		CurClassName = ch.Name
+		FieldTypes.Clear()
+		MethodRets.Clear()
+		MethodCounts.Clear()
+		MethodParams.Clear()
+		MethodParamIdx.Clear()
+		CurMethodTypeArgs.Clear()
+		For (mem As AstNode In ch.Children) {
+			If (mem.Kind == AstKind.FieldDecl) FieldTypes[mem.Name] = ResTy(mem.TypeName)
+			If (mem.Kind == AstKind.MethodDecl) {
+				MethodRets[mem.Name] = ResTy(mem.TypeName)
+				If (MethodCounts.Has(mem.Name)) {
+					MethodCounts[mem.Name] = MethodCounts[mem.Name] + 1
+				} Else {
+					MethodCounts[mem.Name] = 1
+					Set cpTypes As List As String
+					For (cpm As AstNode In mem.Params) cpTypes.Add(ResTy(cpm.TypeName))
+					MethodParamIdx[mem.Name] = MethodParams.Count()
+					MethodParams.Add(cpTypes)
+				}
+			}
+		}
+		For (mf As AstNode In ch.Children) {
+			If (mf.Kind == AstKind.FieldDecl And mf.InitExpr IsNot Null) {
+				ResetVarState()
+				CurRet = "Void"
+				Set fTy As String = ResTy(mf.TypeName)
+				ExpectType = fTy
+				Set fInitTy As String = CheckExpr(mf.InitExpr As NotMaybe)
+				ExpectType = ""
+				If (Not IsAssignable(fInitTy, fTy)) {
+					If ((IsMaybe(fInitTy) Or fInitTy == "Null") And Not IsMaybe(fTy)) {
+						AddErr(mf, "cannot assign " + fInitTy + " to non-Maybe " + fTy + " needs Otherwise or As NotMaybe")
+					} Else {
+						AddErr(mf, "cannot assign " + fInitTy + " to " + fTy)
+					}
+				}
+			}
+		}
+		For (mem2 As AstNode In ch.Children) {
+			If (mem2.Kind == AstKind.MethodDecl And mem2.Left IsNot Null) {
+				CheckMethod(mem2)
+			}
+		}
+	}
+
+	CheckProgram (loader As Link As AstLoader, layout As Link As AstLayout, entryPath As String) As Boolean {
+		Errors.Clear()
+		Diagnostics.Clear()
+		FieldTypes.Clear()
+		MethodRets.Clear()
+		RefClassNames.Clear()
+		MethodParams.Clear()
+		MethodParamIdx.Clear()
+		MethodCounts.Clear()
+		UsedNames.Clear()
+		GcModules.Clear()
+		GcClasses.Clear()
+		CurMethodTypeArgs.Clear()
+		FilePath = entryPath
+		CurLoader = loader
+		CurLayout = layout
+		For (dupMsg As String In layout.DupErrors) AddRawErr(entryPath, dupMsg)
+		For (layMsg As String In layout.LayoutErrors) AddRawErr(entryPath, layMsg)
+		For (cn As String In layout.ClassNames) {
+			UsedNames[cn] = True
+			If (Not layout.IsStruct(cn)) RefClassNames[cn] = True
+		}
+		For (en As String In layout.EnumNames) UsedNames[en] = True
+		Set gcArchs As Map As String And Boolean
+		Set virtualKeys As List As String
+		For (mk As String In loader.OrderedKeys) {
+			FilePath = mk
+			CurModuleKey = mk
+			SawGcOnly = False
+			Set errMark As Integer = Errors.Count()
+			Set diagMark As Integer = Diagnostics.Items.Count()
+			Set dErrMark As Integer = Diagnostics.ErrorCount
+			Set dWarnMark As Integer = Diagnostics.WarningCount
+			Set modProg As AstNode = loader.GetModule(mk)
+			For (ch As AstNode In modProg.Children) {
+				If (ch.Kind == AstKind.ClassDecl And ch.TypeArgs.Count() == 0) CheckClassAst(ch)
+			}
+			If (MemMode == "own" And Library.IsVirtual(mk) And Library.ArchiveOf(mk) != "<builtin>.all") {
+				virtualKeys.Add(mk)
+				Set hasOwnErr As Boolean = SawGcOnly
+				For (eiO As Integer In Range(errMark, Errors.Count())) {
+					If (IsOwnErrorMsg(Errors[eiO])) {
+						hasOwnErr = True
+						Break
+					}
+				}
+				If (hasOwnErr) {
+					While (Errors.Count() > errMark) Errors.RemoveAt(Errors.Count() - 1)
+					While (Diagnostics.Items.Count() > diagMark) Diagnostics.Items.RemoveAt(Diagnostics.Items.Count() - 1)
+					Diagnostics.ErrorCount = dErrMark
+					Diagnostics.WarningCount = dWarnMark
+					gcArchs[Library.ArchiveOf(mk)] = True
+				}
+			}
+		}
+		If (MemMode == "own" And gcArchs.Count() > 0) {
+			MemMode = "gc"
+			For (vk As String In virtualKeys) {
+				If (gcArchs.Has(Library.ArchiveOf(vk))) {
+					GcModules[vk] = True
+					FilePath = vk
+					CurModuleKey = vk
+					Set vProg As AstNode = loader.GetModule(vk)
+					For (vch As AstNode In vProg.Children) {
+						If (vch.Kind == AstKind.ClassDecl And vch.TypeArgs.Count() == 0) {
+							GcClasses[vch.Name] = True
+							CheckClassAst(vch)
+						}
+					}
+				}
+			}
+			MemMode = "own"
+		}
+		For (ii As Integer In Range(loader.InstVals.Count())) {
+			Set gch As AstNode = loader.InstVals[ii]
+			Set fromGc As Boolean = False
+			If (MemMode == "own" And loader.InstOrigin.Has(gch.Name) And GcModules.Has(loader.InstOrigin[gch.Name])) fromGc = True
+			If (loader.InstOrigin.Has(gch.Name)) { FilePath = loader.InstOrigin[gch.Name] } Else { FilePath = entryPath }
+			CurModuleKey = FilePath
+			If (fromGc) {
+				GcClasses[gch.Name] = True
+				MemMode = "gc"
+				CheckClassAst(gch)
+				MemMode = "own"
+			} Else {
+				Set iErrMark As Integer = Errors.Count()
+				Set iDiagMark As Integer = Diagnostics.Items.Count()
+				Set iDErrMark As Integer = Diagnostics.ErrorCount
+				Set iDWarnMark As Integer = Diagnostics.WarningCount
+				CheckClassAst(gch)
+				If (MemMode == "own" And Errors.Count() > iErrMark And loader.InstOrigin.Has(gch.Name) And Library.IsVirtual(loader.InstOrigin[gch.Name])) {
+					Set hasInstOwn As Boolean = False
+					For (eiI As Integer In Range(iErrMark, Errors.Count())) {
+						If (IsOwnErrorMsg(Errors[eiI])) {
+							hasInstOwn = True
+							Break
+						}
+					}
+					If (hasInstOwn) {
+						While (Errors.Count() > iErrMark) Errors.RemoveAt(Errors.Count() - 1)
+						While (Diagnostics.Items.Count() > iDiagMark) Diagnostics.Items.RemoveAt(Diagnostics.Items.Count() - 1)
+						Diagnostics.ErrorCount = iDErrMark
+						Diagnostics.WarningCount = iDWarnMark
+						GcModules[loader.InstOrigin[gch.Name]] = True
+						GcClasses[gch.Name] = True
+						MemMode = "gc"
+						CheckClassAst(gch)
+						MemMode = "own"
+					}
+				}
+			}
+		}
+		FilePath = entryPath
+		For (ciChk As Integer In Range(1, layout.ClassNames.Count())) {
+			Set cnChk As String = layout.ClassNames[ciChk]
+			If (layout.ClassAbstract[ciChk] Or layout.IsStruct(cnChk) Or layout.IsInterface(cnChk)) Continue
+			Set cdChk As AstNode = layout.ClassNodes[ciChk]
+			For (ancChk As String In layout.Chain(cnChk)) {
+				If (ancChk == "Error") Continue
+				If (ancChk != cnChk) {
+					For (miA As Integer In layout.ClassMethIds[layout.ClassIndex[ancChk]]) {
+						If (Not layout.MethAbstractList[miA]) Continue
+						Set hasImpl As Boolean = False
+						For (c2 As String In layout.Chain(cnChk)) {
+							For (mi2 As Integer In layout.ClassMethIds[layout.ClassIndex[c2]]) {
+								If (Not layout.MethAbstractList[mi2] And layout.MethName[mi2] == layout.MethName[miA] And layout.MethParamStr[mi2] == layout.MethParamStr[miA]) {
+									hasImpl = True
+									Break
+								}
+							}
+							If (hasImpl) Break
+						}
+						If (Not hasImpl) {
+							FilePath = entryPath
+							AddErr(cdChk, "the class " + cnChk + " does not implement " + ancChk + "." + layout.MethName[miA])
+						}
+					}
+				}
+				For (ifName As String In layout.ClassImpls[layout.ClassIndex[ancChk]]) {
+					If (Not layout.ClassIndex.Has(ifName) Or Not layout.IsInterface(ifName)) {
+						FilePath = entryPath
+						AddErr(cdChk, "the class " + cnChk + " implements unknown interface '" + ifName + "'")
+						Continue
+					}
+					For (miIf As Integer In layout.ClassMethIds[layout.ClassIndex[ifName]]) {
+						Set hasIfImpl As Boolean = False
+						For (cIf As String In layout.Chain(cnChk)) {
+							For (miC As Integer In layout.ClassMethIds[layout.ClassIndex[cIf]]) {
+								If (Not layout.MethAbstractList[miC] And layout.MethName[miC] == layout.MethName[miIf] And layout.MethParamStr[miC] == layout.MethParamStr[miIf] And IsAssignable(layout.MethRetList[miC], layout.MethRetList[miIf])) {
+									hasIfImpl = True
+									Break
+								}
+							}
+							If (hasIfImpl) Break
+						}
+						If (Not hasIfImpl) {
+							FilePath = entryPath
+							AddErr(cdChk, "the class " + cnChk + " does not implement " + ifName + "." + layout.MethName[miIf])
+						}
+					}
+				}
+			}
+		}
+		FilePath = entryPath
+		CurLoader = Null
+		CurLayout = Null
+		CurClassName = ""
+		CurModuleKey = ""
+		CurMethodTypeArgs.Clear()
+		Return Errors.Count() == 0
+	}
+
+	Check (prog As AstNode, path As String = "<input>") As Boolean {
+		Errors.Clear()
+		Diagnostics.Clear()
+		FilePath = path
+		CurLoader = Null
+		CurLayout = Null
+		CurClassName = ""
+		CurModuleKey = ""
+		CurMethodTypeArgs.Clear()
+		FieldTypes.Clear()
+		MethodRets.Clear()
+		RefClassNames.Clear()
+		MethodParams.Clear()
+		MethodParamIdx.Clear()
+		MethodCounts.Clear()
+		UsedNames.Clear()
+		For (ch As AstNode In prog.Children) {
+			If (ch.Kind == AstKind.UseDecl) {
+				Set shortN As String = ch.Name
+				If (ch.SVal != "") {
+					shortN = ch.SVal
+				} Else {
+					Set sl As Integer = shortN.LastIndexOf("/")
+					If (sl >= 0) shortN = shortN.Substring(sl + 1)
+				}
+				UsedNames[shortN] = True
+			} Else If (ch.Kind == AstKind.EnumDecl) {
+				UsedNames[ch.Name] = True
+			} Else If (ch.Kind == AstKind.ClassDecl) {
+				UsedNames[ch.Name] = True
+				If (ch.SVal != "Struct") RefClassNames[ch.Name] = True
+				For (mem As AstNode In ch.Children) {
+					If (mem.Kind == AstKind.FieldDecl) FieldTypes[mem.Name] = mem.TypeName
+					If (mem.Kind == AstKind.MethodDecl) {
+						MethodRets[mem.Name] = mem.TypeName
+						If (MethodCounts.Has(mem.Name)) {
+							MethodCounts[mem.Name] = MethodCounts[mem.Name] + 1
+						} Else {
+							MethodCounts[mem.Name] = 1
+							Set pTypes As List As String
+							For (pm As AstNode In mem.Params) pTypes.Add(pm.TypeName)
+							MethodParamIdx[mem.Name] = MethodParams.Count()
+							MethodParams.Add(pTypes)
+						}
+					}
+				}
+				CurClassName = ch.Name
+				For (mf As AstNode In ch.Children) {
+					If (mf.Kind == AstKind.FieldDecl And mf.InitExpr IsNot Null) {
+						ResetVarState()
+						CurRet = "Void"
+						Set fTyS As String = mf.TypeName
+						ExpectType = fTyS
+						Set fiTyS As String = CheckExpr(mf.InitExpr As NotMaybe)
+						ExpectType = ""
+						If (Not IsAssignable(fiTyS, fTyS)) {
+							AddErr(mf, "cannot assign " + fiTyS + " to " + fTyS)
+						}
+					}
+				}
+				For (mem2 As AstNode In ch.Children) {
+					If (mem2.Kind == AstKind.MethodDecl And mem2.Left IsNot Null) {
+						CheckMethod(mem2)
+					}
+				}
+			}
+		}
+		Return Errors.Count() == 0
+	}
+
+	CheckMethod (md As AstNode) {
+		ResetVarState()
+		CurRet = ResTy(md.TypeName)
+		CurParamCount = md.Params.Count()
+		Set prevTa As List As String = CurMethodTypeArgs
+		CurMethodTypeArgs = md.TypeArgs
+		For (pd As AstNode In md.Params) {
+			If (pd.InitExpr IsNot Null) {
+				Set pTyD As String = ResTy(pd.TypeName)
+				ExpectType = pTyD
+				Set dInitTy As String = CheckExpr(pd.InitExpr As NotMaybe)
+				ExpectType = ""
+				If (Not IsAssignable(dInitTy, pTyD)) {
+					If ((IsMaybe(dInitTy) Or dInitTy == "Null") And Not IsMaybe(pTyD)) {
+						AddErr(pd, "default value of '" + pd.Name + "': cannot assign " + dInitTy + " to non-Maybe " + pTyD + " needs Otherwise or As NotMaybe")
+					} Else {
+						AddErr(pd, "default value of '" + pd.Name + "': cannot assign " + dInitTy + " to " + pTyD)
+					}
+				}
+			}
+		}
+		PushScope()
+		For (p As AstNode In md.Params) DeclareInCurScope(p, p.Name, ResTy(p.TypeName))
+		Set term As Boolean = False
+		If (md.Left IsNot Null) term = CheckBlock(md.Left As NotMaybe)
+		If (CurRet != "Void" And Not term And Not md.Mods.Contains("Abstract")) {
+			AddErr(md, "method '" + md.Name + "' does not return a value on all code paths")
+		}
+		PopScope()
+		CurMethodTypeArgs = prevTa
+	}
+
+	CheckBlock (blk As AstNode) As Boolean {
+		If (blk.Kind != AstKind.BlockStmt) Return CheckStmt(blk)
+		PushScope()
+		Set lastTerm As Boolean = False
+		For (st As AstNode In blk.Children) {
+			lastTerm = CheckStmt(st)
+		}
+		PopScope()
+		Return lastTerm
+	}
+
+	CheckStmt (st As AstNode) As Boolean {
+		Set k As AstKind = st.Kind
+		If (k == AstKind.BlockStmt) Return CheckBlock(st)
+		If (k == AstKind.SetStmt) {
+			Set stTy As String = ResTy(st.TypeName)
+			If (CurLayout IsNot Null) {
+				Set lySt As AstLayout = CurLayout As NotMaybe
+				Set bSt As String = StripPrefix(stTy)
+				If (IsMaybe(stTy) And lySt.IsStruct(bSt)) AddErr(st, "Maybe is not supported for unboxed Struct types")
+				If (CurLoader IsNot Null And (CurLoader As NotMaybe).HasTemplate(bSt) And Not bSt.Contains(" As ")) AddErr(st, "the generic class " + bSt + " needs type arguments")
+				If (st.InitExpr Is Null And Not IsMaybe(stTy) And Not IsLink(stTy) And lySt.ClassIndex.Has(bSt) And lySt.ClassAbstract[lySt.ClassIndex[bSt]]) AddErr(st, "an abstract class or interface (" + bSt + ") needs an initial value")
+			}
+			Set srcIdxS As Integer = -1
+			Set initHasLinkCap As Boolean = False
+			If (st.InitExpr IsNot Null) {
+				Set initN As AstNode = st.InitExpr As NotMaybe
+				Set prevExpTc As String = ExpectType
+				ExpectType = stTy
+				LastLambdaCapturedLink = False
+				Set rt As String = CheckExpr(initN)
+				ExpectType = prevExpTc
+				If (initN.Kind == AstKind.ListLit And initN.Children.Count() == 0 And stTy.Contains("List As ")) rt = stTy
+				If (initN.Kind == AstKind.MapLit And initN.Children.Count() == 0 And stTy.Contains("Map As ")) rt = stTy
+				If (Not IsAssignable(rt, stTy)) {
+					If ((IsMaybe(rt) Or rt == "Null") And Not IsMaybe(stTy)) {
+						AddErr(st, "cannot assign " + rt + " to non-Maybe " + stTy + " needs Otherwise or As NotMaybe")
+					} Else {
+						AddErr(st, "cannot assign " + rt + " to " + stTy)
+					}
+				}
+				initHasLinkCap = IsEscapingLinkClosure(initN)
+				If (IsLink(stTy)) {
+					Set rootNmS As String = RootIdentOf(initN)
+					If (rootNmS != "") srcIdxS = FindVarIdx(rootNmS)
+				} Else {
+					Set srcNmS As String = MovedIdent(initN)
+					If (srcNmS != "") srcIdxS = FindVarIdx(srcNmS)
+				}
+			}
+			Set prevCnt As Integer = VarNames.Count()
+			DeclareInCurScope(st, st.Name, stTy)
+			If (VarNames.Count() > prevCnt) {
+				Set newIdx As Integer = VarNames.Count() - 1
+				If (initHasLinkCap) VarHasLinkCap[newIdx] = True
+				If (MemMode == "own" And srcIdxS >= 0) {
+					If (IsLink(stTy)) {
+						AttachBorrow(newIdx, srcIdxS, st)
+					} Else If (IsOwnDropType(stTy)) {
+						MoveVar(st.InitExpr As NotMaybe, srcIdxS, False)
+					}
+				}
+			}
+			Return False
+		}
+		If (k == AstKind.AssignStmt) {
+			Set lhsN As AstNode = st.Left As NotMaybe
+			Set rhsN As AstNode = st.Right As NotMaybe
+			Set lt As String = "Unknown"
+			Set lhsIdx As Integer = -1
+			If (st.Op == "=" And lhsN.Kind == AstKind.IdentExpr) {
+				lhsIdx = FindVarIdx(lhsN.Name)
+				If (lhsIdx >= 0) {
+					lt = VarTypes[lhsIdx]
+					If (MemMode == "own" And VarBorrowCnt[lhsIdx] > 0) {
+						AddErr(lhsN, "cannot reassign '" + lhsN.Name + "' while it is borrowed by a Link")
+					}
+				} Else {
+					lt = CheckExpr(lhsN)
+				}
+			} Else {
+				lt = CheckExpr(lhsN)
+			}
+			Set prevExpAs As String = ExpectType
+			If (st.Op == "=") { ExpectType = lt } Else { ExpectType = "" }
+			Set rt2 As String = CheckExpr(rhsN)
+			ExpectType = prevExpAs
+			If (st.Op == "=") {
+				If (Not IsAssignable(rt2, lt)) {
+					If ((IsMaybe(rt2) Or rt2 == "Null") And Not IsMaybe(lt)) {
+						AddErr(st, "cannot assign " + rt2 + " to non-Maybe " + lt)
+					} Else {
+						AddErr(st, "cannot assign " + rt2 + " to " + lt)
+					}
+				}
+			} Else {
+				Set opCh As String = st.Op.Substring(0, 1)
+				Set resTyA As String = CheckBinOp(st, opCh, lt, rt2)
+				If (Not IsAssignable(resTyA, lt)) AddErr(st, "cannot assign " + resTyA + " to " + lt)
+			}
+			If (MemMode == "own" And st.Op == "=") {
+				If (lhsIdx >= 0) {
+					VarHasLinkCap[lhsIdx] = IsEscapingLinkClosure(rhsN)
+					If (IsLink(lt)) {
+						DetachBorrow(lhsIdx)
+						Set rNmL As String = RootIdentOf(rhsN)
+						If (rNmL != "") {
+							Set rSrc As Integer = FindVarIdx(rNmL)
+							If (rSrc >= 0) AttachBorrow(lhsIdx, rSrc, rhsN)
+						}
+					} Else If (IsOwnDropType(lt)) {
+						Set rNm2 As String = MovedIdent(rhsN)
+						If (rNm2 != "") {
+							Set rSrc2 As Integer = FindVarIdx(rNm2)
+							If (rSrc2 >= 0 And rSrc2 != lhsIdx) MoveVar(rhsN, rSrc2, False)
+						}
+						VarState[lhsIdx] = 0
+					}
+				} Else {
+					If (IsEscapingLinkClosure(rhsN)) AddErr(rhsN, "cannot store a closure that captures a Link variable")
+					If (IsOwnDropType(lt)) {
+						Set rNm3 As String = MovedIdent(rhsN)
+						If (rNm3 != "") {
+							Set rSrc3 As Integer = FindVarIdx(rNm3)
+							If (rSrc3 >= 0) MoveVar(rhsN, rSrc3, False)
+						}
+					}
+				}
+			}
+			If (st.Op == "=" And lhsN.Kind == AstKind.IdentExpr And lhsIdx >= 0) {
+				Set keepN As List As String
+				For (nn As String In Narrowed) {
+					If (nn != lhsN.Name) keepN.Add(nn)
+				}
+				Narrowed = keepN
+			}
+			Return False
+		}
+		If (k == AstKind.IfStmt) {
+			Set condN As AstNode = st.Cond As NotMaybe
+			Set prevExpIf As String = ExpectType
+			ExpectType = ""
+			Set ct As String = CheckExpr(condN)
+			ExpectType = prevExpIf
+			If (IsMaybe(ct)) {
+				AddErr(condN, "condition cannot be Maybe " + ct)
+			} Else If (Not IsUnknownLike(ct) And StripPrefix(ct) != "Boolean") {
+				AddErr(condN, "If condition must be Boolean (got " + ct + ")")
+			}
+			Set narrowVar As String = ""
+			If (condN.Kind == AstKind.BinaryExpr And condN.Op == "!=" And condN.Left IsNot Null And condN.Right IsNot Null) {
+				Set cl As AstNode = condN.Left As NotMaybe
+				Set cr As AstNode = condN.Right As NotMaybe
+				If (cl.Kind == AstKind.IdentExpr And cr.Kind == AstKind.LiteralExpr And cr.Op == "null") narrowVar = cl.Name
+				If (cr.Kind == AstKind.IdentExpr And cl.Kind == AstKind.LiteralExpr And cl.Op == "null") narrowVar = cr.Name
+			}
+			Set isNullCheck As String = ""
+			If (condN.Kind == AstKind.BinaryExpr And condN.Op == "==" And condN.Left IsNot Null And condN.Right IsNot Null) {
+				Set cl2 As AstNode = condN.Left As NotMaybe
+				Set cr2 As AstNode = condN.Right As NotMaybe
+				If (cl2.Kind == AstKind.IdentExpr And cr2.Kind == AstKind.LiteralExpr And cr2.Op == "null") isNullCheck = cl2.Name
+				If (cr2.Kind == AstKind.IdentExpr And cl2.Kind == AstKind.LiteralExpr And cl2.Op == "null") isNullCheck = cr2.Name
+			}
+			Set snap As List As Integer
+			If (MemMode == "own") {
+				For (sv As Integer In VarState) snap.Add(sv)
+			}
+			Set nwMark As Integer = Narrowed.Count()
+			If (narrowVar != "") Narrowed.Add(narrowVar)
+			Set tEnd As Boolean = CheckBlock(st.Left As NotMaybe)
+			While (Narrowed.Count() > nwMark) Narrowed.RemoveAt(Narrowed.Count() - 1)
+			Set afterThen As List As Integer
+			If (MemMode == "own") {
+				For (sv2 As Integer In VarState) afterThen.Add(sv2)
+				For (si As Integer In Range(snap.Count())) VarState[si] = snap[si]
+			}
+			If (st.Right IsNot Null) {
+				Set nwMarkE As Integer = Narrowed.Count()
+				If (isNullCheck != "") Narrowed.Add(isNullCheck)
+				Set eEnd As Boolean = CheckBlock(st.Right As NotMaybe)
+				While (Narrowed.Count() > nwMarkE) Narrowed.RemoveAt(Narrowed.Count() - 1)
+				If (MemMode == "own") {
+					For (si2 As Integer In Range(snap.Count())) {
+						If (tEnd And Not eEnd) {
+						} Else If (eEnd And Not tEnd) {
+							VarState[si2] = afterThen[si2]
+						} Else If (afterThen[si2] == 1 And VarState[si2] == 1) {
+							VarState[si2] = 1
+						} Else If (afterThen[si2] == 1 Or VarState[si2] == 1 Or afterThen[si2] == 3 Or VarState[si2] == 3) {
+							VarState[si2] = 3
+						}
+					}
+				}
+				Return tEnd And eEnd
+			}
+			If (MemMode == "own") {
+				For (si3 As Integer In Range(snap.Count())) {
+					If (tEnd) {
+						VarState[si3] = snap[si3]
+					} Else If (afterThen[si3] == 1 Or afterThen[si3] == 3) {
+						VarState[si3] = 3
+					}
+				}
+			}
+			If (isNullCheck != "" And tEnd) Narrowed.Add(isNullCheck)
+			Return False
+		}
+		If (k == AstKind.WhileStmt) {
+			Set prevExpW As String = ExpectType
+			ExpectType = ""
+			Set wct As String = CheckExpr(st.Cond As NotMaybe)
+			ExpectType = prevExpW
+			If (IsMaybe(wct)) {
+				AddErr(st, "While condition cannot be Maybe")
+			} Else If (Not IsUnknownLike(wct) And StripPrefix(wct) != "Boolean") {
+				AddErr(st, "While condition must be Boolean (got " + wct + ")")
+			}
+			LoopDepth += 1
+			Set uW As Boolean = CheckBlock(st.Left As NotMaybe)
+			LoopDepth -= 1
+			Return False
+		}
+		If (k == AstKind.ForStmt) {
+			Set prevExpF As String = ExpectType
+			ExpectType = ""
+			Set seqT As String = CheckExpr(st.Cond As NotMaybe)
+			ExpectType = prevExpF
+			Set loopVarTy As String = ResTy(st.TypeName)
+			If (IsMaybe(seqT)) {
+				AddErr(st, "For iterable cannot be Maybe")
+			} Else If (seqT == "Range") {
+				If (Not IsIntLike(loopVarTy) And Not IsUnknownLike(loopVarTy)) AddErr(st, "For loop variable over Range must be Integer or Long (got " + loopVarTy + ")")
+			} Else If (StripPrefix(seqT).StartsWith("List As ")) {
+				Set seqEl As String = StripPrefix(seqT).Substring(8)
+				If (Not IsAssignable(seqEl, loopVarTy)) AddErr(st, "For loop variable type " + loopVarTy + " does not match element type " + seqEl)
+			} Else If (StripPrefix(seqT) != "List" And Not IsUnknownLike(seqT) And CurLayout IsNot Null) {
+				AddErr(st, "For iterable must be Range(...) or a List (got " + seqT + ")")
+			}
+			PushScope()
+			DeclareInCurScope(st, st.Name, loopVarTy)
+			LoopDepth += 1
+			Set uF As Boolean = CheckBlock(st.Left As NotMaybe)
+			LoopDepth -= 1
+			PopScope()
+			Return False
+		}
+		If (k == AstKind.MatchStmt) {
+			Set prevExpM As String = ExpectType
+			ExpectType = ""
+			Set subjTy As String = CheckExpr(st.Cond As NotMaybe)
+			ExpectType = prevExpM
+			Set hasDef As Boolean = False
+			Set allEnd As Boolean = True
+			Set mSnap As List As Integer
+			Set mMerged As List As Integer
+			Set mMergedInit As Boolean = False
+			If (MemMode == "own") {
+				For (mv0 As Integer In VarState) {
+					mSnap.Add(mv0)
+					mMerged.Add(mv0)
+				}
+			}
+			For (arm As AstNode In st.Children) {
+				If (arm.Name == "Default") hasDef = True
+				If (arm.Name == "When") {
+					For (vn As AstNode In arm.Children) {
+						Set prevExpV As String = ExpectType
+						ExpectType = ""
+						Set uv As String = CheckExpr(vn)
+						ExpectType = prevExpV
+						If (Not IsCompatEq(subjTy, uv)) AddErr(vn, "Match When value " + uv + " is incompatible with subject type " + subjTy)
+					}
+				} Else If (arm.Name == "WhenAs") {
+					Set waTyChk As String = ResTy(arm.TypeName)
+					If (Not IsCastAllowed(subjTy, waTyChk)) AddErr(arm, "cannot convert " + subjTy + " to " + waTyChk)
+				}
+				If (MemMode == "own") {
+					For (msi As Integer In Range(mSnap.Count())) VarState[msi] = mSnap[msi]
+				}
+				PushScope()
+				If (arm.Name == "WhenAs") DeclareInCurScope(arm, arm.SVal, ResTy(arm.TypeName))
+				Set armEnd As Boolean = False
+				If (arm.Left IsNot Null) {
+					armEnd = CheckBlock(arm.Left As NotMaybe)
+					If (Not armEnd) allEnd = False
+				} Else {
+					allEnd = False
+				}
+				PopScope()
+				If (MemMode == "own" And Not armEnd) {
+					If (Not mMergedInit) {
+						For (mi1 As Integer In Range(mSnap.Count())) mMerged[mi1] = VarState[mi1]
+						mMergedInit = True
+					} Else {
+						For (mi2 As Integer In Range(mSnap.Count())) {
+							If (mMerged[mi2] != VarState[mi2]) mMerged[mi2] = 3
+						}
+					}
+				}
+			}
+			If (MemMode == "own") {
+				If (mMergedInit) {
+					If (hasDef) {
+						For (mi3 As Integer In Range(mSnap.Count())) VarState[mi3] = mMerged[mi3]
+					} Else {
+						For (mi4 As Integer In Range(mSnap.Count())) {
+							If (mSnap[mi4] != mMerged[mi4]) { VarState[mi4] = 3 } Else { VarState[mi4] = mSnap[mi4] }
+						}
+					}
+				} Else {
+					For (mi5 As Integer In Range(mSnap.Count())) VarState[mi5] = mSnap[mi5]
+				}
+			}
+			Return hasDef And allEnd
+		}
+		If (k == AstKind.TryStmt) {
+			Set tSnap As List As Integer
+			If (MemMode == "own") {
+				For (tv0 As Integer In VarState) tSnap.Add(tv0)
+			}
+			Set tryEnded As Boolean = CheckBlock(st.Left As NotMaybe)
+			Set allT As Boolean = tryEnded
+			Set cEntry As List As Integer
+			Set tMerged As List As Integer
+			Set tMergedValid As Boolean = Not tryEnded
+			If (MemMode == "own") {
+				For (ti0 As Integer In Range(tSnap.Count())) {
+					Set taSt As Integer = VarState[ti0]
+					tMerged.Add(taSt)
+					If (taSt != tSnap[ti0]) { cEntry.Add(3) } Else { cEntry.Add(tSnap[ti0]) }
+				}
+			}
+			For (ca As AstNode In st.Children) {
+				If (MemMode == "own") {
+					For (ti1 As Integer In Range(cEntry.Count())) VarState[ti1] = cEntry[ti1]
+				}
+				PushScope()
+				DeclareInCurScope(ca, ca.Name, ResTy(ca.TypeName))
+				Set cEnd As Boolean = True
+				If (ca.Left IsNot Null) {
+					cEnd = CheckBlock(ca.Left As NotMaybe)
+					If (Not cEnd) allT = False
+				} Else {
+					cEnd = False
+					allT = False
+				}
+				PopScope()
+				If (MemMode == "own" And Not cEnd) {
+					If (Not tMergedValid) {
+						For (ti2 As Integer In Range(tSnap.Count())) tMerged[ti2] = VarState[ti2]
+						tMergedValid = True
+					} Else {
+						For (ti3 As Integer In Range(tSnap.Count())) {
+							If (tMerged[ti3] != VarState[ti3]) tMerged[ti3] = 3
+						}
+					}
+				}
+			}
+			If (MemMode == "own") {
+				If (tMergedValid) {
+					For (ti4 As Integer In Range(tSnap.Count())) VarState[ti4] = tMerged[ti4]
+				} Else {
+					For (ti5 As Integer In Range(tSnap.Count())) VarState[ti5] = cEntry[ti5]
+				}
+			}
+			If (st.Right IsNot Null) { Set uFin As Boolean = CheckBlock(st.Right As NotMaybe) }
+			Return allT
+		}
+		If (k == AstKind.ReturnStmt) {
+			If (st.Left IsNot Null) {
+				Set rvNode As AstNode = st.Left As NotMaybe
+				Set prevExpRet As String = ExpectType
+				ExpectType = CurRet
+				Set rv As String = CheckExpr(rvNode)
+				ExpectType = prevExpRet
+				If (CurRet == "Void") {
+					AddErr(st, "Void method cannot return a value")
+				} Else If (Not IsAssignable(rv, CurRet)) {
+					If ((IsMaybe(rv) Or rv == "Null") And Not IsMaybe(CurRet)) {
+						AddErr(st, "cannot return " + rv + " from method returning " + CurRet + " (needs Otherwise or As NotMaybe)")
+					} Else {
+						AddErr(st, "cannot return " + rv + " from method returning " + CurRet)
+					}
+				}
+				If (MemMode == "own") {
+					If (IsEscapingLinkClosure(rvNode)) AddErr(rvNode, "cannot return a closure that captures a Link variable")
+					If (IsLink(CurRet)) {
+						Set retRootNm As String = RootIdentOf(rvNode)
+						If (retRootNm != "") {
+							Set rviL As Integer = FindVarIdx(retRootNm)
+							If (rviL >= 0) {
+								If (rviL >= CurParamCount) {
+									AddErr(rvNode, "cannot return a Link to local variable '" + VarNames[rviL] + "'")
+								} Else If (VarBorrowOf[rviL] >= CurParamCount) {
+									AddErr(rvNode, "cannot return a Link that borrows a local variable")
+								}
+							}
+						}
+					} Else If (IsOwnDropType(CurRet)) {
+						Set retMvNm As String = MovedIdent(rvNode)
+						If (retMvNm != "") {
+							Set rvi As Integer = FindVarIdx(retMvNm)
+							If (rvi >= 0) MoveVar(rvNode, rvi, False, True)
+						}
+					}
+				}
+			} Else If (CurRet != "Void") {
+				AddErr(st, "method must return a value of type '" + CurRet + "'")
+			}
+			Return True
+		}
+		If (k == AstKind.ThrowStmt) {
+			Set prevExpTh As String = ExpectType
+			ExpectType = ""
+			Set uTh As String = CheckExpr(st.Left As NotMaybe)
+			ExpectType = prevExpTh
+			Return True
+		}
+		If (k == AstKind.BreakStmt Or k == AstKind.ContinueStmt) Return True
+		If (k == AstKind.ExprStmt And st.Left IsNot Null) {
+			Set prevExpE As String = ExpectType
+			ExpectType = ""
+			Set uE As String = CheckExpr(st.Left As NotMaybe)
+			ExpectType = prevExpE
+		}
+		Return False
+	}
+
+	CheckExpr (e As AstNode) As String {
+		Set k As AstKind = e.Kind
+		If (k == AstKind.LiteralExpr) {
+			If (e.Op == "int") {
+				If (e.SVal.Length() > 10 Or (e.SVal As Long) > 2147483647L) AddErr(e, "the number " + e.SVal + " is too large for an Integer (add L for a Long)")
+				Return "Integer"
+			}
+			If (e.Op == "long") Return "Long"
+			If (e.Op == "float") {
+				If (e.SVal.EndsWith("F")) Return "Float"
+				Return "Double"
+			}
+			If (e.Op == "str") Return "String"
+			If (e.Op == "bool") Return "Boolean"
+			Return "Null"
+		}
+		If (k == AstKind.IdentExpr) {
+			Set vi As Integer = FindVarIdx(e.Name)
+			If (vi >= 0) {
+				CheckUse(e, vi)
+				If (LambdaBaseVarIdx > 0 And vi < LambdaBaseVarIdx) {
+					If (vi < VarCaptured.Count()) VarCaptured[vi] = True
+					If (IsLink(VarTypes[vi])) LambdaUsesLink = True
+				}
+				Set vt As String = VarTypes[vi]
+				If (IsMaybe(vt) And IsNarrowed(e.Name)) Return StripMaybe(vt)
+				Return vt
+			}
+			If (e.Name == "This" And CurClassName != "") Return CurClassName
+			If (e.Name == "Base" And CurLayout IsNot Null And CurClassName != "" And (CurLayout As NotMaybe).ClassIndex.Has(CurClassName)) {
+				Set baseNm As String = (CurLayout As NotMaybe).ClassBases[(CurLayout As NotMaybe).ClassIndex[CurClassName]]
+				If (baseNm != "") Return baseNm
+			}
+			If (FieldTypes.Has(e.Name)) Return FieldTypes[e.Name]
+			If (CurLayout IsNot Null And CurClassName != "") {
+				Set ly As AstLayout = CurLayout As NotMaybe
+				Set inhFt As String = ly.FieldType(CurClassName, e.Name)
+				If (inhFt != "") {
+					CheckFieldVis(e, CurClassName, e.Name)
+					Return inhFt
+				}
+				If (ly.HasMethod(CurClassName, e.Name) Or ly.HasClass(ResName(e.Name)) Or ly.HasEnum(ResName(e.Name))) Return "Unknown"
+			}
+			If (MethodRets.Has(e.Name) Or IsBuiltinGlobal(e.Name)) Return "Unknown"
+			AddErr(e, "unknown name '" + e.Name + "'")
+			Return "Unknown"
+		}
+		If (k == AstKind.UnaryExpr) {
+			If (e.Op == "-" And e.Left IsNot Null) {
+				Set ulN As AstNode = e.Left As NotMaybe
+				If (ulN.Kind == AstKind.LiteralExpr And ulN.Op == "int" And ulN.SVal == "2147483648") Return "Integer"
+			}
+			Set prevExpU As String = ExpectType
+			ExpectType = ""
+			Set ut As String = CheckExpr(e.Left As NotMaybe)
+			ExpectType = prevExpU
+			If (e.Op == "!") {
+				If (IsMaybe(ut)) {
+					AddErr(e, "Maybe operand needs Otherwise or As NotMaybe before '!'")
+				} Else If (Not IsUnknownLike(ut) And StripPrefix(ut) != "Boolean") {
+					AddErr(e, "operator '!' expects Boolean operand (got " + ut + ")")
+				}
+				Return "Boolean"
+			}
+			If (IsMaybe(ut)) {
+				AddErr(e, "Maybe operand needs Otherwise or As NotMaybe before '" + e.Op + "'")
+				Return "Unknown"
+			}
+			If (CurLayout IsNot Null And (e.Op == "-" Or e.Op == "~") And (CurLayout As NotMaybe).HasClass(ut)) {
+				Set lyU As AstLayout = CurLayout As NotMaybe
+				Set uOpNm As String = "OpNeg"
+				If (e.Op == "~") uOpNm = "OpBitNot"
+				Set emptyU As List As String
+				Set miU As Integer = lyU.FindMethodSig(ut, uOpNm, emptyU)
+				If (miU >= 0 And Not lyU.MethStaticList[miU]) Return lyU.MethRetList[miU]
+			}
+			If (e.Op == "~") {
+				If (Not IsUnknownLike(ut) And Not IsIntLike(ut)) AddErr(e, "operator '~' expects Integer or Long operand (got " + ut + ")")
+				Return StripPrefix(ut)
+			}
+			If (e.Op == "-") {
+				If (Not IsUnknownLike(ut) And Not IsNumeric(ut)) AddErr(e, "operator '-' expects numeric operand (got " + ut + ")")
+				Return StripPrefix(ut)
+			}
+			Return StripPrefix(ut)
+		}
+		If (k == AstKind.BinaryExpr) {
+			Set bLeftN As AstNode = e.Left As NotMaybe
+			Set bRightN As AstNode = e.Right As NotMaybe
+			If ((e.Op == "==" Or e.Op == "!=") And ((bLeftN.Kind == AstKind.IdentExpr And bRightN.Kind == AstKind.LiteralExpr And bRightN.Op == "null") Or (bRightN.Kind == AstKind.IdentExpr And bLeftN.Kind == AstKind.LiteralExpr And bLeftN.Op == "null"))) {
+				Set idNullN As AstNode = bLeftN
+				If (bLeftN.Kind == AstKind.LiteralExpr) idNullN = bRightN
+				Set nvi As Integer = FindVarIdx(idNullN.Name)
+				If (nvi >= 0 And IsMaybe(VarTypes[nvi])) {
+					CheckUse(idNullN, nvi)
+					Return "Boolean"
+				}
+			}
+			Set prevExpB As String = ExpectType
+			ExpectType = ""
+			Set lt As String = CheckExpr(bLeftN)
+			Set andNarVar As String = ""
+			If (e.Op == "&&" And bLeftN.Kind == AstKind.BinaryExpr And bLeftN.Op == "!=" And bLeftN.Left IsNot Null And bLeftN.Right IsNot Null) {
+				Set aCl As AstNode = bLeftN.Left As NotMaybe
+				Set aCr As AstNode = bLeftN.Right As NotMaybe
+				If (aCl.Kind == AstKind.IdentExpr And aCr.Kind == AstKind.LiteralExpr And aCr.Op == "null") andNarVar = aCl.Name
+				If (aCr.Kind == AstKind.IdentExpr And aCl.Kind == AstKind.LiteralExpr And aCl.Op == "null") andNarVar = aCr.Name
+			}
+			Set andNwMark As Integer = Narrowed.Count()
+			If (andNarVar != "") Narrowed.Add(andNarVar)
+			Set rt As String = CheckExpr(bRightN)
+			While (Narrowed.Count() > andNwMark) Narrowed.RemoveAt(Narrowed.Count() - 1)
+			ExpectType = prevExpB
+			Return CheckBinOp(e, e.Op, lt, rt)
+		}
+		If (k == AstKind.OtherwiseExpr) {
+			Set ot1 As String = CheckExpr(e.Left As NotMaybe)
+			Set ot2 As String = CheckExpr(e.Right As NotMaybe)
+			If (IsMaybe(ot2) Or ot2 == "Null") Return "Maybe " + StripMaybe(ot1)
+			Set inner1 As String = StripMaybe(ot1)
+			If (Not IsUnknownLike(inner1) And Not IsUnknownLike(ot2)) {
+				If (IsAssignable(ot2, inner1)) Return inner1
+				If (IsAssignable(inner1, ot2)) Return ot2
+				AddErr(e, "Otherwise fallback type " + ot2 + " is incompatible with " + inner1)
+			}
+			Return inner1
+		}
+		If (k == AstKind.MemberExpr) {
+			Set recvN As AstNode = e.Left As NotMaybe
+			Set prevExpMb As String = ExpectType
+			ExpectType = ""
+			Set mt As String = CheckExpr(recvN)
+			ExpectType = prevExpMb
+			If (IsMaybe(mt)) {
+				AddErr(e, "a " + mt + " needs Otherwise or As NotMaybe before accessing '." + e.Name + "'")
+				Return "Unknown"
+			}
+			If (CurLayout IsNot Null) {
+				Set lyM As AstLayout = CurLayout As NotMaybe
+				Set rNmM As String = recvN.Name
+				If (recvN.Kind == AstKind.IdentExpr) rNmM = ResName(recvN.Name)
+				If (recvN.Kind == AstKind.IdentExpr And lyM.HasEnum(rNmM)) {
+					Set canEn As String = lyM.Canonical(rNmM)
+					If (Not lyM.EnumMembers.Has(canEn + "." + e.Name)) AddErr(e, "enum '" + rNmM + "' has no member '" + e.Name + "'")
+					Return rNmM
+				}
+				If (recvN.Kind == AstKind.IdentExpr And lyM.HasClass(rNmM)) {
+					Set sfT As String = lyM.FieldType(rNmM, e.Name)
+					If (sfT == "") {
+						AddErr(e, "class '" + rNmM + "' has no field '" + e.Name + "'")
+						Return "Unknown"
+					}
+					If (Not lyM.IsStaticField(rNmM, e.Name)) AddErr(e, "field '" + rNmM + "." + e.Name + "' is not static")
+					CheckFieldVis(e, rNmM, e.Name)
+					Return sfT
+				}
+				If (IsUnknownLike(mt)) Return "Unknown"
+				Set mBase As String = StripPrefix(mt)
+				If (lyM.HasClass(mBase)) {
+					Set cfT As String = lyM.FieldType(mBase, e.Name)
+					If (cfT == "") {
+						AddErr(e, "class '" + mBase + "' has no field '" + e.Name + "'")
+						Return "Unknown"
+					}
+					CheckFieldVis(e, mBase, e.Name)
+					Return cfT
+				}
+				If (Not IsBuiltinClassName(mBase)) AddErr(e, "type '" + mBase + "' has no field '" + e.Name + "'")
+			}
+			Return "Unknown"
+		}
+		If (k == AstKind.IndexExpr) {
+			Set prevExpIx As String = ExpectType
+			ExpectType = ""
+			Set it As String = CheckExpr(e.Left As NotMaybe)
+			Set uIdx As String = CheckExpr(e.Right As NotMaybe)
+			ExpectType = prevExpIx
+			If (IsMaybe(it)) {
+				AddErr(e, "a " + it + " needs Otherwise or As NotMaybe before indexing")
+				Return "Unknown"
+			}
+			If (IsUnknownLike(it)) Return "Unknown"
+			Set ib As String = StripPrefix(it)
+			If (ib.StartsWith("List As ")) {
+				If (Not IsAssignable(uIdx, "Long")) AddErr(e, "List index must be Integer (got " + uIdx + ")")
+				Return ib.Substring(8)
+			}
+			If (AstGen.IsMapType(ib)) {
+				Set mkIx As String = AstGen.MapKeyOf(ib)
+				If (Not IsAssignable(uIdx, mkIx)) AddErr(e, "Map key must be " + mkIx + " (got " + uIdx + ")")
+				Return AstGen.MapValOf(ib)
+			}
+			If (ib == "String") {
+				If (Not IsAssignable(uIdx, "Long")) AddErr(e, "String index must be Integer (got " + uIdx + ")")
+				Return "String"
+			}
+			If (ib == "List" Or ib == "Map") Return "Unknown"
+			If (CurLayout IsNot Null) AddErr(e, "cannot index type '" + ib + "'")
+			Return "Unknown"
+		}
+		If (k == AstKind.CallExpr) {
+			Set callee As AstNode = e.Left As NotMaybe
+			Set prevExpC As String = ExpectType
+			ExpectType = ""
+			Set recvTyC As String = "Unknown"
+			Set calleeValTy As String = "Unknown"
+			If (callee.Kind == AstKind.MemberExpr) {
+				Set cRecv0 As AstNode = callee.Left As NotMaybe
+				If (cRecv0.Kind == AstKind.IdentExpr And cRecv0.Name == "Memory" And callee.Name == "Collect") SawGcOnly = True
+				recvTyC = CheckExpr(cRecv0)
+				If (IsMaybe(recvTyC)) AddErr(callee, "a " + recvTyC + " needs Otherwise or As NotMaybe before accessing '." + callee.Name + "'")
+			} Else If (callee.Kind == AstKind.IdentExpr) {
+				Set cvIdx As Integer = FindVarIdx(callee.Name)
+				If (cvIdx >= 0) {
+					calleeValTy = CheckExpr(callee)
+					If (IsMaybe(calleeValTy)) AddErr(e, "a " + calleeValTy + " needs Otherwise or As NotMaybe before calling")
+				} Else If (CurLayout Is Null) {
+					Set ctSingle As String = CheckExpr(callee)
+					If (IsMaybe(ctSingle)) AddErr(e, "a " + ctSingle + " needs Otherwise or As NotMaybe before calling")
+				}
+			} Else {
+				calleeValTy = CheckExpr(callee)
+				If (IsMaybe(calleeValTy)) AddErr(e, "a " + calleeValTy + " needs Otherwise or As NotMaybe before calling")
+			}
+			Set isKnownLocal As Boolean = CurLayout Is Null And callee.Kind == AstKind.IdentExpr And MethodCounts.Has(callee.Name) And MethodCounts[callee.Name] == 1 And MethodParamIdx.Has(callee.Name)
+			Set argTypes As List As String
+			For (ai As Integer In Range(e.Children.Count())) {
+				Set arg As AstNode = e.Children[ai]
+				Set ua As String = CheckExpr(arg)
+				argTypes.Add(ua)
+				If (MemMode == "own" And isKnownLocal And arg.Kind == AstKind.IdentExpr) {
+					Set pList As List As String = MethodParams[MethodParamIdx[callee.Name]]
+					If (ai < pList.Count() And IsOwnDropType(pList[ai])) {
+						Set avi As Integer = FindVarIdx(arg.Name)
+						If (avi >= 0) MoveVar(arg, avi, False)
+					}
+				}
+			}
+			ExpectType = prevExpC
+			If (callee.Kind != AstKind.MemberExpr) {
+				If (callee.Kind == AstKind.IdentExpr) {
+					Set fvIdxC As Integer = FindVarIdx(callee.Name)
+					If (fvIdxC >= 0) {
+						If (calleeValTy.StartsWith("Func")) Return CheckFuncCall(e, calleeValTy, argTypes)
+						If (CurLayout IsNot Null And Not IsUnknownLike(calleeValTy)) AddErr(e, "cannot call value of type '" + calleeValTy + "'")
+						Return "Unknown"
+					}
+					If (callee.Name == "Range") {
+						If (argTypes.Count() < 1 Or argTypes.Count() > 3) AddErr(e, "Range expects 1 to 3 arguments, got " + argTypes.Count() As String)
+						For (ri As Integer In Range(argTypes.Count())) {
+							If (Not IsAssignable(argTypes[ri], "Long")) AddErr(e, "argument " + (ri + 1) As String + " of Range: cannot pass " + argTypes[ri] + " where Integer is expected")
+						}
+						Return "Range"
+					}
+					If (CurLayout IsNot Null And CurClassName != "") {
+						Set lySelf As AstLayout = CurLayout As NotMaybe
+						Set miSelf As Integer = lySelf.FindMethodSig(CurClassName, callee.Name, argTypes)
+						If (miSelf >= 0) {
+							CheckCallArgs(e, CurClassName + "." + callee.Name, lySelf.MethParamStr[miSelf], argTypes)
+							CheckCallMoves(e, lySelf.MethParamStr[miSelf], CurClassName)
+							Return lySelf.MethRetList[miSelf]
+						}
+						Set gmSelf As Maybe AstNode = lySelf.FindGenMethodNode(CurClassName, callee.Name, argTypes.Count())
+						If (gmSelf IsNot Null) Return CheckGenericCall(e, gmSelf As NotMaybe, argTypes)
+						If (lySelf.HasMethod(CurClassName, callee.Name)) {
+							If (argTypes.Count() == 1 And argTypes[0] == "Null") {
+								AddErr(e, "no method " + CurClassName + "." + callee.Name + " accepts (Null) (needs Otherwise or As NotMaybe)")
+							} Else {
+								AddErr(e, "no method " + CurClassName + "." + callee.Name + " accepts (" + Text.Join(argTypes, ", ") + ")")
+							}
+							Return lySelf.MethodRet(CurClassName, callee.Name)
+						}
+						Set fSelfTy As String = lySelf.FieldType(CurClassName, callee.Name)
+						If (fSelfTy != "" And StripPrefix(fSelfTy).StartsWith("Func")) {
+							CheckFieldVis(callee, CurClassName, callee.Name)
+							Return CheckFuncCall(e, fSelfTy, argTypes)
+						}
+						AddErr(e, "unknown method '" + callee.Name + "'")
+						Return "Unknown"
+					}
+					If (MethodRets.Has(callee.Name)) Return MethodRets[callee.Name]
+					Return "Unknown"
+				}
+				If (calleeValTy.StartsWith("Func")) Return CheckFuncCall(e, calleeValTy, argTypes)
+				If (CurLayout IsNot Null And Not IsUnknownLike(calleeValTy)) AddErr(e, "cannot call value of type '" + calleeValTy + "'")
+				Return "Unknown"
+			}
+			Set cRecv As AstNode = callee.Left As NotMaybe
+			Set cClsN As String = ""
+			If (cRecv.Kind == AstKind.IdentExpr) cClsN = ResName(cRecv.Name)
+			Set biRet As String = CheckBuiltinStaticCall(callee, cClsN, callee.Name, argTypes)
+			If (biRet != "") Return biRet
+			If (CurLayout Is Null) Return "Unknown"
+			Set lyC As AstLayout = CurLayout As NotMaybe
+			If (cRecv.Kind == AstKind.IdentExpr And lyC.HasClass(cClsN)) {
+				Set miSt As Integer = lyC.FindMethodSig(cClsN, callee.Name, argTypes)
+				If (miSt >= 0) {
+					If (Not lyC.MethStaticList[miSt]) AddErr(callee, cClsN + "." + callee.Name + " is not a static method; call it on an instance instead")
+					CheckMethodVis(callee, lyC.MethVisList[miSt], lyC.MethClass[miSt], callee.Name)
+					CheckCallArgs(callee, cClsN + "." + callee.Name, lyC.MethParamStr[miSt], argTypes)
+					CheckCallMoves(e, lyC.MethParamStr[miSt], cClsN)
+					Return lyC.MethRetList[miSt]
+				}
+				Set gmSt As Maybe AstNode = lyC.FindGenMethodNode(cClsN, callee.Name, argTypes.Count())
+				If (gmSt IsNot Null) {
+					Set gmd As AstNode = gmSt As NotMaybe
+					If (Not gmd.Mods.Contains("Static") And Not lyC.ClassStatic[lyC.ClassIndex[lyC.Canonical(cClsN)]]) {
+						AddErr(callee, cClsN + "." + callee.Name + " is not a static method; call it on an instance instead")
+					}
+					Return CheckGenericCall(callee, gmd, argTypes)
+				}
+				If (lyC.HasMethod(cClsN, callee.Name)) {
+					AddErr(callee, "no method " + cClsN + "." + callee.Name + " accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return lyC.MethodRet(cClsN, callee.Name)
+				}
+				AddErr(callee, "class '" + cClsN + "' has no method '" + callee.Name + "'")
+				Return "Unknown"
+			}
+			If (cRecv.Kind == AstKind.IdentExpr And lyC.HasEnum(cClsN)) {
+				If (callee.Name == "Parse") {
+					If (argTypes.Count() != 1 Or Not IsAssignable(argTypes[0], "String")) AddErr(callee, "no method " + cClsN + ".Parse accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return cClsN
+				}
+				If (callee.Name == "FromOrdinal") {
+					If (argTypes.Count() != 1 Or Not IsAssignable(argTypes[0], "Integer")) AddErr(callee, "no method " + cClsN + ".FromOrdinal accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return cClsN
+				}
+				If (callee.Name == "Values") {
+					If (argTypes.Count() != 0) AddErr(callee, "no method " + cClsN + ".Values accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return "List As " + cClsN
+				}
+				AddErr(callee, "enum '" + cClsN + "' has no method '" + callee.Name + "'")
+				Return "Unknown"
+			}
+			If (cRecv.Kind == AstKind.IdentExpr And cRecv.Name != "This" And cRecv.Name != "Base" And IsBuiltinClassName(cClsN)) {
+				Return BuiltinStaticFallback(cClsN, callee.Name, argTypes)
+			}
+			If (IsMaybe(recvTyC) Or IsUnknownLike(recvTyC)) Return "Unknown"
+			Set rbC As String = StripPrefix(recvTyC)
+			If (rbC.StartsWith("List As ") Or rbC == "List") Return CheckListMethod(e, callee, rbC, callee.Name, argTypes)
+			If (AstGen.IsMapType(rbC) Or rbC == "Map") Return CheckMapMethod(e, callee, rbC, callee.Name, argTypes)
+			If (rbC == "String") Return CheckStringMethod(callee, callee.Name, argTypes)
+			If (lyC.HasEnum(rbC)) {
+				If (callee.Name == "Name") {
+					If (argTypes.Count() != 0) AddErr(callee, "no method " + rbC + ".Name accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return "String"
+				}
+				If (callee.Name == "Ordinal") {
+					If (argTypes.Count() != 0) AddErr(callee, "no method " + rbC + ".Ordinal accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return "Integer"
+				}
+				AddErr(callee, "enum '" + rbC + "' has no method '" + callee.Name + "'")
+				Return "Unknown"
+			}
+			If (lyC.HasClass(rbC)) {
+				If (callee.Name == "Clone" And argTypes.Count() == 0) Return rbC
+				Set miInst As Integer = lyC.FindMethodSig(rbC, callee.Name, argTypes)
+				If (miInst >= 0) {
+					CheckMethodVis(callee, lyC.MethVisList[miInst], lyC.MethClass[miInst], callee.Name)
+					CheckCallArgs(callee, rbC + "." + callee.Name, lyC.MethParamStr[miInst], argTypes)
+					CheckCallMoves(e, lyC.MethParamStr[miInst], rbC)
+					Return lyC.MethRetList[miInst]
+				}
+				Set gmInst As Maybe AstNode = lyC.FindGenMethodNode(rbC, callee.Name, argTypes.Count())
+				If (gmInst IsNot Null) Return CheckGenericCall(callee, gmInst As NotMaybe, argTypes)
+				If (lyC.HasMethod(rbC, callee.Name)) {
+					AddErr(callee, "no method " + rbC + "." + callee.Name + " accepts (" + Text.Join(argTypes, ", ") + ")")
+					Return lyC.MethodRet(rbC, callee.Name)
+				}
+				Set fInstTy As String = lyC.FieldType(rbC, callee.Name)
+				If (fInstTy != "" And StripPrefix(fInstTy).StartsWith("Func")) {
+					CheckFieldVis(callee, rbC, callee.Name)
+					Return CheckFuncCall(e, fInstTy, argTypes)
+				}
+				AddErr(callee, "class '" + rbC + "' has no method '" + callee.Name + "'")
+				Return "Unknown"
+			}
+			AddErr(callee, "type '" + rbC + "' has no method '" + callee.Name + "'")
+			Return "Unknown"
+		}
+		If (k == AstKind.CastExpr) {
+			Set prevExpCs As String = ExpectType
+			ExpectType = ""
+			Set bt As String = CheckExpr(e.Left As NotMaybe)
+			ExpectType = prevExpCs
+			If (e.TypeName == "NotMaybe") Return StripMaybe(bt)
+			Set castTy As String = ResTy(e.TypeName)
+			If (Not IsCastAllowed(bt, castTy)) {
+				If (IsMaybe(bt) And Not IsMaybe(castTy)) {
+					AddErr(e, "cannot convert " + bt + " to " + castTy + " (needs Otherwise or As NotMaybe)")
+				} Else {
+					AddErr(e, "cannot convert " + StripPrefix(bt) + " to " + StripPrefix(castTy))
+				}
+			}
+			Return castTy
+		}
+		If (k == AstKind.IsAExpr) {
+			Set prevExpIa As String = ExpectType
+			ExpectType = ""
+			Set uIa As String = CheckExpr(e.Left As NotMaybe)
+			ExpectType = prevExpIa
+			Return "Boolean"
+		}
+		If (k == AstKind.ListLit) {
+			Set isLinkEl As Boolean = ExpectType.Contains("List As Link ")
+			Set expEl As String = ""
+			Set expBaseL As String = StripPrefix(ExpectType)
+			If (expBaseL.StartsWith("List As ")) expEl = expBaseL.Substring(8)
+			Set infEl As String = ""
+			Set prevExpL As String = ExpectType
+			ExpectType = expEl
+			For (li As AstNode In e.Children) {
+				Set ul As String = CheckExpr(li)
+				If (expEl != "") {
+					If (Not IsAssignable(ul, expEl)) {
+						If ((IsMaybe(ul) Or ul == "Null") And Not IsMaybe(expEl)) {
+							AddErr(li, "cannot assign " + ul + " to List element type " + expEl + " (needs Otherwise or As NotMaybe)")
+						} Else {
+							AddErr(li, "cannot assign " + ul + " to List element type " + expEl)
+						}
+					}
+				} Else If (infEl == "") {
+					infEl = ul
+				} Else If (ul == "Null") {
+					If (Not IsMaybe(infEl)) infEl = "Maybe " + infEl
+				} Else If (infEl == "Null") {
+					If (IsMaybe(ul)) { infEl = ul } Else { infEl = "Maybe " + ul }
+				} Else If (IsAssignable(ul, infEl)) {
+				} Else If (IsAssignable(infEl, ul)) {
+					infEl = ul
+				} Else {
+					AddErr(li, "List element type " + ul + " does not match " + infEl)
+				}
+				If (MemMode == "own" And Not isLinkEl) {
+					Set lMvNm As String = MovedIdent(li)
+					If (lMvNm != "") {
+						Set lvi As Integer = FindVarIdx(lMvNm)
+						If (lvi >= 0) MoveVar(li, lvi, False)
+					}
+				}
+			}
+			ExpectType = prevExpL
+			If (expEl != "") Return "List As " + expEl
+			If (infEl != "" And infEl != "Null" And Not IsUnknownLike(infEl)) Return "List As " + infEl
+			Return "List"
+		}
+		If (k == AstKind.MapLit) {
+			Set expBaseM As String = StripPrefix(ExpectType)
+			Set expK As String = ""
+			Set expV As String = ""
+			If (AstGen.IsMapType(expBaseM)) {
+				expK = AstGen.MapKeyOf(expBaseM)
+				expV = AstGen.MapValOf(expBaseM)
+			}
+			Set infK As String = ""
+			Set infV As String = ""
+			Set prevExpMp As String = ExpectType
+			For (mi As Integer In Range(e.Children.Count())) {
+				Set mNode As AstNode = e.Children[mi]
+				If (mi % 2 == 0) { ExpectType = expK } Else { ExpectType = expV }
+				Set um As String = CheckExpr(mNode)
+				If (mi % 2 == 0) {
+					If (expK != "") {
+						If (Not IsAssignable(um, expK)) AddErr(mNode, "Map key type " + um + " does not match " + expK)
+					} Else If (infK == "") {
+						infK = um
+					} Else If (Not IsAssignable(um, infK)) {
+						If (IsAssignable(infK, um)) { infK = um } Else { AddErr(mNode, "Map key type " + um + " does not match " + infK) }
+					}
+				} Else {
+					If (expV != "") {
+						If (Not IsAssignable(um, expV)) AddErr(mNode, "Map value type " + um + " does not match " + expV)
+					} Else If (infV == "") {
+						infV = um
+					} Else If (Not IsAssignable(um, infV)) {
+						If (IsAssignable(infV, um)) { infV = um } Else { AddErr(mNode, "Map value type " + um + " does not match " + infV) }
+					}
+				}
+				If (MemMode == "own" And mi % 2 == 1 And Not expV.StartsWith("Link ") And Not expV.StartsWith("Maybe Link ")) {
+					Set mMvNm As String = MovedIdent(mNode)
+					If (mMvNm != "") {
+						Set mvi As Integer = FindVarIdx(mMvNm)
+						If (mvi >= 0) MoveVar(mNode, mvi, False)
+					}
+				}
+			}
+			ExpectType = prevExpMp
+			If (expK != "" And expV != "") Return "Map As " + expK + " And " + expV
+			If (infK != "" And infV != "" And Not IsUnknownLike(infK) And Not IsUnknownLike(infV)) Return "Map As " + infK + " And " + infV
+			Return "Map"
+		}
+		If (k == AstKind.LambdaExpr) {
+			Set savedRetL As String = CurRet
+			Set savedExpLm As String = ExpectType
+			Set prevLamBase As Integer = LambdaBaseVarIdx
+			Set prevUsesLink As Boolean = LambdaUsesLink
+			LambdaBaseVarIdx = VarNames.Count()
+			LambdaUsesLink = False
+			Set lRetTy As String = ResTy(e.TypeName)
+			CurRet = lRetTy
+			ExpectType = ""
+			PushScope()
+			Set lps As List As String
+			For (lp As AstNode In e.Params) {
+				Set lpTy As String = ResTy(lp.TypeName)
+				lps.Add(lpTy)
+				DeclareInCurScope(lp, lp.Name, lpTy)
+			}
+			Set lTerm As Boolean = False
+			If (e.Left IsNot Null) lTerm = CheckBlock(e.Left As NotMaybe)
+			If (lRetTy != "Void" And Not lTerm) AddErr(e, "lambda does not return a value on all code paths")
+			PopScope()
+			LastLambdaCapturedLink = LambdaUsesLink
+			LambdaBaseVarIdx = prevLamBase
+			LambdaUsesLink = prevUsesLink
+			CurRet = savedRetL
+			ExpectType = savedExpLm
+			Set fSig As String = "Func"
+			If (lps.Count() > 0) fSig = fSig + " As " + Text.Join(lps, " And ")
+			If (lRetTy != "Void") fSig = fSig + " To " + lRetTy
+			Return fSig
+		}
+		Return "Unknown"
+	}
+} As Reference

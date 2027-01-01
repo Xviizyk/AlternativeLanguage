@@ -1,0 +1,67 @@
+Use IrOp
+Use IrInst
+Use IrBlock
+Use StringBuilder
+Use Text
+
+Class IrFunc {
+	Set Name As Public String = ""
+	Set ClassName As Public String = ""
+	Set ReturnType As Public String = "Void"
+	Set ParamNames As Public List As String
+	Set ParamTypes As Public List As String
+	Set NextReg As Public Integer = 0
+	Set NextSlot As Public Integer = 0
+	Set RegTypes As Public List As String
+	Set Blocks As Public List As IrBlock
+	Set FileId As Public Integer = 1
+	Set Line As Public Integer = 1
+	Set LocalNames As Public List As String
+	Set LocalSlots As Public List As Integer
+	Set LocalTypes As Public List As String
+	Set LocalIsParam As Public List As Boolean
+	Set LocalLines As Public List As Integer
+
+	RecordVar (name As String, slot As Integer, typeName As String, isParam As Boolean, line As Integer) {
+		LocalNames.Add(name)
+		LocalSlots.Add(slot)
+		LocalTypes.Add(typeName)
+		LocalIsParam.Add(isParam)
+		LocalLines.Add(line)
+	}
+
+	NewReg (typeName As String = "Integer") As Integer {
+		Set r As Integer = NextReg
+		NextReg += 1
+		RegTypes.Add(typeName)
+		Return r
+	}
+
+	NewBlock (label As String = "") As IrBlock {
+		Set b As IrBlock
+		b.Id = Blocks.Count()
+		If (label == "") {
+			b.Label = "bb" + b.Id As String
+		} Else {
+			b.Label = label
+		}
+		Blocks.Add(b)
+		Return b
+	}
+
+	Format () As String {
+		Set sb As StringBuilder
+		Set ps As List As String
+		For (i As Integer In Range(ParamNames.Count())) {
+			ps.Add(ParamNames[i] + ":" + ParamTypes[i])
+		}
+		sb.AppendLine("fn " + ClassName + "." + Name + "(" + Text.Join(ps, ", ") + ") -> " + ReturnType)
+		For (b As IrBlock In Blocks) {
+			sb.AppendLine("  " + b.Label + ":")
+			For (inst As IrInst In b.Insts) {
+				sb.AppendLine("    " + inst.Format())
+			}
+		}
+		Return sb.ToText()
+	}
+} As Reference

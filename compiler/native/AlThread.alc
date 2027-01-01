@@ -1,23 +1,35 @@
 Use Unsafe
 Use Bits
+Use Memory
 Use AlHeap
 Use AlMemory
 Use AlThreadSys
 
 Class AlThread {
-	Set RootFns As Private List As Long
-	Set RootArgs As Private List As Long
-	Set RootErrs As Private List As Long
+	Set RootFnsBuf As Private Long = 0L
+	Set RootArgsBuf As Private Long = 0L
+	Set RootErrsBuf As Private Long = 0L
 	Set RootsReady As Private Boolean = False
 
 	EnsureRoots () {
-		If (RootsReady) Return
-		While (RootFns.Count() < 64) {
-			RootFns.Add(0L)
-			RootArgs.Add(0L)
-			RootErrs.Add(0L)
+		If (RootsReady) {
+			Unsafe.MemFence()
+			Return
 		}
-		RootsReady = True
+		Set fBuf As Long = Memory.Alloc(2048L)
+		Set aBuf As Long = Memory.Alloc(2048L)
+		Set eBuf As Long = Memory.Alloc(2048L)
+		Set lp As Long = Unsafe.RtLockAddr()
+		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+		If (Not RootsReady) {
+			RootFnsBuf = fBuf
+			RootArgsBuf = aBuf
+			RootErrsBuf = eBuf
+			Unsafe.MemFence()
+			RootsReady = True
+		}
+		Unsafe.MemFence()
+		Unsafe.Store64(lp, 0L)
 	}
 
 	IsSupported () {
@@ -27,8 +39,10 @@ Class AlThread {
 
 	LockMem () {
 		Set lp As Long = Unsafe.MemLockAddr()
-		While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) {
-			Unsafe.CpuPause()
+		If (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) {
+			Unsafe.GcSafeEnter()
+			While (Unsafe.AtomicCas64(lp, 0L, 1L) != 0L) Unsafe.CpuPause()
+			Unsafe.GcSafeExit()
 		}
 	}
 
@@ -48,7 +62,7 @@ Class AlThread {
 		LockMem()
 		Set base As Long = Unsafe.ThreadSlotsAddr()
 		Set found As Long = -1L
-		For (i As Integer In Range(64)) {
+		For (i As Integer In Range(256)) {
 			Set sp As Long = base + (i * 96) As Long
 			If (Unsafe.Load64(sp) == 0L And Unsafe.Load64(sp + 8L) == 0L) {
 				Unsafe.Store64(sp, 1L)
@@ -68,11 +82,24 @@ Class AlThread {
 	} As Long
 
 	FreeSlot (idx As Long) {
+		Set freeClo As Long = 0L
 		LockMem()
-		If (idx >= 0L And idx < 64L) {
+		If (idx >= 0L And idx < 256L) {
 			If (RootsReady) {
-				RootFns[idx As Integer] = 0L
-				RootArgs[idx As Integer] = 0L
+				Set oldFn As Long = Unsafe.Load64(RootFnsBuf + idx * 8L)
+				If (oldFn != 0L And Memory.Mode() == "own" And Not AlMemory.IsGcPtr(oldFn)) {
+					Set rca As Long = oldFn + 16L
+					While (True) {
+						Set curRc As Long = Unsafe.Load64(rca)
+						If (Unsafe.AtomicCas64(rca, curRc, curRc - 1L) == curRc) {
+							If (curRc == 1L) freeClo = oldFn
+							Break
+						}
+						Unsafe.CpuPause()
+					}
+				}
+				Unsafe.Store64(RootFnsBuf + idx * 8L, 0L)
+				Unsafe.Store64(RootArgsBuf + idx * 8L, 0L)
 			}
 			Set sp As Long = Unsafe.ThreadSlotsAddr() + idx * 96L
 			Set k As Long = 0L
@@ -86,10 +113,21 @@ Class AlThread {
 		}
 		If (AlMemory.ActiveWorkers > 0L) AlMemory.ActiveWorkers = AlMemory.ActiveWorkers - 1L
 		UnlockMem()
+		If (freeClo != 0L) {
+			Set cDesc As Long = Unsafe.Load64(freeClo)
+			Set cDtor As Long = Unsafe.Load64(cDesc + 16L)
+			If (cDtor != 0L) {
+				Set cw As Long = AlHeap.Alloc(8L)
+				Unsafe.Store64(cw, freeClo)
+				Set uDr As Long = Unsafe.CallAl(cDtor, cw, 1L)
+				AlHeap.Free(cw)
+			}
+		}
 	}
 
 	Entry (statePtr As Long) {
 		Unsafe.GcSafeExit()
+		Set exitSlot As Long = Unsafe.Load64(statePtr + 88L)
 		Set fnObj As Long = Unsafe.Load64(statePtr)
 		Set arg As Long = Unsafe.Load64(statePtr + 8L)
 		Set hasArg As Long = Unsafe.Load64(statePtr + 16L)
@@ -97,18 +135,22 @@ Class AlThread {
 			Try {
 				Set desc As Long = Unsafe.Load64(fnObj)
 				Set code As Long = Unsafe.Load64(desc + 24L)
-				Set words As Long = Unsafe.Alloc(16L)
-				Unsafe.Store64(words, fnObj)
-				If (hasArg != 0L) {
-					Unsafe.Store64(words + 8L, arg)
-					Set u1 As Long = Unsafe.CallAl(code, words, 2L)
-				} Else {
-					Set u2 As Long = Unsafe.CallAl(code, words, 1L)
+				Set words As Long = AlHeap.Alloc(16L)
+				Try {
+					Unsafe.Store64(words, fnObj)
+					If (hasArg != 0L) {
+						Unsafe.Store64(words + 8L, arg)
+						Set u1 As Long = Unsafe.CallAl(code, words, 2L)
+					} Else {
+						Set u2 As Long = Unsafe.CallAl(code, words, 1L)
+					}
+				} Finally {
+					AlHeap.Free(words)
 				}
 			} Catch (e As Error) {
 				Set errSlot As Long = Unsafe.Load64(statePtr + 64L)
-				If (errSlot >= 0L And errSlot < 64L And RootsReady) {
-					RootErrs[errSlot As Integer] = Unsafe.AddressOf(e.Message)
+				If (errSlot >= 0L And errSlot < 256L And RootsReady) {
+					Unsafe.Store64(RootErrsBuf + errSlot * 8L, Unsafe.AddressOf(e.Message))
 				}
 				Unsafe.Store64(statePtr + 40L, Unsafe.AddressOf(e.Message))
 				Unsafe.MemFence()
@@ -117,7 +159,6 @@ Class AlThread {
 		}
 		Unsafe.MemFence()
 		Unsafe.Store64(statePtr + 24L, 1L)
-		Set exitSlot As Long = Unsafe.Load64(statePtr + 88L)
 		If (exitSlot != 0L) {
 			Unsafe.Store64(exitSlot + 32L, 0L)
 			Unsafe.MemFence()
@@ -131,10 +172,18 @@ Class AlThread {
 		If (fnObj == 0L) Throw Error.Create("Thread: null function passed to Thread.Spawn")
 		EnsureRoots()
 		Set slotIdx As Long = AllocSlot()
-		If (slotIdx < 0L) Throw Error.Create("Thread: concurrent thread limit reached (max 64)")
-		RootErrs[slotIdx As Integer] = 0L
-		RootFns[slotIdx As Integer] = fnObj
-		RootArgs[slotIdx As Integer] = arg
+		If (slotIdx < 0L) Throw Error.Create("Thread: concurrent thread limit reached (max 256)")
+		If (Memory.Mode() == "own" And Not AlMemory.IsGcPtr(fnObj)) {
+			Set rcAddr As Long = fnObj + 16L
+			While (True) {
+				Set oldRc As Long = Unsafe.Load64(rcAddr)
+				If (Unsafe.AtomicCas64(rcAddr, oldRc, oldRc + 1L) == oldRc) Break
+				Unsafe.CpuPause()
+			}
+		}
+		Unsafe.Store64(RootErrsBuf + slotIdx * 8L, 0L)
+		Unsafe.Store64(RootFnsBuf + slotIdx * 8L, fnObj)
+		Unsafe.Store64(RootArgsBuf + slotIdx * 8L, arg)
 		Set slotPtr As Long = Unsafe.ThreadSlotsAddr() + slotIdx * 96L
 		Set st As Long = AlHeap.AllocZero(128L)
 		Unsafe.Store64(st + 0L, fnObj)
@@ -154,6 +203,7 @@ Class AlThread {
 		Set rc As Long = AlThreadSys.SpawnNative(st)
 		If (rc < 0L) {
 			FreeSlot(slotIdx)
+			AlHeap.Free(st)
 			Throw Error.Create("Thread: failed to create OS thread")
 		}
 		Return st

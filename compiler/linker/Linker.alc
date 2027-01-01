@@ -3,11 +3,14 @@ Use Bits
 Use ../arch/Arch
 Use ../backend/DataSection
 Use ../backend/Target
+Use File
+Use System
 Use Pe
 Use DebugData
 Use Dwarf
 Use Pdb
 Use MachO
+Use ByteArray
 
 Class Linker {
 	Set RtSym As Private Map As String And Integer
@@ -15,11 +18,11 @@ Class Linker {
 	Set DataSyms As Private Map As String And Integer
 	Set CodeBase As Private Integer
 	Set DataBase As Private Integer
-	Set LastPdb As Public List As Integer
+	Set LastPdb As Public ByteArray
 
 	BuildMachO (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, outName As String) {
 		Return MachO.Build(t, tr, ds, outName)
-	} As List As Integer
+	} As ByteArray
 
 	Align (value As Integer, alignment As Integer) {
 		Return (value + alignment - 1) / alignment * alignment
@@ -93,7 +96,7 @@ Class Linker {
 			out.U32(ElfFlags(t.Arch))
 			out.U16(64)
 			out.U16(56)
-			out.U16(2)
+			out.U16(3)
 			out.U16(64)
 			out.U16(0)
 			out.U16(0)
@@ -113,6 +116,10 @@ Class Linker {
 			out.U64(dataSize)
 			out.U64(dataSize)
 			out.U64(4096)
+			out.U32(1685382481)
+			out.U32(6)
+			For (gi As Integer In Range(5)) out.U64(0)
+			out.U64(16)
 		} Else {
 			out.U32(entry)
 			out.U32(52)
@@ -120,7 +127,7 @@ Class Linker {
 			out.U32(ElfFlags(t.Arch))
 			out.U16(52)
 			out.U16(32)
-			out.U16(2)
+			out.U16(3)
 			out.U16(40)
 			out.U16(0)
 			out.U16(0)
@@ -140,6 +147,10 @@ Class Linker {
 			out.U32(dataSize)
 			out.U32(6)
 			out.U32(4096)
+			out.U32(1685382481)
+			For (gi2 As Integer In Range(5)) out.U32(0)
+			out.U32(6)
+			out.U32(16)
 		}
 	}
 
@@ -149,23 +160,37 @@ Class Linker {
 	} As List As Integer
 
 	BuildWithDebug (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, impText As String, iconBytes As Link As List As Integer, guiMode As Boolean, dbg As Link As DebugData, pdbPath As String) {
+		Set buf As ByteArray = BuildWithDebugBuf(t, tr, ds, rt, symText, impText, iconBytes, guiMode, dbg, pdbPath)
+		Set list As List As Integer = buf.ToList()
+		buf.Free()
+		Return list
+	} As List As Integer
+
+	BuildWithDebugBuf (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, impText As String, iconBytes As Link As List As Integer, guiMode As Boolean, dbg As Link As DebugData, pdbPath As String) {
 		LastPdb.Clear()
 		Set image As Integer = t.ImageBase()
 		LoadSymbols(symText)
 		Labels = tr.Labels
 		DataSyms = ds.Syms
 		CodeBase = t.RtBase() + Align(rt.Count(), 16)
-		If (t.IsWindows()) {
-			DataBase = CodeBase + Align(tr.Count(), 16)
-		} Else {
-			DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
-		}
+		DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
+		If (DataBase <= image + 4096) DataBase = image + 8192
 
+		Set relAddr As List As Integer
+		Set relSz As List As Integer
 		For (i As Integer In Range(tr.FixPos.Count())) {
 			tr.Apply(tr.FixKind[i], tr.FixPos[i], Addr(tr.FixName[i]), CodeBase)
+			If (t.IsWindows() And t.Arch == "x86" And tr.FixKind[i] == 1) {
+				relAddr.Add(CodeBase + tr.FixPos[i])
+				relSz.Add(4)
+			}
 		}
 		For (i As Integer In Range(ds.FixPos.Count())) {
 			ds.PatchU64(ds.FixPos[i], Addr(ds.FixName[i]))
+			If (t.IsWindows()) {
+				relAddr.Add(DataBase + ds.FixPos[i])
+				relSz.Add(t.PointerSize())
+			}
 		}
 
 		Set total As Integer = DataBase - image + ds.Count()
@@ -213,29 +238,38 @@ Class Linker {
 				dbgDirSize = 28
 				afterPrev = cvBase + cvBlob.Count()
 			}
-			Set fileEnd As Integer = Align(afterPrev - image, 4096)
-			Set nimp As Integer = 0
-			For (line As String In impText.Split("\n")) {
-				If (line.Trim() != "") nimp += 1
+			Set relocBase As Integer = Align(afterPrev, 4)
+			Set relocs As Bytes = pe.BuildRelocs(relAddr, relSz, image)
+			Set relocRva As Integer = 0
+			Set relocSize As Integer = relocs.Count()
+			If (relocSize > 0) {
+				relocRva = relocBase - image
+				afterPrev = relocBase + relocSize
 			}
-			Set ptr As Integer = t.PointerSize()
-			pe.Header(out, t, Addr("_start") - image, fileEnd, impBase - image, 40, iat - image, (nimp + 1) * ptr, False, 0, 0, 0, 0, rsrcRva, rsrcSize, guiMode, dbgDirRva, dbgDirSize, pdbTs)
-			While (out.Count() < pe.HeaderSize()) out.Byte(0)
-			While (out.Count() < t.RtBase() - image) out.Byte(0)
+			Set fileEnd As Integer = Align(afterPrev - image, 4096)
+			If (fileEnd <= DataBase - image) fileEnd = (DataBase - image) + 4096
+			Set impDirSz As Integer = pe.LastImportDirSize
+			Set iatTotalSz As Integer = pe.LastIatBytes.Count()
+			pe.Header(out, t, Addr("_start") - image, fileEnd, impBase - image, impDirSz, iat - image, iatTotalSz, False, 0, 0, relocRva, relocSize, rsrcRva, rsrcSize, guiMode, dbgDirRva, dbgDirSize, pdbTs, DataBase - image)
+			out.Data.ZeroPadTo(pe.HeaderSize())
+			out.Data.ZeroPadTo(t.RtBase() - image)
 			For (b As Integer In rt) out.Data.Add(b)
-			While (out.Count() < CodeBase - image) out.Byte(0)
-			For (b As Integer In tr.Data) out.Data.Add(b)
-			While (out.Count() < DataBase - image) out.Byte(0)
-			For (b As Integer In ds.Data) out.Data.Add(b)
-			While (out.Count() < total) out.Byte(0)
-			For (b As Integer In imports.Data) out.Data.Add(b)
-			For (i As Integer In Range(nimp * ptr)) out.Data.Put(iat - image + i, imports.Data[40 + i])
+			out.Data.ZeroPadTo(CodeBase - image)
+			out.Data.AppendByteArray(tr.Data)
+			out.Data.ZeroPadTo(DataBase - image)
+			out.Data.AppendByteArray(ds.Data)
+			out.Data.ZeroPadTo(total)
+			out.Data.AppendByteArray(imports.Data)
+			For (i As Integer In Range(iatTotalSz)) out.Data.SetAt(iat - image + i, pe.LastIatBytes.Get(i))
+			pe.LastIatBytes.Free()
+			imports.Data.Free()
 			If (rsrcSize > 0) {
-				While (out.Count() < rsrcBase - image) out.Byte(0)
-				For (b As Integer In rsrcBytes.Data) out.Data.Add(b)
+				out.Data.ZeroPadTo(rsrcBase - image)
+				out.Data.AppendByteArray(rsrcBytes.Data)
+				rsrcBytes.Data.Free()
 			}
 			If (dbg.Enabled) {
-				While (out.Count() < dbgDirBase - image) out.Byte(0)
+				out.Data.ZeroPadTo(dbgDirBase - image)
 				out.U32(0)
 				Pdb.U32L(out, pdbTs)
 				out.U16(0)
@@ -244,26 +278,32 @@ Class Linker {
 				out.U32(cvBlob.Count())
 				out.U32(cvBase - image)
 				out.U32(cvBase - image)
-				For (b As Integer In cvBlob.Data) out.Data.Add(b)
+				out.Data.AppendByteArray(cvBlob.Data)
+				cvBlob.Data.Free()
 				Set startOffP As Integer = -1
 				If (tr.Labels.Has("_start")) startOffP = tr.Labels["_start"]
-				LastPdb = Pdb.Build(t, dbg, fileEnd - 4096, startOffP, pdbGuid, pdbTs)
+				LastPdb = Pdb.Build(t, dbg, DataBase - image - 4096, startOffP, pdbGuid, pdbTs)
 			}
-			While (out.Count() < fileEnd) out.Byte(0)
+			If (relocSize > 0) {
+				out.Data.ZeroPadTo(relocBase - image)
+				out.Data.AppendByteArray(relocs.Data)
+			}
+			relocs.Data.Free()
+			out.Data.ZeroPadTo(fileEnd)
 			Return out.Data
 		}
 		Set dataOff As Integer = DataBase - image
 		Set codeSize As Integer = CodeBase - image + tr.Count()
 		ElfHeader(out, t, Addr("_start"), codeSize, dataOff, ds.Count())
-		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		out.Data.ZeroPadTo(t.RtBase() - image)
 		For (b As Integer In rt) out.Data.Add(b)
-		While (out.Count() < CodeBase - image) out.Byte(0)
-		For (b As Integer In tr.Data) out.Data.Add(b)
-		While (out.Count() < DataBase - image) out.Byte(0)
-		For (b As Integer In ds.Data) out.Data.Add(b)
+		out.Data.ZeroPadTo(CodeBase - image)
+		out.Data.AppendByteArray(tr.Data)
+		out.Data.ZeroPadTo(DataBase - image)
+		out.Data.AppendByteArray(ds.Data)
 		If (dbg.Enabled) Dwarf.AppendElfSections(out, t, tr, ds, dbg, CodeBase, DataBase, tr.Count())
 		Return out.Data
-	} As List As Integer
+	} As ByteArray
 
 	Put (out As Link As Bytes, v As Long, size As Integer) {
 		If (size == 8) {
@@ -477,13 +517,13 @@ Class Linker {
 			out.U32(6)
 			out.U32(16)
 		}
-		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		out.Data.ZeroPadTo(t.RtBase() - image)
 		For (b As Integer In rt) out.Data.Add(b)
-		While (out.Count() < CodeBase - image) out.Byte(0)
-		For (b As Integer In tr.Data) out.Data.Add(b)
-		While (out.Count() < DataBase - image) out.Byte(0)
-		For (b As Integer In ds.Data) out.Data.Add(b)
-		While (out.Count() < symOff) out.Byte(0)
+		out.Data.ZeroPadTo(CodeBase - image)
+		out.Data.AppendByteArray(tr.Data)
+		out.Data.ZeroPadTo(DataBase - image)
+		out.Data.AppendByteArray(ds.Data)
+		out.Data.ZeroPadTo(symOff)
 		For (i As Integer In Range(symSize)) out.Byte(0)
 		For (i As Integer In Range(allNames.Count())) {
 			Set value As Integer = 0
@@ -510,15 +550,17 @@ Class Linker {
 				out.U16(1)
 			}
 		}
-		For (b As Integer In strtab.Data) out.Data.Add(b)
-		While (out.Count() < hashOff) out.Byte(0)
+		Set strtabLen As Integer = strtab.Count()
+		out.Data.AppendByteArray(strtab.Data)
+		strtab.Data.Free()
+		out.Data.ZeroPadTo(hashOff)
 		out.U32(nbucket)
 		out.U32(nsyms)
 		For (v As Integer In buckets) out.U32(v)
 		For (v As Integer In chains) out.U32(v)
-		While (out.Count() < initOff) out.Byte(0)
+		out.Data.ZeroPadTo(initOff)
 		Put(out, Addr(initLabel) As Long, psz)
-		While (out.Count() < relOff) out.Byte(0)
+		out.Data.ZeroPadTo(relOff)
 		For (i As Integer In Range(relAddr.Count())) {
 			If (wide) {
 				out.U64(relAddr[i])
@@ -529,7 +571,7 @@ Class Linker {
 				out.U32(RelativeType(t.Arch))
 			}
 		}
-		While (out.Count() < dynOff) out.Byte(0)
+		out.Data.ZeroPadTo(dynOff)
 		Set relTag As Integer = 17
 		If (wide) relTag = 7
 		Put(out, 4L, psz)
@@ -539,7 +581,7 @@ Class Linker {
 		Put(out, 6L, psz)
 		Put(out, (image + symOff) As Long, psz)
 		Put(out, 10L, psz)
-		Put(out, strtab.Count() As Long, psz)
+		Put(out, strtabLen As Long, psz)
 		Put(out, 11L, psz)
 		Put(out, symSize As Long, psz)
 		Put(out, 25L, psz)
@@ -555,7 +597,7 @@ Class Linker {
 		Put(out, 0L, psz)
 		Put(out, 0L, psz)
 		Return out.Data
-	} As List As Integer
+	} As ByteArray
 
 	BuildSharedPe (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, relText As String, impText As String, dllName As String, names As List As String, thunks As List As String, dllMainLabel As String) {
 		Set image As Integer = t.ImageBase()
@@ -565,7 +607,8 @@ Class Linker {
 		Labels = tr.Labels
 		DataSyms = ds.Syms
 		CodeBase = t.RtBase() + Align(rt.Count(), 16)
-		DataBase = CodeBase + Align(tr.Count(), 16)
+		DataBase = image + Align(CodeBase - image + tr.Count(), 4096)
+		If (DataBase <= image + 4096) DataBase = image + 8192
 
 		Set relAddr As List As Integer
 		Set relSize As List As Integer
@@ -598,10 +641,8 @@ Class Linker {
 		Set impBase As Integer = image + total
 		Set iat As Integer = Addr("g_imp")
 		Set imports As Bytes = pe.BuildImports(impText, impBase, image, iat, psz)
-		Set nimp As Integer = 0
-		For (line As String In impText.Split("\n")) {
-			If (line.Trim() != "") nimp += 1
-		}
+		Set shImpDirSz As Integer = pe.LastImportDirSize
+		Set shIatSz As Integer = pe.LastIatBytes.Count()
 
 		Set expNames As List As String
 		Set expValues As List As Integer
@@ -630,28 +671,35 @@ Class Linker {
 		Set fileEnd As Integer = Align(relocBase - image + relocs.Count(), 4096)
 
 		Set out As Bytes
-		pe.Header(out, t, Addr(dllMainLabel) - image, fileEnd, impBase - image, 40, iat - image, (nimp + 1) * psz, True, expBase - image, exports.Count(), relocBase - image, relocs.Count(), 0, 0, False)
-		While (out.Count() < pe.HeaderSize()) out.Byte(0)
-		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		pe.Header(out, t, Addr(dllMainLabel) - image, fileEnd, impBase - image, shImpDirSz, iat - image, shIatSz, True, expBase - image, exports.Count(), relocBase - image, relocs.Count(), 0, 0, False, 0, 0, 0L, DataBase - image)
+		out.Data.ZeroPadTo(pe.HeaderSize())
+		out.Data.ZeroPadTo(t.RtBase() - image)
 		For (b As Integer In rt) out.Data.Add(b)
-		While (out.Count() < CodeBase - image) out.Byte(0)
-		For (b As Integer In tr.Data) out.Data.Add(b)
-		While (out.Count() < DataBase - image) out.Byte(0)
-		For (b As Integer In ds.Data) out.Data.Add(b)
-		While (out.Count() < total) out.Byte(0)
-		For (b As Integer In imports.Data) out.Data.Add(b)
-		For (i As Integer In Range(nimp * psz)) out.Data.Put(iat - image + i, imports.Data[40 + i])
-		While (out.Count() < expBase - image) out.Byte(0)
-		For (b As Integer In exports.Data) out.Data.Add(b)
-		While (out.Count() < relocBase - image) out.Byte(0)
-		For (b As Integer In relocs.Data) out.Data.Add(b)
-		While (out.Count() < fileEnd) out.Byte(0)
+		out.Data.ZeroPadTo(CodeBase - image)
+		out.Data.AppendByteArray(tr.Data)
+		out.Data.ZeroPadTo(DataBase - image)
+		out.Data.AppendByteArray(ds.Data)
+		out.Data.ZeroPadTo(total)
+		out.Data.AppendByteArray(imports.Data)
+		For (i As Integer In Range(shIatSz)) out.Data.SetAt(iat - image + i, pe.LastIatBytes.Get(i))
+		pe.LastIatBytes.Free()
+		imports.Data.Free()
+		out.Data.ZeroPadTo(expBase - image)
+		out.Data.AppendByteArray(exports.Data)
+		exports.Data.Free()
+		out.Data.ZeroPadTo(relocBase - image)
+		out.Data.AppendByteArray(relocs.Data)
+		relocs.Data.Free()
+		out.Data.ZeroPadTo(fileEnd)
 		Return out.Data
-	} As List As Integer
+	} As ByteArray
 
 	BuildDynamic (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String) {
 		Set emptyDbg As DebugData
-		Return BuildDynamicWithDebug(t, tr, ds, rt, symText, emptyDbg)
+		Set buf As ByteArray = BuildDynamicWithDebug(t, tr, ds, rt, symText, emptyDbg)
+		Set list As List As Integer = buf.ToList()
+		buf.Free()
+		Return list
 	} As List As Integer
 
 	BuildDynamicWithDebug (t As Link As Target, tr As Link As Arch, ds As Link As DataSection, rt As Link As List As Integer, symText As String, dbg As Link As DebugData) {
@@ -671,6 +719,15 @@ Class Linker {
 
 		Set interp As String = "/lib64/ld-linux-x86-64.so.2"
 		If (t.Arch == "arm64") interp = "/lib/ld-linux-aarch64.so.1"
+		If (Not File.Exists(interp)) {
+			Set musl As String = "/lib/ld-musl-x86_64.so.1"
+			If (t.Arch == "arm64") musl = "/lib/ld-musl-aarch64.so.1"
+			If (File.Exists(musl)) interp = musl
+		}
+		Set envInterp As Maybe String = System.Env("AL_DYNAMIC_LINKER")
+		If (envInterp IsNot Null) {
+			If ((envInterp As NotMaybe) != "") interp = envInterp As NotMaybe
+		}
 		Set interpSize As Integer = interp.Length() + 1
 
 		Set strtab As Bytes
@@ -732,7 +789,7 @@ Class Linker {
 		out.U32(0)
 		out.U16(64)
 		out.U16(56)
-		out.U16(5)
+		out.U16(6)
 		out.U16(64)
 		out.U16(0)
 		out.U16(0)
@@ -742,8 +799,8 @@ Class Linker {
 		out.U64(64)
 		out.U64(image + 64)
 		out.U64(image + 64)
-		out.U64(5 * 56)
-		out.U64(5 * 56)
+		out.U64(6 * 56)
+		out.U64(6 * 56)
 		out.U64(8)
 
 		out.U32(3)
@@ -786,16 +843,21 @@ Class Linker {
 		out.U64(dynSize)
 		out.U64(8)
 
-		While (out.Count() < t.RtBase() - image) out.Byte(0)
+		out.U32(1685382481)
+		out.U32(6)
+		For (gi3 As Integer In Range(5)) out.U64(0)
+		out.U64(16)
+
+		out.Data.ZeroPadTo(t.RtBase() - image)
 		For (b As Integer In rt) out.Data.Add(b)
-		While (out.Count() < CodeBase - image) out.Byte(0)
-		For (b As Integer In tr.Data) out.Data.Add(b)
-		While (out.Count() < DataBase - image) out.Byte(0)
-		For (b As Integer In ds.Data) out.Data.Add(b)
-		While (out.Count() < interpOff) out.Byte(0)
+		out.Data.ZeroPadTo(CodeBase - image)
+		out.Data.AppendByteArray(tr.Data)
+		out.Data.ZeroPadTo(DataBase - image)
+		out.Data.AppendByteArray(ds.Data)
+		out.Data.ZeroPadTo(interpOff)
 		For (c As Integer In Range(interp.Length())) out.Byte(interp.Code(c))
 		out.Byte(0)
-		While (out.Count() < symOff) out.Byte(0)
+		out.Data.ZeroPadTo(symOff)
 		For (i As Integer In Range(24)) out.Byte(0)
 		For (i As Integer In Range(symNames.Count())) {
 			out.U32(symNameOff[i])
@@ -805,13 +867,15 @@ Class Linker {
 			out.U64(0)
 			out.U64(0)
 		}
-		For (b As Integer In strtab.Data) out.Data.Add(b)
-		While (out.Count() < hashOff) out.Byte(0)
+		Set dynStrLen As Integer = strtab.Count()
+		out.Data.AppendByteArray(strtab.Data)
+		strtab.Data.Free()
+		out.Data.ZeroPadTo(hashOff)
 		out.U32(nbucket)
 		out.U32(nsyms)
 		For (v As Integer In buckets) out.U32(v)
 		For (v As Integer In chains) out.U32(v)
-		While (out.Count() < relaOff) out.Byte(0)
+		out.Data.ZeroPadTo(relaOff)
 		Set dynBase As Integer = Addr("g_dynsym")
 		Set globDat As Long = 6L
 		If (t.Arch == "arm64") globDat = 1025L
@@ -820,7 +884,7 @@ Class Linker {
 			out.U64(Bits.ShiftLeft((i + 1) As Long, 32) + globDat)
 			out.U64(0)
 		}
-		While (out.Count() < dynOff) out.Byte(0)
+		out.Data.ZeroPadTo(dynOff)
 		out.U64(1L)
 		out.U64(offLibDl As Long)
 		out.U64(1L)
@@ -832,7 +896,7 @@ Class Linker {
 		out.U64(6L)
 		out.U64((image + symOff) As Long)
 		out.U64(10L)
-		out.U64(strtab.Count() As Long)
+		out.U64(dynStrLen As Long)
 		out.U64(11L)
 		out.U64(24L)
 		out.U64(7L)
@@ -845,5 +909,5 @@ Class Linker {
 		out.U64(0L)
 		If (dbg.Enabled) Dwarf.AppendElfSections(out, t, tr, ds, dbg, CodeBase, DataBase, tr.Count())
 		Return out.Data
-	} As List As Integer
+	} As ByteArray
 }

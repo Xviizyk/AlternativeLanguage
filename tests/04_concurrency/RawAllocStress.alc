@@ -1,0 +1,38 @@
+# @expect pass #
+# @modes gc,own,arena #
+# @flags default,--fast #
+# @tags regression,concurrency,memory #
+Use Assert
+Use Thread
+Use Unsafe
+
+Class RawAllocStress {
+	Main () {
+		If (Not Thread.IsSupported()) {
+			Assert.Done()
+			Return
+		}
+		Set donePtr As Long = Unsafe.Alloc(8L)
+		Unsafe.Store64(donePtr, 0L)
+		Set threads As List As Thread
+		For (ti As Integer In Range(4)) {
+			Set th As Thread = Thread.SpawnArg(Lambda (dp As Long) {
+				For (k As Integer In Range(500)) {
+					Set mem As Long = Unsafe.Alloc(32L)
+					Unsafe.Store64(mem, k As Long)
+					Set s As String = "raw-" + (k As String) + "-" + (Unsafe.Load64(mem) As String)
+					If (s.Length() < 5) Throw Error.Create("bad str")
+				}
+				While (True) {
+					Set cur As Long = Unsafe.Load64(dp)
+					If (Unsafe.AtomicCas64(dp, cur, cur + 1L) == cur) Break
+					Unsafe.CpuPause()
+				}
+			}, donePtr)
+			threads.Add(th)
+		}
+		For (t As Thread In threads) t.Join()
+		Assert.EqL(Unsafe.Load64(donePtr), 4L, "all raw alloc worker threads finished")
+		Assert.Done()
+	}
+}
